@@ -1,0 +1,818 @@
+package com.konpaku.autoapp
+
+import android.app.Application
+import android.content.Intent
+import android.view.Surface
+import androidx.compose.runtime.*
+import com.konpaku.autoapp.ai.Assistant
+import com.konpaku.autoapp.ai.confirmRepair
+import com.konpaku.autoapp.data.*
+import com.konpaku.autoapp.engine.Player
+import com.konpaku.autoapp.engine.RepairSession
+import com.konpaku.autoapp.engine.startingAt
+import com.konpaku.autoapp.engine.learnState
+import com.konpaku.autoapp.recorder.Analyzer
+import com.konpaku.autoapp.recorder.Recorder
+import com.konpaku.autoapp.vision.Vision
+import kotlinx.coroutines.*
+import java.io.File
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
+
+class AutoApp : Application() {
+    private val ui = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val input = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+    val store by lazy { Store(this) }
+    val ledger by lazy { DailyLedger(File(noBackupFilesDir,"autoapp/ledger")) }
+    internal val scheduler by lazy { BatchScheduler(this) }
+    internal var checkingDevice = false
+    internal var configuringBatch = false
+    internal var preparingAlarm = false
+        private set
+    private var alarmCancelled = false
+    internal val availableForSchedule get() = !active && !checkingDevice && !configuringBatch &&
+        !preparingAlarm && game == null && busy.isBlank() && draftFlow == null && screen != "编辑"
+    private var cancelBatch = false
+    internal val idle = IdleSession()
+    internal val displayPrefs by lazy { getSharedPreferences("display", MODE_PRIVATE) }
+    val link by lazy { DeviceLink(this) { ui.launch { disconnected() } } }
+    val vision by lazy { Vision(this) }
+    val assistant by lazy { Assistant(this) }
+    var games by mutableStateOf(emptyList<Game>())
+    var scripts by mutableStateOf(emptyList<Script>())
+    var flows by mutableStateOf(emptyList<FlowPlan>())
+    var flowLast by mutableStateOf(emptyMap<String,String>())
+    var draftFlow by mutableStateOf<FlowPlan?>(null)
+    private var originalFlow: FlowPlan? = null
+    private var returnPage = "流程"
+    private var addRecordingAsLaunch: Boolean? = null
+    private data class EditCapture(val script: Script, val index: Int, val count: Int)
+    private var editCapture: EditCapture? = null
+    var askDiscard by mutableStateOf(false)
+    var renameRecorded by mutableStateOf<String?>(null)
+    internal var recentRecordingId by mutableStateOf<String?>(null)
+    val recordingForFlow get() = addRecordingAsLaunch != null
+    var runningFlow by mutableStateOf<FlowPlan?>(null)
+        private set
+    var last by mutableStateOf(emptyMap<String,String>())
+    var game by mutableStateOf<Game?>(null)
+    var screen by mutableStateOf("游戏")
+    var editing by mutableStateOf<Script?>(null)
+    var busy by mutableStateOf("")
+    var notice by mutableStateOf("")
+    var status by mutableStateOf("")
+    var paused by mutableStateOf(false)
+    var steps by mutableIntStateOf(0)
+    var recorder by mutableStateOf<Recorder?>(null)
+    var player by mutableStateOf<Player?>(null)
+    var inProgress by mutableStateOf<Script?>(null, referentialEqualityPolicy())
+    private var repairs = RepairSession()
+    var displayId by mutableIntStateOf(-1)
+    var service by mutableStateOf<RunService?>(null)
+    private var running: Job? = null
+    private var switching = false
+    private var surface: Surface? = null
+    private var inputEpoch = AtomicInteger()
+    val active get() = recorder != null || inProgress != null
+    internal val canIdle get() = game != null && !paused && recorder == null && busy.isBlank()
+    internal val showingIdle get() = idle.visible(inProgress != null,game != null,recorder != null,paused)
+    fun enterIdle() {
+        if (canIdle) idle.enter(inProgress != null,game != null,recorder != null,paused)
+    }
+    val canTouch get() = !switching && busy.isBlank() && (inProgress == null || paused) && game != null
+
+    override fun onCreate() {
+        super.onCreate()
+        recoverLibraryImport(store.root)
+        link.refresh()
+        games = store.games()
+        refresh()
+    }
+
+    fun saveGame(g: Game) {
+        games = games.filterNot { it.pkg == g.pkg } + g
+        store.saveGames(games)
+    }
+    fun refresh() {
+        scripts = store.scripts()
+        last = scripts.associate { it.id to store.lastResult(it) }
+        flows = store.flows()
+        flowLast = flows.associate { it.id to store.lastFlow(it) }
+    }
+    fun newFlow(game: Game) {
+        val names = flows.filter { it.game.pkg == game.pkg }.map { it.name }.toSet()
+        val name = generateSequence(1) { it + 1 }.map { if(it==1) "我的日常" else "日常流程 $it" }
+            .first { it !in names }
+        openFlow(FlowPlan(game, name))
+    }
+
+    fun openFlow(plan: FlowPlan) {
+        if (active || busy.isNotBlank()) { notice = "请先结束当前任务"; return }
+        returnPage = if(screen in listOf("游戏","托管")) screen else "流程"
+        editing = null
+        draftFlow = plan
+        originalFlow = plan
+        addRecordingAsLaunch = null
+        screen = "编排流程"
+    }
+
+    fun leaveFlow() {
+        if (active && recordingForFlow) { screen = "预览"; return }
+        if (draftFlow != originalFlow) askDiscard = true else discardFlow()
+    }
+
+    fun discardFlow() {
+        askDiscard = false
+        renameRecorded = null
+        draftFlow = null
+        originalFlow = null
+        addRecordingAsLaunch = null
+        screen = returnPage
+    }
+
+    fun saveFlow(plan: FlowPlan) {
+        if (active || busy.isNotBlank()) return
+        val clean = plan.copy(name = plan.name.trim())
+        clean.problem(scripts)?.let { notice = it; return }
+        task("保存流程") {
+            withContext(Dispatchers.IO) { store.saveFlow(clean) }
+            refresh()
+            discardFlow()
+            notice = "已保存「${clean.name}」"
+        }
+    }
+
+    fun deleteFlow(plan: FlowPlan) {
+        if (active || busy.isNotBlank()) return
+        task("删除流程") {
+            withContext(Dispatchers.IO) { store.deleteFlow(plan) }
+            refresh()
+            if (draftFlow?.id == plan.id) discardFlow()
+            notice = "已删除流程，原脚本已保留"
+        }
+    }
+
+    fun recordPart(plan: FlowPlan, launch: Boolean) {
+        if (active || busy.isNotBlank()) return
+        task("准备录制") {
+            prepare(plan.game)
+            draftFlow = plan
+            addRecordingAsLaunch = launch
+            status = if (launch) "准备好后录制进入主页的操作" else "到达起始画面后点「开始录制」"
+            notice = "轻点右侧浮标开始录制，结束时会自动加入流程"
+            service?.update()
+        }
+    }
+
+    fun foldPreview() {
+        if (recorder == null) editCapture = null
+        screen = when {
+            draftFlow != null -> "编排流程"
+            editing != null && !active -> "编辑"
+            else -> "游戏"
+        }
+        if (recorder == null) addRecordingAsLaunch = null
+    }
+    fun save(s: Script) { store.save(s); refresh(); editing = s }
+    fun saveEdit(s: Script) {
+        if (active) return
+        task("保存脚本") {
+            withContext(Dispatchers.IO) { store.save(s) }
+            refresh()
+            if (editing?.id == s.id) editing = s
+        }
+    }
+    fun learnHome() {
+        val g = game ?: return
+        if (active) return
+        val remote = link.device ?: return
+        task("识别主页") {
+            val cfg = withContext(Dispatchers.IO) {
+                com.konpaku.autoapp.engine.HomeGuard(g,store,vision).learn(remote)
+            }
+            notice = "已记录 ${cfg.anchors.size} 个主页标志，可在「主页与弹窗」中查看"
+        }
+    }
+    private suspend fun restart(s: Script) = withContext(Dispatchers.Main) {
+        val remote = requireNotNull(link.device)
+        val g = s.game
+        val newId = withContext(input) {
+            remote.preview(null)
+            remote.stop()
+            remote.start(g.pkg,g.width,g.height,g.dpi)
+        }
+        check(newId > 0) { "游戏重启失败" }
+        displayId = newId
+        attach(surface)
+    }
+    fun openEditor(s: Script) { editing = s; screen = "编辑" }
+
+    internal fun saveRepair(script:Script, record:TaskRecord, info:com.konpaku.autoapp.ai.Diagnosis,
+                            repair:com.konpaku.autoapp.ai.Repair) {
+        if(active || busy.isNotBlank()) return
+        task("更新识别目标") {
+            val revised=withContext(Dispatchers.IO) { store.confirmRepair(script,record,info,repair) }
+            refresh()
+            if(editing?.id==script.id) editing=revised
+            notice="已更新第 ${record.step} 步，下次运行生效。可从历史版本撤销"
+        }
+    }
+
+    internal fun saveVariant(script: Script, record: TaskRecord, crop: com.konpaku.autoapp.ui.Replacement, live: Boolean) {
+        val target = player
+        val original = inProgress
+        val session = repairs
+        fun samePause() = target != null && player === target && paused && original === inProgress &&
+            original === script && session === repairs && target.failureImage == record.failureImage && target.lastFailure == record.reason
+        if (if (live) !samePause() else active) { notice="任务状态已变，请重新核对"; return }
+        task("保存备用状态") {
+            val baseline = if (live) session.baseline(script) else script
+            val updated = withContext(Dispatchers.IO) {
+                require(store.scripts().singleOrNull { it.id == script.id } == baseline &&
+                    store.file(script,"script.json").lastModified() <= record.startedAt &&
+                    Reports.image(store,script,record).isNotBlank()) { "脚本或现场已变更" }
+                val revised = baseline.learnState(record.step-1,ImageMarker(crop.name,crop.region,.94f))
+                store.snapshot(script,crop.name,crop.bytes)
+                store.save(revised)
+                revised
+            }
+            if (live) session.saved(baseline,updated)
+            refresh()
+            if (editing?.id == updated.id) editing=updated
+            if (live && samePause()) {
+                target!!.learnForResume(requireNotNull(original),updated)
+                togglePause()
+                notice="已保存，继续核对当前画面"
+            } else notice="备用状态已保存，下次运行生效"
+        }
+    }
+
+    fun recordEdit(script: Script, index: Int, replaceCount: Int) {
+        if (active || busy.isNotBlank()) return
+        task("准备局部录制") {
+            require(index in 0..script.steps.size && replaceCount in 0..script.steps.size-index)
+            prepare(script.game)
+            editing = script
+            editCapture = EditCapture(script, index, replaceCount)
+            notice = "到达起始画面后再点开始录制，结束时将更新「${script.name}」"
+            status = if (replaceCount == 0) "插入录制" else "替换第 ${index+1} 步起的 $replaceCount 步"
+        }
+    }
+
+    fun playFrom(script: Script,index: Int) {
+        if (active || busy.isNotBlank() || script.steps.getOrNull(index)?.enabled != true) return
+        startQueue(listOf(script.startingAt(index) to 1),null,emptyList(),false,script)
+    }
+
+    internal fun resumeVerified(script: Script,index: Int,expectedDisplay: Int) {
+        check(!active && busy.isBlank() && expectedDisplay > 0 && expectedDisplay == displayId && game == script.game)
+        startQueue(listOf(script.startingAt(index) to 1),null,emptyList(),false,script,expectedDisplay)
+    }
+
+    internal fun checkpointSource(script: Script) = repairs.baseline(script)
+
+    private fun beginService() {
+        startForegroundService(Intent(this,RunService::class.java))
+    }
+    private fun disconnected() {
+        idle.dismiss()
+        if(game == null && !active) return
+        cancelTouch()
+        val draft = recorder
+        recorder = null
+        editCapture = null
+        draft?.pause()
+        cancelBatch = true
+        player?.stop()
+        game = null
+        surface = null
+        displayId = -1
+        paused = false
+        notice = "Shizuku 服务断开，操作已中止。请重新授权后运行。"
+        addRecordingAsLaunch = null
+        screen = if (draftFlow != null) "编排流程" else "游戏"
+        stopService(Intent(this,RunService::class.java))
+        if(draft != null) ui.launch {
+            runCatching {
+                val partial = draft.finish("中断的录制")
+                if (partial.steps.isNotEmpty()) {
+                    withContext(Dispatchers.IO) { store.save(partial) }
+                    refresh()
+                }
+            }.onFailure { notice = "设备断开，录制未能完整保存" }
+        }
+    }
+
+    private fun task(title:String, scheduled:Boolean = false, block:suspend () -> Unit) {
+        if (busy.isNotBlank()) return
+        ui.launch {
+            busy = title
+            try { block() }
+            catch(e: CancellationException) { throw e }
+            catch(e: Throwable) {
+                notice = e.message?.take(160) ?: "操作失败"
+                if (scheduled) scheduler.report("定时托管未启动",notice)
+                if (game == null) stopService(Intent(this@AutoApp, RunService::class.java))
+            } finally { busy = "" }
+        }
+    }
+
+    private suspend fun prepare(g: Game, showPreview: Boolean = true) {
+        if (link.access != DeviceLink.Access.READY) {
+            if (showPreview) link.request()
+            error("请在授权完成后再试")
+        }
+        if (service == null) beginService()
+        val remote = link.connect()
+        val reuse = game == g && displayId > 0 && withContext(Dispatchers.IO) {
+            remote.valid(g.pkg) && remote.frame()?.isNotEmpty() == true
+        }
+        if (!reuse) {
+            cancelTouch()
+            game = null
+            displayId = withContext(input) {
+                remote.preview(null)
+                remote.stop()
+                remote.start(g.pkg,g.width,g.height,g.dpi)
+            }
+            check(displayId > 0) { "无法在虚拟屏启动游戏，请确认应用可用且未被其他虚拟屏占用" }
+        }
+        game = g
+        status = "游戏预览"
+        if (showPreview) screen = "预览"
+        attach(surface)
+        service?.update()
+    }
+
+    fun open(g:Game, record:Boolean = false) {
+        if(active) { screen="预览"; return }
+        task("正在打开 " + g.name) {
+            prepare(g)
+            if (record) beginRecording()
+        }
+    }
+
+    fun attach(s:Surface?) {
+        surface = s
+        val remote = link.device ?: return
+        ui.launch(input) { runCatching { remote.preview(s) } }
+    }
+
+    fun touch(action:Int,x:Int,y:Int,id:Int) {
+        if(!canTouch) return
+        val remote = link.device ?: return
+        val epoch = inputEpoch.get()
+        val current = recorder
+        current?.touch(action,x,y,id)
+        if (current != null) steps = current.size
+        ui.launch(input) {
+            if(epoch != inputEpoch.get()) return@launch
+            val ok = runCatching { remote.touch(action,x,y,id) }.getOrDefault(false)
+            if(!ok && action == 0) withContext(Dispatchers.Main) {
+                if (current != null && current === recorder && !paused) togglePause()
+                notice = "游戏触控不可用，请检查游戏是否在虚拟屏上"
+            }
+        }
+    }
+
+    fun cancelTouch() {
+        inputEpoch.incrementAndGet()
+        recorder?.touch(3,0,0,0)
+        val remote = link.device ?: return
+        ui.launch(input) { runCatching { remote.touch(3,0,0,0) } }
+    }
+
+    fun beginRecording() {
+        val g = game ?: return
+        if (active) return
+        val remote = link.device ?: return
+        idle.dismiss()
+        steps = 0
+        paused = false
+        status = "正在录制"
+        recorder = Recorder(g,remote,store) { problem ->
+            ui.launch {
+                if (recorder != null) {
+                    paused = true
+                    status = problem
+                    notice = problem
+                    service?.update()
+                }
+            }
+        }.also { it.start() }
+        service?.update()
+    }
+
+    fun togglePause() {
+        if (!active || switching || (player == null && recorder == null)) return
+        val p = player
+        val r = recorder
+        switching = true
+        ui.launch {
+            try {
+                if (!paused) {
+                    idle.dismiss()
+                    r?.pause()
+                    p?.pause()
+                    p?.awaitPaused()
+                    if (p !== player || r !== recorder) return@launch
+                    paused = true
+                    status = if(r != null) "录制已暂停" else "执行已暂停"
+                } else {
+                    cancelTouch()
+                    withContext(input) { /* Drain pending manual touches, including CANCEL. */ }
+                    if (p !== player || r !== recorder) return@launch
+                    paused = false
+                    status = if(r != null) "正在录制" else "继续执行"
+                    r?.resume()
+                    p?.resume()
+                }
+                service?.update()
+            } finally { switching = false }
+        }
+    }
+
+    fun finishRecording() {
+        val r = recorder ?: return
+        val edit = editCapture
+        val target = addRecordingAsLaunch
+        val draft = draftFlow
+        task("保存录制与关键画面") {
+            cancelTouch()
+            recorder = null
+            paused = false
+            status = "游戏预览"
+            service?.update()
+            val title = when (target) {
+                true -> "进入主页"
+                false -> "新脚本"
+                null -> "日常"
+            }
+            val used = scripts.filter { it.game.pkg == game?.pkg }.map { it.name }.toSet()
+            val number = generateSequence(1) { it + 1 }.first { "$title $it" !in used }
+            val raw = r.finish("$title $number")
+            if(raw.steps.isEmpty()) { notice = "没有录到操作，请在游戏画面内点击或滑动"; return@task }
+            withContext(Dispatchers.IO) { store.save(raw) }
+            refresh()
+            if (edit != null) {
+                editCapture = null
+                try {
+                    busy = "正在合并新录制"
+                    val capture = Analyzer(vision, store).analyze(raw)
+                    val merged = withContext(Dispatchers.IO) {
+                        val original = store.scripts().singleOrNull { it.id == edit.script.id }
+                        check(original == edit.script) { "原脚本有变动，本次录制已独立保留" }
+                        store.splice(edit.script,edit.index,edit.count,capture).also {
+                            com.konpaku.autoapp.engine.checkScript(it,1,null)
+                            store.save(it)
+                            store.delete(raw)
+                        }
+                    }
+                    openEditor(merged)
+                    notice = "已更新 ${capture.steps.size} 步，可在历史版本中恢复"
+                } finally { refresh() }
+                return@task
+            }
+            if (target != null && draft != null && draft.game.compatibleWith(raw.game)) {
+                addRecordingAsLaunch = null
+                draftFlow = if (target) draft.copy(launchId = raw.id)
+                    else draft.copy(parts = draft.parts + FlowPart(raw.id))
+                screen = "编排流程"
+                notice = "「${raw.name}」已独立保存，请保存流程以保留新顺序"
+                try { analyzeRaw(raw) } finally { editing = null }
+                renameRecorded = raw.id
+            } else {
+                recentRecordingId = raw.id
+                openEditor(raw)
+                analyzeRaw(raw)
+            }
+        }
+    }
+    internal fun applyRecordingAdvice(source: Script, revised: Script) {
+        if (active || busy.isNotBlank()) return
+        task("保存录制建议") {
+            withContext(Dispatchers.IO) {
+                check(store.scripts().singleOrNull { it.id == source.id } == source &&
+                    source.copy(steps=revised.steps)==revised) { "脚本已修改，请重新查看建议" }
+                val helpers=store.assist(source.game)
+                check(helpers.returnId!=source.id && helpers.popups.none { it.scriptId==source.id }) {
+                    "此脚本正在处理主页或弹窗，请先在「主页与弹窗」中移除引用"
+                }
+                com.konpaku.autoapp.engine.checkScript(revised,1,null)
+                store.save(revised)
+            }
+            refresh()
+            if (editing?.id==source.id) editing=revised
+            notice="已应用录制建议，可从脚本历史中撤销"
+        }
+    }
+
+    fun reanalyze(s:Script) = task("读取录制数据") {
+        val raw = store.raw(s) ?: error("这份脚本没有原始录制")
+        analyzeRaw(raw.copy(name=s.name, recovery=s.recovery))
+    }
+    fun completeOutcomes(script: Script) = task("正在本地比对点击前后的画面") {
+        val updated = Analyzer(vision, store).inferOutcomes(script)
+        val added = updated.steps.count { it.outcome != null } - script.steps.count { it.outcome != null }
+        if (added > 0) {
+            withContext(Dispatchers.IO) { store.save(updated) }
+            refresh()
+            if (editing?.id == script.id) editing = updated
+            notice = "新增 $added 个结果验证，已保留原有编辑"
+        } else notice = "没有找到可靠的新标志。可以点开步骤填写点击后才出现的文字"
+    }
+    private suspend fun analyzeRaw(raw:Script) {
+        busy = "本地识别按钮和点击结果"
+        val local = withContext(Dispatchers.Default) { Analyzer(vision,store).analyze(raw) }
+        withContext(Dispatchers.IO) { store.save(local) }
+        refresh()
+        editing = local
+        if(assistant.enabled) {
+            busy = "DeepSeek 正在整理步骤"
+            try {
+                val improved = withContext(Dispatchers.IO) { assistant.optimize(local,store,vision) }
+                withContext(Dispatchers.IO) { store.save(improved) }
+                refresh()
+                editing = improved
+            } catch(e: Exception) { notice = "AI 分析未完成，已保留本地识别结果" }
+        }
+    }
+
+    fun play(s: Script, count:Int = 1, trial:Int? = null) {
+        if (active || busy.isNotBlank()) return
+        startQueue(listOf(s to if (trial == null) count.coerceIn(1,99) else 1), trial, emptyList(), false)
+    }
+
+    fun playFlow(plan: FlowPlan) {
+        if (active || busy.isNotBlank()) return
+        try {
+            val run = ledger.forPlan(plan,scripts)
+            if (run.items.isEmpty()) { notice = "今天没有启用的脚本，未启动游戏"; return }
+            startQueue(run.queue,null,listOf(run),false)
+        } catch (e: Exception) { notice=e.message ?: "流程不可用" }
+    }
+
+    fun runBatch(runs: List<BatchRun>) {
+        if (active || busy.isNotBlank() || runs.isEmpty()) return
+        startQueue(runs.first().queue,null,runs,true)
+    }
+
+    internal fun startScheduled(token: String?, caller: RunService, startId: Int) {
+        val grant = scheduler.claim(token)
+        if (grant == null || !availableForSchedule) {
+            if (grant != null) scheduler.report("定时托管已跳过","已有任务或游戏正在运行")
+            if (!active && game == null && busy.isBlank()) caller.stopSelfResult(startId)
+            return
+        }
+        task("正在准备定时托管", scheduled = true) {
+            preparingAlarm = true
+            alarmCancelled = false
+            try {
+                status = "检查今日未完成任务"
+                caller.update()
+                val runs = withContext(Dispatchers.IO) { ledger.scheduledQueue(flows,scripts) }
+                if (runs.isEmpty()) {
+                    scheduler.report("定时托管已检查","所选流程没有未完成的任务，未启动游戏")
+                    caller.stopSelfResult(startId)
+                    return@task
+                }
+                // The Shizuku binder may arrive after this process was started by Android.
+                link.refresh()
+                withTimeoutOrNull(4_000L) {
+                    while (!alarmCancelled && link.access == DeviceLink.Access.NO_SERVICE) {
+                        delay(200L)
+                        link.refresh()
+                    }
+                }
+                check(!alarmCancelled && service === caller && scheduler.stillValid(grant)) { "定时任务已取消或过期" }
+                check(link.access == DeviceLink.Access.READY) { "请检查 Shizuku 运行状态和授权后手动启动" }
+                launchQueue(runs.first().queue,null,runs,true,null,grant)
+            } finally { preparingAlarm = false }
+        }
+    }
+
+    private suspend fun releaseGame() {
+        cancelTouch()
+        game = null
+        surface = null
+        displayId = -1
+        withContext(input) { link.device?.preview(null); link.device?.stop() }
+    }
+
+    private fun startQueue(single: List<Pair<Script, Int>>, trial: Int?, runs: List<BatchRun>, managed: Boolean,
+                           source: Script? = null, expectedDisplay: Int? = null) {
+        if (single.isEmpty()) return
+        task(if (managed) "准备托管" else "准备运行") {
+            launchQueue(single, trial, runs, managed, source, null, expectedDisplay)
+        }
+    }
+
+    private suspend fun launchQueue(single: List<Pair<Script, Int>>, trial: Int?, runs: List<BatchRun>,
+                                    managed: Boolean, source: Script?, alarm: AlarmTicket?, expectedDisplay: Int? = null) {
+            if (runs.isNotEmpty()) ledger.validate(runs, flows, scripts, managed)
+            val all = if (runs.isEmpty()) single else runs.flatMap { it.queue }
+            for ((s, n) in all) com.konpaku.autoapp.engine.checkScript(s,n,trial)
+            if (link.access != DeviceLink.Access.READY) {
+                if (alarm == null) link.request()
+                error("请在授权后再试")
+            }
+            if (runs.isNotEmpty()) withContext(Dispatchers.IO) { ledger.beginBatch(runs) }
+            if (alarm == null) beginService()
+            else if (alarmCancelled || service == null || !scheduler.stillValid(alarm)) {
+                withContext(Dispatchers.IO) { ledger.closePending(runs,"定时任务已取消或过期") }
+                error("定时任务已取消或过期")
+            }
+            cancelBatch = false
+            paused = false
+            repairs = RepairSession(source)
+            inProgress = single.first().first
+            idle.dismiss()
+            if (managed && screen == "托管" && displayPrefs.getBoolean(IDLE_AUTO, false)) {
+                idle.enter(playing = true, hasGame = game != null, recording = false, paused = false)
+            }
+            running = ui.launch {
+                var completed = 0
+                var failures = 0
+                var reviews = 0
+                var blocked = 0
+                val skippedGames = mutableSetOf<String>()
+                try {
+                    val count = maxOf(1,runs.size)
+                    for (n in 0 until count) {
+                        if (cancelBatch) break
+                        val run = runs.getOrNull(n)
+                        if (alarm != null && run != null) ledger.checkScheduledDay(run)
+                        val queue = run?.queue ?: single
+                        val s = queue.first().first
+                        if (s.game.pkg in skippedGames) {
+                            blocked += queue.size
+                            if (run != null) withContext(Dispatchers.IO) {
+                                run.items.indices.forEach { ledger.mark(run,it,TaskState.SKIPPED,"本游戏启动失败或维护") }
+                            }
+                            continue
+                        }
+                        val prefix = if (managed) "${n+1}/$count · " else ""
+                        val tracker = run?.let { BatchProgress(ledger,it) }
+                        runningFlow = run?.plan
+                        inProgress = s
+                        status = prefix+"启动 "+s.game.name
+                        service?.update()
+                        try {
+                            if (expectedDisplay == null) prepare(s.game, showPreview = !managed)
+                            else {
+                                check(displayId == expectedDisplay && game == s.game) { "已核对的虚拟屏已关闭" }
+                                screen = "预览"
+                            }
+                            cancelTouch()
+                            withContext(input) { /* Drain manual touches before scripted input. */ }
+                        } catch (e: Exception) {
+                            if (e is CancellationException) throw e
+                            if (run != null && !cancelBatch) withContext(Dispatchers.IO) {
+                                ledger.mark(run,0,TaskState.FAILED,"启动失败 · "+e.message.orEmpty())
+                            }
+                            if (!managed || run?.skipGameOnError != true || link.device == null) throw e
+                            withContext(Dispatchers.IO) { ledger.closePending(listOf(run),"本游戏启动失败") }
+                            blocked += queue.size - 1
+                            skippedGames += s.game.pkg
+                            failures++
+                            releaseGame()
+                            continue
+                        }
+                        if (cancelBatch) break
+                        val result = runGame(queue,trial,tracker,prefix,managed,alarm != null)
+                        if (run == null) { status = result; break }
+                        val maintenance = result.startsWith("维护跳过")
+                        if (maintenance) {
+                            skippedGames += s.game.pkg
+                            withContext(Dispatchers.IO) { ledger.closePending(listOf(run),"本游戏维护中") }
+                        }
+                        val interrupted = result.startsWith("已停止") || result=="脚本已结束"
+                        val stats = requireNotNull(tracker)
+                        completed += stats.verified
+                        failures += stats.failed
+                        reviews += stats.review
+                        blocked += stats.blocked + if (maintenance) queue.size - stats.current - 1 else 0
+                        val inactive = run.plan.parts.size - run.plan.todaysParts(run.date).size
+                        val summary = if (interrupted || maintenance) result else
+                            stats.summary() + if (inactive > 0) " · 跳过 $inactive 项" else ""
+                        withContext(Dispatchers.IO) { store.recordFlow(run.plan,summary,stats.entries) }
+                        status = summary
+                        if (interrupted) { cancelBatch=true; break }
+                        if (managed) {
+                            releaseGame()
+                            screen = "托管"
+                        }
+                    }
+                    if (managed && !cancelBatch) status="托管完成 · 已验证 $completed 项 · 失败 $failures 项 · 待核实 $reviews 项" +
+                        if (blocked > 0) " · 跳过 $blocked 项" else ""
+                    if (cancelBatch && !status.startsWith("已停止") && status != "脚本已结束") status = "已停止"
+                } catch (e: Exception) {
+                    status = "已停止 · " + (e.message?.take(100) ?: "运行异常")
+                } finally {
+                    idle.dismiss()
+                    if (managed && (game != null || displayId > 0)) {
+                        withContext(NonCancellable) {
+                            runCatching { releaseGame() }.onFailure { status = "虚拟屏关闭失败，请检查设备服务" }
+                        }
+                    }
+                    if (runs.isNotEmpty()) {
+                        val written = withContext(NonCancellable + Dispatchers.IO) {
+                            runCatching { ledger.closePending(runs,"队列已结束，此项未开始") }.isSuccess
+                        }
+                        if (!written) status = "执行报告保存失败，请核对本次结果"
+                    }
+                    player = null
+                    paused = false
+                    runningFlow = null
+                    inProgress = null
+                    repairs = RepairSession()
+                    running = null
+                    notice = status
+                    if (managed) scheduler.report(if (alarm != null) "定时托管结果" else "托管结果",
+                        status, scheduled = alarm != null)
+                    refresh()
+                    if (game == null) {
+                        if (screen == "预览") screen = if(managed) "托管" else "游戏"
+                        stopService(Intent(this@AutoApp, RunService::class.java))
+                    } else service?.update()
+                }
+            }
+    }
+
+    private suspend fun runGame(
+        queue: List<Pair<Script,Int>>, trial: Int?, tracker: BatchProgress?, prefix: String, managed: Boolean,
+        scheduled: Boolean
+    ): String {
+        var rounds = queue.first().second
+        var position = prefix
+        val run = tracker?.run
+        val p = Player(requireNotNull(link.device),vision,store, onProgress = { round,step,name ->
+            tracker?.step(step)
+            ui.launch {
+                val text = if (rounds>1 || run == null) "第 $round/$rounds 轮 · " else ""
+                if (!paused) status = "$position$text$step $name"
+                service?.update()
+            }
+        }, onPause = { reason -> ui.launch {
+            idle.dismiss()
+            paused=true
+            status="已暂停 · $position$reason"
+            if (managed) scheduler.report("托管暂停，请核实",status,scheduled)
+            service?.update()
+        } }, relaunch = { restart(it) }, skipMaintenance = managed && run?.skipGameOnError == true,
+            shouldRun = { i ->
+                if (scheduled && run != null) ledger.checkScheduledDay(run)
+                tracker?.mayBegin(i) != false
+            },
+            onResult = { i,ok,reason,step,image,acted -> tracker?.end(i,ok,reason,step,image,acted) })
+        queue.forEach { (script,_) ->
+            val saved = repairs.baseline(script)
+            if (script !== saved) p.learnForResume(script,saved)
+        }
+        player=p
+        var result = "意外中断"
+        try {
+            result = if (tracker == null) p.play(queue.first().first,rounds,trial) else
+                p.playQueue(queue) { i,script,repeatCount ->
+                    tracker.begin(i,script,repeatCount)
+                    ui.launch {
+                        position = prefix+"${i+1}/${queue.size} ${script.name} · "
+                        rounds = repeatCount
+                        inProgress=script
+                    }
+                }
+            return result
+        } finally {
+            player=null
+            if (tracker != null) withContext(NonCancellable+Dispatchers.IO) {
+                val safe = !p.acted && !cancelBatch && p.lastFailure.isNotBlank()
+                tracker.interrupted(p.lastFailure.ifBlank { result },p.failureImage,safe)
+            }
+        }
+    }
+
+    fun stopAction() {
+        if (preparingAlarm && !active) { alarmCancelled = true; return }
+        idle.dismiss()
+        if (recorder != null) { finishRecording(); return }
+        cancelBatch = true
+        player?.stop()
+        cancelTouch()
+    }
+    fun closeGame() {
+        idle.dismiss()
+        if(active) { stopAction(); return }
+        task("结束虚拟屏") {
+            editCapture = null
+            cancelTouch()
+            game = null
+            addRecordingAsLaunch = null
+            screen = if(draftFlow != null) "编排流程" else "游戏"
+            displayId = -1
+            withContext(input) {
+                runCatching { link.device?.preview(null); link.device?.stop() }
+            }
+            stopService(Intent(this@AutoApp,RunService::class.java))
+        }
+    }
+}

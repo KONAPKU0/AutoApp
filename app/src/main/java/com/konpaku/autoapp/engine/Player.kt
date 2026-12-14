@@ -1,0 +1,731 @@
+package com.konpaku.autoapp.engine
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.os.SystemClock
+import com.konpaku.autoapp.data.Kind
+import com.konpaku.autoapp.data.Outcome
+import com.konpaku.autoapp.data.Point
+import com.konpaku.autoapp.data.Script
+import com.konpaku.autoapp.data.Step
+import com.konpaku.autoapp.data.Store
+import com.konpaku.autoapp.data.FailureMode
+import com.konpaku.autoapp.data.GameAssist
+import com.konpaku.autoapp.data.PopupKind
+import com.konpaku.autoapp.data.PopupRule
+import com.konpaku.autoapp.data.compatibleWith
+import com.konpaku.autoapp.device.IGameDevice
+import com.konpaku.autoapp.vision.Label
+import com.konpaku.autoapp.vision.Vision
+import com.konpaku.autoapp.ObservationPace
+import com.konpaku.autoapp.vision.LineCache
+import kotlin.coroutines.coroutineContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import com.konpaku.autoapp.engine.PlaybackGate.State
+import kotlinx.coroutines.withContext
+
+/** A player owns one run. A paused run keeps its exact loop and step position in the coroutine. */
+class Player(
+    private val device: IGameDevice,
+    private val vision: Vision,
+    private val store: Store,
+    private val onProgress: (round: Int, step: Int, name: String) -> Unit = { _, _, _ -> },
+    private val onPause: (String) -> Unit = {},
+    private val relaunch: (suspend (Script) -> Unit)? = null,
+    private val skipMaintenance: Boolean = false,
+    private val shouldRun: (Int) -> Boolean = { true },
+    private val onResult: (segment: Int, verified: Boolean, failure: String, step: Int, file: String, acted: Boolean) -> Unit =
+        { _, _, _, _, _, _ -> },
+) {
+    private class Miss(message: String) : Exception(message)
+    private class Recover(val mode: FailureMode, val reason: String) : Exception()
+    private lateinit var assist: GameAssist
+    private lateinit var home: HomeGuard
+    private var helpers = emptyMap<String,Script>()
+    private var auxiliary = false
+    private var trialRun = false
+    private val popupBudget = PopupBudget()
+    private var activePopup: PopupRule? = null
+    private var attempt = 0
+    private var risky = false
+    private var confirmed = false
+    private var unverifiedAction = false
+    private var currentStep = 0
+    private var currentRound = 0
+    var failureImage = ""
+        private set
+    var acted = false
+        private set
+    var lastFailure = ""
+        private set
+    private class Finished(val status: String) : Exception()
+    private class Interrupted : Exception()
+    private val gate = PlaybackGate()
+    @Volatile internal var pausedPoint: ResumePoint? = null
+        private set
+    @Volatile private var reached: ResumePoint? = null
+    internal fun confirmPoint(point: ResumePoint) {
+        check(gate.state == State.PAUSED && pausedPoint === point) { "暂停位置已改变" }
+        if (point.mode == ResumePoint.Mode.ARRIVED) reached = point
+    }
+    // A live repair changes read-only observations only, never the current gesture or branch actions.
+    @Volatile private var learned: Map<Step, List<com.konpaku.autoapp.data.ImageMarker>> = emptyMap()
+    internal fun learnForResume(original: Script, updated: Script) {
+        val entries = java.util.IdentityHashMap<Step,List<com.konpaku.autoapp.data.ImageMarker>>()
+        entries.putAll(learned)
+        fun visit(a: Step,b: Step) {
+            if (a.acceptsVariant() && b.variants != a.variants) entries[a] = b.variants
+            a.yes.zip(b.yes).forEach { (x,y) -> visit(x,y) }
+            a.no.zip(b.no).forEach { (x,y) -> visit(x,y) }
+        }
+        original.steps.zip(updated.steps).forEach { (a,b) -> visit(a,b) }
+        learned = entries
+    }
+    private fun observation(step: Step) = learned[step]?.let { step.copy(variants = it) } ?: step
+    private var lastFrame: ByteArray? = null
+    private val lines = LineCache()
+    private val trace = ArrayDeque<String>()
+    private var budget: PlaybackBudget? = null
+
+    fun stop() = gate.stop()
+    fun pause() = gate.pause()
+    suspend fun awaitPaused() = gate.awaitPaused()
+    fun resume() = gate.resume()
+
+    suspend fun play(script: Script, rounds: Int = 1, trial: Int? = null): String =
+        runSegments(listOf(script to rounds), trial, null)
+
+    /** One queue owns one gate. Only the asset directory and the local step/round counters change. */
+    suspend fun playQueue(
+        queue: List<Pair<Script, Int>>,
+        onSegment: (index: Int, script: Script, repeatCount: Int) -> Unit = { _, _, _ -> },
+    ): String = runSegments(queue.toList(), null, onSegment)
+
+    private suspend fun runSegments(
+        queue: List<Pair<Script, Int>>,
+        trial: Int?,
+        onSegment: ((Int, Script, Int) -> Unit)?,
+    ): String = withContext(Dispatchers.IO) {
+        // Validate the entire selection before even the launch script can send a tap.
+        require(queue.isNotEmpty()) { "没有可执行的分段" }
+        val game = queue.first().first.game
+        assist = store.assist(game)
+        home = HomeGuard(game,store,vision)
+        trialRun = trial != null
+        helpers = if (assist.returnId.isNotEmpty() || assist.popups.isNotEmpty())
+            store.scripts().filter { it.game.compatibleWith(game) && it.canAssist() }.associateBy { it.id }
+        else emptyMap()
+        for ((script, rounds) in queue) {
+            checkScript(script, rounds, trial)
+            val target = script.game
+            require(target.pkg == game.pkg && target.width == game.width &&
+                target.height == game.height && target.dpi == game.dpi) {
+                "分段「${script.name}」的游戏或画面配置不一致"
+            }
+        }
+        var failed = 0
+        var blocked = 0
+        gate.begin()
+        try {
+            queue.forEachIndexed { index, (script, rounds) ->
+                budget = null
+                awaitRunning()
+                if (onSegment != null && !shouldRun(index)) {
+                    blocked++
+                    return@forEachIndexed
+                }
+                trace.clear()
+                lastFrame = null
+                lastFailure = ""
+                failureImage = ""
+                acted = false
+                risky = false
+                confirmed = false
+                unverifiedAction = false
+                attempt = 0
+                currentStep = 0
+                currentRound = 1
+                popupBudget.reset()
+                lines.clear()
+                val matcher = FrameMatcher(script, store, vision,lines)
+                onSegment?.invoke(index, script, rounds)
+                budget = script.recovery.maxMinutes.takeIf { it > 0 }?.let {
+                    PlaybackBudget(it, SystemClock.elapsedRealtime())
+                }
+                if (trial != null) {
+                    execute(script, matcher, script.steps[trial], 1, trial + 1, script.steps.getOrNull(trial + 1))
+                    checkBudget()
+                    return@withContext "单步完成"
+                }
+                try {
+                    val ok = runScript(script,matcher,rounds,onSegment != null)
+                    awaitRunning()
+                    if (!ok) failed++
+                    onResult(index,ok && confirmed && !unverifiedAction,if(ok) "" else lastFailure,currentStep,failureImage,acted)
+                    record(script, if (ok) "已完成 $rounds 轮" else "已跳过 · $lastFailure")
+                } catch (done: Finished) {
+                    record(script, done.status)
+                    throw done
+                }
+            }
+            if (blocked > 0) "已完成 ${queue.size-failed-blocked} 项 · 失败跳过 $failed 项 · 前置未通过 $blocked 项"
+            else if (failed > 0) "已完成 ${queue.size-failed} 项 · 失败跳过 $failed 项"
+            else if (onSegment == null) "已完成 ${queue.single().second} 轮" else "已完成 ${queue.size} 段"
+        } catch (done: Finished) {
+            done.status
+        } finally {
+            release()
+            lastFrame = null
+            budget = null
+            gate.end()
+            lines.clear()
+            vision.releaseWorkBuffers()
+        }
+    }
+
+    private fun saveFailure(script: Script, reason: String, privateScreen: Boolean) {
+        pausedPoint = null
+        lines.clear()
+        lastFailure = reason
+        if (privateScreen) lastFrame = null
+        failureImage = runCatching {
+            store.failure(script,currentStep,reason,lastFrame.takeIf { script.recovery.keepFailure })
+        }.getOrDefault("")
+    }
+
+    private suspend fun runScript(script: Script, matcher: FrameMatcher, rounds: Int, flow: Boolean): Boolean {
+        var allVerified = true
+        for (round in 1..rounds) {
+            risky = false
+            confirmed = false
+            while (true) {
+                try {
+                    script.steps.forEachIndexed { i, step ->
+                        execute(script,matcher,step,round,i+1,script.steps.getOrNull(i+1))
+                    }
+                    break
+                } catch (e: Recover) {
+                    checkRunningOrPause()
+                    if (e.mode == FailureMode.RESTART) {
+                        attempt++
+                        onProgress(round,currentStep,"重启游戏 $attempt/${script.recovery.limit}")
+                        requireNotNull(relaunch).invoke(script)
+                    } else {
+                        restoreHome(script,matcher)
+                        if (e.mode == FailureMode.HOME_SKIP) {
+                            lastFailure = e.reason
+                            return false
+                        }
+                        attempt++
+                    }
+                    confirmed = false
+                }
+            }
+            if (script.recovery.returnHome || (flow && assist.betweenParts)) restoreHome(script,matcher)
+            allVerified = allVerified && confirmed
+        }
+        confirmed = allVerified
+        return true
+    }
+
+    private suspend fun checkRunningOrPause() {
+        release()
+        awaitRunning()
+    }
+
+    private suspend fun runHelper(id: String, rule: PopupRule? = null) {
+        val helper = helpers[id] ?: error("恢复脚本不可用，请检查游戏和录制步骤")
+        checkScript(helper,1,null)
+        val matcher = FrameMatcher(helper,store,vision)
+        auxiliary = true
+        activePopup = rule
+        try {
+            helper.steps.forEachIndexed { i, item ->
+                // A reconnect must match a live retry label. Never fall back to a similar image.
+                val action = if (rule?.kind == PopupKind.NETWORK && item.kind == Kind.TAP_TEXT)
+                    item.copy(image = "", otherwiseText = "", otherwiseImage = "") else item
+                execute(helper,matcher,action.copy(timeoutMs = minOf(item.timeoutMs,12_000), allowRetry = false),
+                    currentRound,currentStep,helper.steps.getOrNull(i+1))
+            }
+        } catch (miss: Miss) {
+            // Never apply the parent script's skip/restart policy to a failed recovery action.
+            error("响应脚本目标或结果未确认，请手动处理")
+        } finally { auxiliary = false; activePopup = null }
+    }
+
+    private fun identifyPopup(labels: List<Label>) = selectPopup(assist.popups,labels.map { it.text to it.score })
+
+    private suspend fun popup(
+        script: Script, labels: List<Label>, pending: Boolean = false,
+        belongsToScript: (PopupRule) -> Boolean = { false },
+    ): Boolean {
+        if (auxiliary) {
+            if (activePopup == null) check(identifyPopup(labels) == null) { "返回主页时出现弹窗，请手动处理" }
+            return false
+        }
+        val rule = identifyPopup(labels) ?: return false
+        if (trialRun || rule.scriptId == script.id) return false
+        if (labels.loading()) { waitWhileRunning(350); return true }
+        if (belongsToScript(rule)) return false
+        rule.requireHelper(helpers[rule.scriptId])
+        val n = popupBudget.take(rule,pending || unverifiedAction || (acted && !confirmed))
+        val label = "${rule.kind.label} · ${rule.title} · $n/${rule.limit}"
+        onProgress(currentRound,currentStep,label)
+        if (trace.size >= 160) trace.removeFirst()
+        trace.addLast("${System.currentTimeMillis()}\t$currentRound\t$currentStep\tPOPUP\t$label")
+        if (rule.kind == PopupKind.NETWORK) waitWhileRunning(1_000L * n)
+        runHelper(rule.scriptId,rule)
+        waitWhileRunning(if (rule.kind == PopupKind.NETWORK) 1_500L else 500L)
+        return true
+    }
+
+    private fun guardPopupTap(labels: List<Label>, hit: Hit) {
+        val rule = activePopup ?: return
+        check(identifyPopup(labels) == rule && !labels.loading()) { "弹窗已变化，请人工核对" }
+        val area = android.graphics.Rect(hit.x-48,hit.y-24,hit.x+48,hit.y+24)
+        check(labels.none { android.graphics.Rect.intersects(area,it.box) && consequential.containsMatchIn(it.text) }) {
+            "弹窗按钮涉及领取或兑换，请手动处理"
+        }
+    }
+
+    private suspend fun restoreHome(script: Script, matcher: FrameMatcher) {
+        var used = false
+        while (true) {
+            awaitRunning()
+            try {
+                check(assist.ready) { "未设置主页，请停止后在预览中设置" }
+                onProgress(currentRound,currentStep,"确认游戏主页")
+                var matches = 0
+                val deadline = SystemClock.uptimeMillis()+12_000
+                while (SystemClock.uptimeMillis() < deadline) {
+                    checkRunning()
+                    verify(script)
+                    val frame = capture()
+                    try {
+                        val labels = matcher.read(frame)
+                        checkRunning()
+                        check(labels.none { Safety.approval(it.text) }) { "主页出现确认弹窗" }
+                        if (popup(script,labels)) { matches = 0; continue }
+                        if (home.visible(assist,frame,labels)) {
+                            if (++matches >= 2) return
+                        } else {
+                            matches = 0
+                            if (!used && !labels.loading() && labels.isNotEmpty() &&
+                                assist.returnId.isNotBlank() && assist.returnId != script.id &&
+                                SystemClock.uptimeMillis() >= deadline-9_000) {
+                                used = true
+                                runHelper(assist.returnId)
+                                break
+                            }
+                        }
+                    } finally { frame.recycle() }
+                    delay(350)
+                }
+                if (SystemClock.uptimeMillis() >= deadline) error("未确认主页，请手动返回主页后继续")
+            } catch (e: Interrupted) { continue }
+            catch (e: CancellationException) { throw e }
+            catch (e: Finished) { throw e }
+            catch (e: Exception) {
+                release()
+                used = true
+                val reason = e.message ?: "无法返回主页"
+                saveFailure(script,reason,e is ManualScreen)
+                if (gate.acknowledged(State.RUNNING)) onPause(reason)
+            }
+        }
+    }
+
+    private fun record(script: Script, result: String) {
+        store.recordResult(script, result)
+        runCatching { store.saveTrace(script, trace.toList()) }
+    }
+
+    private suspend fun execute(script: Script, matcher: FrameMatcher, step: Step, round: Int, index: Int, next: Step?) {
+        if (!step.enabled) return
+        if (!auxiliary) { currentStep = index; currentRound = round }
+        awaitRunning()
+        if (trace.size >= 160) trace.removeFirst()
+        trace.addLast("${System.currentTimeMillis()}\t$round\t$index\t${step.kind}\t${step.name.lineSequence().first().take(60)}")
+        onProgress(round, index, step.name)
+        waitWhileRunning(step.delayMs)
+        when (step.kind) {
+            Kind.STOP -> throw Finished("脚本已结束")
+            Kind.LOOP -> repeat(step.count) {
+                step.yes.forEachIndexed { i, item -> execute(script, matcher, item, round, index, step.yes.getOrNull(i + 1)) }
+            }
+            Kind.IF -> {
+                val hit = perform(script, matcher, step, next = null, inject = false) {}
+                val branch = if (hit.positive) step.yes else step.no
+                if (!auxiliary && branch.none { it.enabled }) confirmed = true
+                branch.forEachIndexed { i, item -> execute(script, matcher, item, round, index, branch.getOrNull(i + 1)) }
+            }
+            else -> {
+                val hit = perform(script, matcher, step, next, step.kind != Kind.WAIT_IMAGE && step.kind != Kind.WAIT_TEXT) { phase ->
+                    onProgress(round, index, "${step.name} · $phase")
+                    if (trace.size >= 160) trace.removeFirst()
+                    trace.addLast("${System.currentTimeMillis()}\t$round\t$index\tRESULT\t$phase")
+                }
+                if (!auxiliary) confirmed = !hit.positive || step.kind == Kind.WAIT_TEXT ||
+                    step.kind == Kind.WAIT_IMAGE || (step.verifyResult && step.resultMarker(next) != null)
+            }
+        }
+    }
+
+    private class Target(
+        val hit: Hit,
+        val reference: Bitmap? = null,
+        val labels: List<Label> = emptyList(),
+    ) {
+        val watch = OutcomeWatch(SystemClock.uptimeMillis(), reference != null)
+    }
+
+    /** Keep the pending action outside the pause/resume loop. Once dispatched, a timeout, manual
+     * pause or device error can only return to observation, never to the initial tap. */
+    private suspend fun perform(
+        script: Script, matcher: FrameMatcher, step: Step, next: Step?, inject: Boolean, progress: (String) -> Unit,
+    ): Hit {
+        val result = if (step.verifyResult) step.resultMarker(next?.let(::observation)) else null
+        var sent: Target? = null
+        try {
+            while (true) {
+                awaitRunning(sent?.watch)
+                try {
+                    val arrival = reached
+                    reached = null
+                    pausedPoint = null
+                    if (arrival != null) {
+                        check(!auxiliary && sent == null && arrival == script.livePoint(currentStep-1,step,false))
+                        arrival.verifyLive(script, device, store, vision)
+                        checkRunning()
+                        progress("已核对手动到达的目标页")
+                        return Hit(0,0,positive=false)
+                    }
+                    val previous = sent
+                    if (previous != null) {
+                        confirm(script, matcher, step, next, requireNotNull(result), previous, progress)
+                        return previous.hit
+                    }
+                    val target = locate(script, matcher, step, inject, result, progress)
+                    if (!inject || !target.hit.positive) return target.hit
+                    if (result != null) sent = target
+                    if (!auxiliary) {
+                        acted = true
+                        if (!step.navigationTarget() || target.hit.approval) risky = true
+                        if (result == null && (target.hit.approval ||
+                                consequential.containsMatchIn(step.text + step.name))) unverifiedAction = true
+                    }
+                    gesture(script, step, target.hit)
+                    if (result == null) return target.hit
+                    target.watch.defer(SystemClock.uptimeMillis())
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Finished) {
+                    throw e
+                } catch (_: Interrupted) {
+                    sent?.watch?.suspendRetries()
+                } catch (e: Exception) {
+                    sent?.watch?.suspendRetries()
+                    release()
+                    if (auxiliary) throw e
+                    val reason = "${step.name} · ${e.message ?: "服务已断开"}"
+                    saveFailure(script,reason,e is ManualScreen)
+                    if (skipMaintenance && e is ManualScreen && e.maintenance && !acted && sent == null)
+                        throw Finished("维护跳过 · $reason")
+                    val policy = script.recovery
+                    if (!trialRun && e is Miss && sent == null && gate.state == State.RUNNING) {
+                        if (policy.mode == FailureMode.STOP) throw Finished("已停止 · $reason")
+                        if (policy.mode == FailureMode.HOME_SKIP && assist.ready && !unverifiedAction && (!risky || confirmed))
+                            throw Recover(policy.mode,reason)
+                        if (attempt < policy.limit) when (policy.mode) {
+                            FailureMode.RETRY -> {
+                                attempt++
+                                progress("再次查找 $attempt/${policy.limit}")
+                                continue
+                            }
+                            FailureMode.HOME_RETRY, FailureMode.RESTART -> if (!risky &&
+                                (policy.mode == FailureMode.RESTART && relaunch != null ||
+                                    policy.mode == FailureMode.HOME_RETRY && assist.ready))
+                                throw Recover(policy.mode,reason)
+                            else -> Unit
+                        }
+                    }
+                    if (gate.acknowledged(State.RUNNING)) {
+                        if (!trialRun && e !is ManualScreen && currentStep > 0)
+                            pausedPoint = script.livePoint(currentStep-1,step,sent != null)
+                        runCatching { store.recordResult(script, "已暂停 · $reason") }
+                        onPause(reason)
+                    }
+                }
+            }
+        } finally {
+            sent?.reference?.recycle()
+        }
+    }
+
+    private suspend fun locate(
+        script: Script, matcher: FrameMatcher, step: Step, inject: Boolean,
+        result: Outcome?, progress: (String) -> Unit,
+    ): Target {
+        val cadence = ObservationPace()
+        val deadline = SystemClock.uptimeMillis() + step.timeoutMs
+        var loadingUntil = 0L
+        val stableObservation = if (!inject && step.stableObservation) StableObservation() else null
+        while (SystemClock.uptimeMillis() < deadline) {
+            checkRunning()
+            verify(script)
+            val bitmap = capture()
+            try {
+                val labels = matcher.read(bitmap)
+                checkRunning()
+                val matched by lazy(LazyThreadSafetyMode.NONE) {
+                    matcher.find(observation(step), bitmap, labels)
+                }
+                var recordedReward: PopupRule? = null
+                if (popup(script,labels) { rule ->
+                    rule.belongsToScript(inject, observed = { matched != null }, recordedTitle = {
+                        matcher.recordedTitle(step,rule.title).also { if (it) recordedReward = rule }
+                    })
+                }) {
+                    stableObservation?.observe(null)
+                    continue
+                }
+                val now = SystemClock.uptimeMillis()
+                // Manual observations can still explicitly wait for Loading.
+                if ((inject || stableObservation != null) && labels.loading()) {
+                    stableObservation?.observe(null)
+                    if (loadingUntil == 0L) progress("等待加载结束")
+                    loadingUntil = now + 500
+                } else if (now >= loadingUntil) {
+                    val candidate = matched
+                    val hit = if (stableObservation?.observe(candidate?.positive) == false) null else candidate
+                    checkRunning()
+                    if (SystemClock.uptimeMillis() >= deadline) break
+                    if (hit != null) {
+                        if (!inject || !hit.positive) return Target(hit)
+                        guardPopupTap(labels,hit)
+                        if (result != null) {
+                            check(!matcher.arrived(result, bitmap, labels, beforeTap = true)) {
+                                "点击前已存在结果标志，无法区分页面，请检查验证条件"
+                            }
+                        }
+                        val fresh = capture()
+                        val stable = try {
+                            if (activePopup != null) guardPopupTap(matcher.read(fresh),hit)
+                            if (recordedReward != null) {
+                                val current = matcher.read(fresh)
+                                check(!current.loading() && identifyPopup(current) == recordedReward) {
+                                    "录制的奖励弹窗已变化，请手动核对"
+                                }
+                            }
+                            matcher.sameTarget(bitmap, fresh, hit)
+                        } finally { fresh.recycle() }
+                        if (stable) {
+                            checkRunning()
+                            verify(script)
+                            if (SystemClock.uptimeMillis() >= deadline) break
+                            if (result == null || !matcher.navigationVisible(step, hit, labels)) return Target(hit)
+                            return Target(hit, bitmap.copy(Bitmap.Config.ARGB_8888, false), labels)
+                        }
+                    }
+                }
+            } finally { bitmap.recycle() }
+            pollDelay(cadence,loadingUntil,deadline,verifying = false)
+        }
+        throw Miss("等待目标超时")
+    }
+
+    private fun List<Label>.loading() = any { it.score >= .70f && isLoadingLabel(it.text) }
+
+    private suspend fun pollDelay(pace: ObservationPace, loadingUntil: Long, deadline: Long, verifying: Boolean) {
+        val now = SystemClock.uptimeMillis()
+        var left = pace.delayMs(vision.adaptivePoll,now < loadingUntil,deadline - now,verifying)
+        while (left > 0L) {
+            checkRunning()
+            val part = minOf(left,120L)
+            delay(part)
+            left -= part
+        }
+    }
+
+    /** A delayed response could arrive during recognition. Even a very small marker or a new
+     * dialog on the final frame disqualifies the repeat, regardless of global similarity. */
+    private fun safeToRetry(
+        matcher: FrameMatcher, step: Step, result: Outcome, sent: Target, bitmap: Bitmap, labels: List<Label>,
+    ): Boolean {
+        if (matcher.find(step, bitmap, labels) != sent.hit) return false
+        val fresh = capture()
+        return try {
+            if (!matcher.samePage(bitmap, fresh, sent.hit)) return false
+            val live = matcher.read(fresh)
+            !live.loading() && matcher.sameLabels(sent.labels, live) &&
+                matcher.navigationVisible(step, sent.hit, live) &&
+                !matcher.arrived(result, fresh, live, beforeTap = true) &&
+                matcher.find(step, fresh, live) == sent.hit
+        } finally { fresh.recycle() }
+    }
+
+    private suspend fun confirm(
+        script: Script, matcher: FrameMatcher, step: Step, next: Step?, result: Outcome,
+        sent: Target, progress: (String) -> Unit,
+    ) {
+        val watch = sent.watch
+        val cadence = ObservationPace()
+        val timeout = if (step.outcome == null) maxOf(step.timeoutMs, next?.timeoutMs ?: 0L) else step.timeoutMs
+        val deadline = SystemClock.uptimeMillis() + timeout
+        var loadingUntil = 0L
+        progress("等待点击结果")
+        while (SystemClock.uptimeMillis() < deadline) {
+            checkRunning()
+            verify(script)
+            val bitmap = capture()
+            try {
+                val labels = matcher.read(bitmap)
+                checkRunning()
+                val reached by lazy(LazyThreadSafetyMode.NONE) { matcher.arrived(result, bitmap, labels) }
+                if (popup(script,labels,pending=true) { rule ->
+                    rule.belongsToScript(inject = false, observed = { reached })
+                }) { watch.suspendRetries(); continue }
+                val now = SystemClock.uptimeMillis()
+                if (now >= deadline) break
+                if (labels.loading()) {
+                    watch.defer(now)
+                    loadingUntil = now + 500
+                } else if (now >= loadingUntil) {
+                    val arrived = reached
+                    if (labels.any { Safety.approval(it.text) }) {
+                        // Only a dialog already recorded at this point may be observed. No action is taken.
+                        val recorded = if (arrived) next else step
+                        check(recorded != null && recorded.before.isNotBlank() && recorded.kind.isTap() &&
+                            matcher.find(recorded, bitmap, labels)?.approval == true) {
+                            "验证时出现陌生确认弹窗，请手动处理"
+                        }
+                    }
+                    val original = !arrived && sent.reference != null &&
+                        matcher.samePage(sent.reference, bitmap, sent.hit) &&
+                        matcher.sameLabels(sent.labels, labels) && matcher.navigationVisible(step, sent.hit, labels)
+                    checkRunning()
+                    if (SystemClock.uptimeMillis() >= deadline) break
+                    when (watch.inspect(now, arrived, original)) {
+                        OutcomeWatch.Decision.VERIFIED -> {
+                            verify(script)
+                            progress("已验证结果")
+                            return
+                        }
+                        OutcomeWatch.Decision.RETRY -> {
+                            if (!safeToRetry(matcher, step, result, sent, bitmap, labels)) {
+                                watch.suspendRetries()
+                            } else {
+                                verify(script)
+                                checkRunning()
+                                if (SystemClock.uptimeMillis() >= deadline) break
+                                progress("原页面未响应，重试 ${watch.retries + 1}/${OutcomeWatch.MAX_RETRIES}")
+                                gesture(script, step, sent.hit)
+                                watch.retried(SystemClock.uptimeMillis())
+                            }
+                        }
+                        OutcomeWatch.Decision.WAIT -> Unit
+                    }
+                }
+            } finally { bitmap.recycle() }
+            pollDelay(cadence,loadingUntil,deadline,verifying = true)
+        }
+        throw Miss("等待点击结果超时，继续时只检查结果")
+    }
+
+    private fun verify(script: Script) {
+        check(device.valid(script.game.pkg)) { "游戏不在目标虚拟屏上，请检查 Shizuku 和游戏状态" }
+    }
+
+    private fun capture(): android.graphics.Bitmap {
+        val data = device.frame() ?: error("没有可用画面，请检查游戏")
+        if (data.isEmpty()) throw ManualScreen()
+        lastFrame = data
+        return BitmapFactory.decodeByteArray(data, 0, data.size) ?: error("画面解码失败")
+    }
+
+    private suspend fun gesture(script: Script, step: Step, hit: Hit) {
+        val trace = if (step.kind == Kind.SWIPE || step.kind == Kind.TRACE || step.kind == Kind.LONG_PRESS) {
+            step.events
+        } else emptyList()
+        val events = trace.ifEmpty {
+            val hold = if (step.kind == Kind.LONG_PRESS) step.durationMs else 62L
+            listOf(Point(0, hit.x, hit.y, 0, 0), Point(1, hit.x, hit.y, 0, hold))
+        }
+        val start = SystemClock.uptimeMillis()
+        var nextCheck = start + 200
+        var complete = false
+        try {
+            for (event in events) {
+                while (true) {
+                    checkRunning()
+                    val now = SystemClock.uptimeMillis()
+                    if (now >= nextCheck) {
+                        verify(script)
+                        nextCheck = now + 200
+                    }
+                    val remaining = start + event.atMs - now
+                    if (remaining <= 0) break
+                    delay(minOf(remaining, 20))
+                }
+                checkRunning()
+                check(device.touch(event.action, event.x, event.y, event.contact)) { "触控发送失败" }
+            }
+            complete = true
+        } finally {
+            if (!complete) release()
+        }
+    }
+
+    private fun release() { runCatching { device.touch(3, 0, 0, 0) } }
+
+    private fun checkBudget() {
+        val limit = budget ?: return
+        if (!limit.expired(SystemClock.elapsedRealtime())) return
+        lastFailure = "脚本已达 ${limit.minutes} 分钟时限"
+        // A previous recovery screenshot is not evidence about this interruption.
+        failureImage = ""
+        throw Finished("已停止 · $lastFailure")
+    }
+
+    private suspend fun checkRunning() {
+        coroutineContext.ensureActive()
+        when (gate.state) {
+            State.RUNNING -> checkBudget()
+            State.STOPPED -> throw Finished("已停止")
+            State.PAUSING, State.PAUSED -> throw Interrupted()
+        }
+    }
+
+    private suspend fun awaitRunning(watch: OutcomeWatch? = null) {
+        coroutineContext.ensureActive()
+        while (true) {
+            val pausedAt = if (budget != null && gate.state == State.PAUSED) SystemClock.elapsedRealtime() else null
+            val command = gate.awaitCommand()
+            if (pausedAt != null) budget?.excludePause(pausedAt,SystemClock.elapsedRealtime())
+            when (command) {
+                State.RUNNING -> { checkBudget(); return }
+                State.STOPPED -> throw Finished("已停止")
+                State.PAUSING -> {
+                    watch?.suspendRetries()
+                    release()
+                    gate.acknowledged(State.PAUSING)
+                }
+                State.PAUSED -> Unit
+            }
+        }
+    }
+
+    private suspend fun waitWhileRunning(ms: Long) {
+        var left = ms
+        while (left > 0) {
+            awaitRunning()
+            val part = minOf(left, 60)
+            delay(part)
+            left -= part
+        }
+        awaitRunning()
+    }
+}

@@ -1,0 +1,78 @@
+package com.konpaku.autoapp.engine
+
+import com.konpaku.autoapp.data.Kind
+import com.konpaku.autoapp.data.PopupKind
+import com.konpaku.autoapp.data.PopupRule
+import com.konpaku.autoapp.data.Script
+import java.security.MessageDigest
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+// Reconfirm changes to the actions (including targets and regions) even when the ID stayed the same.
+internal fun Script.popupDigest(): String = MessageDigest.getInstance("SHA-256")
+    .digest(Json.encodeToString(steps).toByteArray()).joinToString("") { "%02x".format(it) }
+
+private const val retryButtons = "重试|重試|重连|重連|重新连接|重新連接|重新連線|再試行|再接続|リトライ|Retry|Reconnect|Try again"
+private val networkIssue = Regex(
+    "(?:[网網][络絡路]|[连連][接線]|通信|[连連][线線]).{0,6}(?:[异異]常|[错錯][误誤]|失[败敗]|超[时時]|逾[时時]|中[断斷]|[断斷][开開]|不[稳穩]定)|" +
+        "(?:[无無]法[连連][接線]|[连連][线線]已[断斷]|与服务器断开)|" +
+        "(?:通信|接続|ネットワーク)(?:エラー|に失敗|が切断)|" +
+        "(?:network|connection|server)(?:is)?(?:error|failed|lost|timeout|disconnected)|lostconnection|disconnectedfromserver"
+)
+
+internal fun Script.supportsPopup(kind: PopupKind): Boolean {
+    if (kind == PopupKind.MANUAL || !canAssist()) return false
+    val tap = steps.singleOrNull { it.enabled && it.kind.isTap() } ?: return false
+    if ('|' in tap.text || Safety.approval(tap.name) || Safety.screenWarning(listOf(tap.text, tap.name))) return false
+    if (kind == PopupKind.NETWORK)
+        return tap.kind == Kind.TAP_TEXT && matchesText(tap.text, retryButtons)
+    return !matchesText(tap.text, retryButtons)
+}
+
+internal fun PopupRule.requireHelper(helper: Script?) {
+    check(helper != null && helper.id == scriptId && helper.canAssist()) { "弹窗脚本不可用，请在「主页与弹窗」重新选择" }
+    // Legacy rules without a fingerprint retain the original short-helper policy.
+    if (stepsDigest.isNotEmpty() || kind != PopupKind.NOTICE) {
+        check(helper.supportsPopup(kind) && helper.popupDigest() == stepsDigest) {
+            "响应脚本已改变，请在「主页与弹窗」核对后重新保存规则"
+        }
+    }
+}
+
+/** The selector only identifies a registered prompt. It never manufactures an action. */
+internal fun selectPopup(rules: List<PopupRule>, words: List<Pair<String,Float>>): PopupRule? {
+    val text = words.map { it.first }
+    val network = text.any { networkIssue.containsMatchIn(normalized(it)) }
+    val candidates = rules.filter { r -> r.enabled && text.any { matchesText(it,r.title) } }
+    if (candidates.isEmpty()) {
+        check(!network) { "未登记的网络异常，请手动检查连接" }
+        return null
+    }
+    val rule = candidates.singleOrNull() ?: error("同时识别到多个弹窗，请手动处理")
+    check(rule.kind != PopupKind.MANUAL) { "已按规则暂停 · ${rule.title}" }
+    val title = words.singleOrNull { matchesText(it.first,rule.title) }
+    check(title != null && title.second >= .86f) { "弹窗标题重复或识别不清，请手动处理" }
+    check(!network || rule.kind == PopupKind.NETWORK) { "网络错误只允许使用单独登记的重试规则" }
+    check(!Safety.screenWarning(text) && text.none { Safety.approval(it) || Safety.blocked(it) }) {
+        "弹窗可能涉及敏感操作，请手动处理"
+    }
+    return rule
+}
+
+/** The attempt is spent before dispatch. Pausing, resuming or relaunching never refills it. */
+internal class PopupBudget {
+    private val used = mutableMapOf<String,Int>()
+    fun reset() = used.clear()
+
+    fun take(rule: PopupRule, uncertain: Boolean): Int {
+        check(rule.kind != PopupKind.MANUAL) { "请手动处理该弹窗" }
+        if (rule.kind == PopupKind.NETWORK) {
+            check(!uncertain) { "上一步结果未确认，暂停网络重试以避免重复提交" }
+        }
+        val max = if (rule.kind == PopupKind.NETWORK) rule.limit.coerceIn(1,3) else 1
+        val count = used.getOrDefault(rule.key,0) + 1
+        check(count <= max) { "「${rule.title}」已处理 $max 次，仍然出现，请手动处理" }
+        used[rule.key] = count
+        return count
+    }
+}

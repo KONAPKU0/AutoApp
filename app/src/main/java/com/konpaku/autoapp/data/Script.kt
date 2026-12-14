@@ -1,0 +1,89 @@
+package com.konpaku.autoapp.data
+
+import kotlinx.serialization.Serializable
+import java.util.UUID
+
+@Serializable
+data class Game(
+    val pkg: String,
+    val name: String,
+    val width: Int = 1280,
+    val height: Int = 720,
+    val dpi: Int = 160,
+)
+
+@Serializable
+data class Script(
+    val game: Game,
+    val name: String,
+    val steps: List<Step>,
+    val id: String = UUID.randomUUID().toString(),
+    val version: Int = 1,
+    val recovery: Recovery = Recovery(),
+)
+
+@Serializable
+enum class Kind { TAP, LONG_PRESS, SWIPE, TRACE, WAIT_IMAGE, TAP_IMAGE, WAIT_TEXT, TAP_TEXT, IF, LOOP, STOP }
+
+/** Relative time since the first DOWN in this gesture. Actions use Android DOWN/UP/MOVE. */
+@Serializable
+data class Point(val action: Int, val x: Int, val y: Int, val contact: Int, val atMs: Long)
+
+@Serializable
+data class Region(val left: Int, val top: Int, val right: Int, val bottom: Int)
+
+/** An alternate appearance of a known state. It never supplies touch coordinates. */
+@Serializable
+data class ImageMarker(val image: String, val region: Region, val threshold: Float = .92f)
+
+/** A destination marker. Never used to generate a touch. */
+@Serializable
+data class Outcome(
+    val text: String = "",
+    val image: String = "",
+    val region: Region? = null,
+    val threshold: Float = .88f,
+    val alternate: ImageMarker? = null,
+    val variants: List<ImageMarker> = emptyList(),
+)
+
+/**
+ * Coordinates are in game display pixels. Image paths are names under this script's directory.
+ * IF waits for a positive observation of either target. Absence alone never selects the no branch.
+ * On TAP_IMAGE and TAP_TEXT, an otherwise target is an already-reached destination matched
+ * anywhere on screen. Only an explicit match allows skipping a missing button without input.
+ * Text targets are literal alternatives separated by |. An image on a text step is a fallback.
+ */
+@Serializable
+data class Step(
+    val name: String,
+    val kind: Kind = Kind.TAP,
+    val x: Int = 0,
+    val y: Int = 0,
+    val text: String = "",
+    val image: String = "",
+    val delayMs: Long = 0,
+    val timeoutMs: Long = 15_000,
+    val events: List<Point> = emptyList(),
+    val before: String = "",
+    val after: String = "",
+    val yes: List<Step> = emptyList(),
+    val no: List<Step> = emptyList(),
+    val count: Int = 1,
+    val otherwiseText: String = "",
+    val otherwiseImage: String = "",
+    val region: Region? = null,
+    val threshold: Float = 0.9f,
+    val durationMs: Long = 600,
+    val outcome: Outcome? = null,
+    val verifyResult: Boolean = true,
+    // This flag can veto a retry. It never grants permission to repeat an action.
+    val allowRetry: Boolean = true,
+    val breakAfter: Boolean = false,
+    val enabled: Boolean = true,
+    // Read-only fallback for a WAIT_IMAGE, or the second condition of an IF.
+    val alternate: ImageMarker? = null,
+    val variants: List<ImageMarker> = emptyList(),
+    // Generated observations require the same decision on two successive non-loading samples.
+    val stableObservation: Boolean = false,
+)

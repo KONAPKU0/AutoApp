@@ -1,0 +1,184 @@
+package com.konpaku.autoapp.data
+
+import android.content.Context
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+
+/** App-private store. Call on an IO dispatcher for non-trivial scripts or images. */
+class Store(internal val root: File) {
+    constructor(context: Context) : this(File(context.noBackupFilesDir, "autoapp"))
+
+    private val scripts = File(root, "scripts")
+    private val plans = File(root, "flows")
+    private val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
+
+    private fun dir(id: String): File {
+        require(id.matches(Regex("[a-zA-Z0-9_-]{1,120}"))) { "无效脚本 ID" }
+        return File(scripts, id)
+    }
+
+    fun file(script: Script, name: String): File {
+        require(name.isNotBlank() && name != "." && name != ".." && '/' !in name && '\\' !in name) {
+            "无效素材名"
+        }
+        val folder = dir(script.id)
+        folder.mkdirs()
+        return File(folder, name)
+    }
+
+    private fun write(destination: File, bytes: ByteArray) {
+        val parent = destination.parentFile!!
+        parent.mkdirs()
+        val tmp = File.createTempFile("new", ".tmp", parent)
+        try {
+            tmp.writeBytes(bytes)
+            Files.move(tmp.toPath(), destination.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    private inline fun <reified T> encode(file: File, obj: T) = write(file, json.encodeToString(obj).toByteArray())
+
+    fun games(): List<Game> = File(root, "games.json").let {
+        if (it.exists()) json.decodeFromString<List<Game>>(it.readText()) else emptyList()
+    }
+
+    fun saveGames(games: List<Game>) = encode(File(root, "games.json"), games.distinctBy { it.pkg })
+
+    private fun readScript(source: File): Script? {
+        if (!source.isFile) return null
+        return runCatching { json.decodeFromString<Script>(source.readText()) }.getOrNull()
+            ?.takeIf { it.id == source.parentFile?.name && it.version == 1 }
+    }
+
+    fun scripts(): List<Script> = scripts.listFiles().orEmpty().map { File(it, "script.json") }
+        .sortedByDescending(File::lastModified).mapNotNull(::readScript)
+
+    private val edits = ScriptEdits(this)
+
+    internal fun revisions(script: Script) = edits.revisions(script)
+
+    /** Caller commits the restored working copy with save only after user confirmation. */
+    internal fun restore(script: Script, revision: Revision) = edits.restore(script, revision)
+
+    fun splice(script: Script, index: Int, replaceCount: Int, recording: Script): Script =
+        edits.splice(script, index, replaceCount, recording)
+
+    @Synchronized
+    fun save(script: Script) {
+        require(script.version == 1)
+        val path = file(script, "script.json")
+        edits.beforeSave(readScript(path), script)
+        encode(path, script)
+        edits.saved(script)
+    }
+
+    fun delete(script: Script) {
+        val cfg = assist(script.game)
+        require(cfg.returnId != script.id && cfg.popups.none { it.scriptId == script.id }) {
+            "请先在「主页与弹窗」中移除此脚本"
+        }
+        val owner = flows().firstOrNull { it.uses(script.id) }
+        require(owner == null) { "请先从「${owner?.name}」移除此脚本" }
+        dir(script.id).deleteRecursively()
+    }
+
+    private fun planDir(id: String): File {
+        require(id.matches(Regex("[a-zA-Z0-9_-]{1,120}"))) { "无效流程编号" }
+        return File(plans, id)
+    }
+
+    fun flows(): List<FlowPlan> = plans.listFiles().orEmpty().map { File(it, "flow.json") }
+        .filter { it.isFile }.sortedByDescending { it.lastModified() }.mapNotNull { file ->
+            runCatching { json.decodeFromString<FlowPlan>(file.readText()) }.getOrNull()
+                ?.takeIf { it.version == 1 && it.id == file.parentFile?.name }
+        }
+
+    fun saveFlow(plan: FlowPlan) = persistFlow(plan,scripts())
+
+    internal fun persistFlow(plan: FlowPlan, library: List<Script>) {
+        plan.problem(library)?.let { error(it) }
+        encode(File(planDir(plan.id), "flow.json"), plan)
+    }
+
+    fun deleteFlow(plan: FlowPlan) { planDir(plan.id).deleteRecursively() }
+
+    fun recordFlow(plan: FlowPlan, result: String, segments: List<String>) {
+        val folder = planDir(plan.id)
+        if (!File(folder, "flow.json").isFile) return
+        val log = File(folder, "history.txt")
+        val previous = if (log.isFile) log.readLines().takeLast(49) else emptyList()
+        val line = System.currentTimeMillis().toString() + "\t" + result.lineSequence().first().take(180)
+        write(log, (previous + line).joinToString("\n").toByteArray())
+        write(File(folder, "last-run.txt"), (segments + line).joinToString("\n").toByteArray())
+    }
+
+    fun lastFlow(plan: FlowPlan): String = File(planDir(plan.id), "history.txt")
+        .takeIf { it.isFile }?.readLines()?.lastOrNull()?.substringAfter('\t').orEmpty()
+
+    internal fun saveRaw(script: Script) = encode(file(script, "recording.json"), script)
+    fun raw(script: Script): Script? = readScript(file(script, "recording.json"))
+
+    @Synchronized
+    internal fun snapshot(script: Script, name: String, bytes: ByteArray) {
+        require(name.endsWith(".jpg") || name.endsWith(".png"))
+        val path = file(script, name)
+        // Re-analysis may replace generated crops before the new script is committed.
+        if (name != "failure.jpg" && path.isFile) {
+            readScript(file(script, "script.json"))?.let { edits.beforeOverwrite(it, name) }
+        }
+        write(path, bytes)
+    }
+
+    internal fun recordResult(script: Script, result: String) {
+        val log = file(script, "history.txt")
+        val entries = if (log.isFile) log.readLines().takeLast(49) else emptyList()
+        val line = System.currentTimeMillis().toString() + "\t" + result.lineSequence().first().take(256)
+        write(log, (entries + line).joinToString("\n").toByteArray())
+    }
+
+    internal fun saveTrace(script: Script, entries: List<String>) =
+        write(file(script, "last-run.tsv"), entries.joinToString("\n").toByteArray())
+
+    fun assist(game: Game): GameAssist {
+        val f = file(profileAssets(game), "assist.json")
+        return if (f.exists()) json.decodeFromString<GameAssist>(f.readText()).also { it.validate() }
+            else GameAssist()
+    }
+
+    fun saveAssist(game: Game, value: GameAssist) {
+        value.validate()
+        encode(file(profileAssets(game), "assist.json"), value)
+    }
+
+    internal fun failure(script: Script, index: Int, detail: String, frame: ByteArray?): String {
+        val now = System.currentTimeMillis()
+        val name = if (frame == null) "" else "failure-$now.jpg"
+        if (frame != null) {
+            snapshot(script, name, frame)
+            snapshot(script, "failure.jpg", frame)
+            dir(script.id).listFiles().orEmpty().filter { it.name.matches(Regex("failure-[0-9]+[.]jpg")) }
+                .sortedByDescending { it.name }.drop(20).forEach { it.delete() }
+        } else file(script, "failure.jpg").delete()
+        write(file(script, "failure-detail.txt"), "$now\t$index\t$name\t${detail.lineSequence().first().replace('\t',' ').take(200)}".toByteArray())
+        return name
+    }
+
+    /** Consume an interrupted position before launching further steps. Never mark it done. */
+    @Synchronized internal fun claimResume(script: Script, record: TaskRecord) {
+        require(record.state == TaskState.REVIEW && record.scriptId == script.id && record.pkg == script.game.pkg)
+        val last = file(script,"history.txt")
+        val stamp = if (last.isFile) last.readLines().lastOrNull()?.substringBefore('\t')?.toLongOrNull() else null
+        check(stamp == null || stamp <= record.updatedAt) { "此后又运行过脚本，请改为人工核对" }
+        val token = file(script,"resumed-at.txt")
+        check(!token.exists() || token.readText().toLong() < record.startedAt) { "此断点已使用，请在托管页核实结果" }
+        write(token,record.startedAt.toString().toByteArray())
+    }
+
+    fun lastResult(script: Script): String = file(script, "history.txt")
+        .takeIf { it.isFile }?.readLines()?.lastOrNull()?.substringAfter('\t').orEmpty()
+}

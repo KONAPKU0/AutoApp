@@ -1,0 +1,232 @@
+package com.konpaku.autoapp.engine
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Rect
+import com.konpaku.autoapp.data.Kind
+import com.konpaku.autoapp.data.ImageMarker
+import com.konpaku.autoapp.data.Outcome
+import com.konpaku.autoapp.data.Script
+import com.konpaku.autoapp.data.Step
+import com.konpaku.autoapp.data.Store
+import com.konpaku.autoapp.vision.Label
+import com.konpaku.autoapp.vision.Vision
+import com.konpaku.autoapp.vision.LineCache
+import kotlin.math.abs
+
+internal data class Hit(val x: Int, val y: Int, val positive: Boolean = true, val approval: Boolean = false)
+internal class ManualScreen(val maintenance: Boolean = false, update: Boolean = false) :
+    IllegalStateException(when {
+        maintenance -> "游戏维护中"
+        update -> "检测到更新或资源下载，请手动处理"
+        else -> "检测到登录、验证或付费提示，请手动处理"
+    })
+
+/** Matches a single screenshot. A null result means wait, never a negative assertion. */
+internal class FrameMatcher(
+    private val script: Script,
+    private val store: Store,
+    private val vision: Vision,
+    private val lines: LineCache? = null,
+) {
+    fun read(bitmap: Bitmap): List<Label> {
+        val game = script.game
+        check(bitmap.width == game.width && bitmap.height == game.height) { "分辨率与录制时不同" }
+        val labels = vision.readFrame(bitmap, lines)
+        val words = labels.map { it.text }
+        if (Safety.screenWarning(words)) throw ManualScreen(Safety.maintenanceOnly(words),Safety.requiresUpdate(words))
+        return labels
+    }
+
+    fun find(step: Step, bitmap: Bitmap, labels: List<Label> = read(bitmap)): Hit? {
+        step.kind.guardObservation { labels.any { Safety.approval(it.text) } }
+        val region = step.region?.let { Rect(it.left, it.top, it.right, it.bottom) }
+        val target = when (step.kind) {
+            Kind.IF -> {
+                val yes = findTarget(step, step.text, step.image, bitmap, labels, region)
+                val no = findTarget(step, step.otherwiseText, step.otherwiseImage, bitmap, labels, region)
+                    ?: step.alternate?.let { matchAlternate(it, bitmap) }
+                    ?: step.variants.firstNotNullOfOrNull { matchAlternate(it, bitmap) }
+                check(yes == null || no == null) { "两个分支同时匹配，请核对画面" }
+                return yes ?: no?.copy(positive = false)
+            }
+            Kind.WAIT_IMAGE -> findTarget(step, "", step.image, bitmap, labels, region)
+                ?: step.alternate?.let { matchAlternate(it, bitmap) }
+                ?: step.variants.firstNotNullOfOrNull { matchAlternate(it, bitmap) }
+            Kind.TAP_IMAGE -> findTarget(step, "", step.image, bitmap, labels, region)
+            Kind.WAIT_TEXT -> findTarget(step, step.text, step.image, bitmap, labels, region)
+                ?: step.variants.firstNotNullOfOrNull { matchAlternate(it, bitmap) }
+            Kind.TAP_TEXT -> findTarget(step, step.text, step.image, bitmap, labels, region)
+            else -> {
+                // Coordinate gestures are valid only in the same context in which they were recorded.
+                check(step.before.isNotBlank()) { "缺少操作前画面，请在预览稳定后重新录制" }
+                val reference = BitmapFactory.decodeFile(store.file(script, step.before).path)
+                    ?: error("缺少录制画面")
+                try {
+                    if (!consistent(reference, bitmap) || !sameTarget(reference, bitmap, Hit(step.x, step.y))) return null
+                } finally {
+                    reference.recycle()
+                }
+                Hit(step.x, step.y)
+            }
+        } ?: run {
+            check(labels.none { Safety.approval(it.text) }) { "出现了未录制的确认弹窗，请手动处理" }
+            // An entry button can disappear between observing it and dispatching a tap.
+            // A known destination on the same frame is positive evidence to skip this tap.
+            if (step.kind == Kind.TAP_IMAGE || step.kind == Kind.TAP_TEXT) {
+                return findTarget(step, step.otherwiseText, step.otherwiseImage, bitmap, labels, null)
+                    ?.copy(positive = false)
+            }
+            return null
+        }
+        if (step.kind != Kind.WAIT_IMAGE && step.kind != Kind.WAIT_TEXT) {
+            check(!Safety.blocked(step.text) && !Safety.blocked(step.name)) { "受限操作，请手动处理" }
+            val near = Rect(target.x - 48, target.y - 24, target.x + 48, target.y + 24)
+            check(labels.none { Rect.intersects(it.box, near) && Safety.blocked(it.text) }) {
+                "目标附近检测到敏感操作，请手动处理"
+            }
+            val approvals = labels.filter { Safety.approval(it.text) }
+            if (approvals.isNotEmpty() || step.text.split('|').any(Safety::approval)) {
+                val button = approvals.singleOrNull { Rect.intersects(it.box, near) }
+                check(button != null && step.before.isNotBlank()) { "出现了未录制的确认弹窗，请手动处理" }
+                val original = BitmapFactory.decodeFile(store.file(script, step.before).path)
+                    ?: error("缺少原始弹窗，请手动确认")
+                try {
+                    val prior = vision.read(original)
+                    val body = dialogBody(bitmap, target)
+                    fun words(lines: List<Label>) = lines.filter {
+                        body.contains(it.box.centerX(), it.box.centerY())
+                    }.map { it.text }
+                    check(prior.any { normalized(it.text) == normalized(button.text) && Rect.intersects(it.box, near) } &&
+                        Safety.sameDialog(words(prior), words(labels))) {
+                        "弹窗内容与录制时不符，请手动确认"
+                    }
+                    return target.copy(approval = true)
+                } finally {
+                    original.recycle()
+                }
+            }
+        }
+        return target
+    }
+
+    fun recordedTitle(step: Step, title: String): Boolean {
+        if (step.before.isBlank()) return false
+        val prior = BitmapFactory.decodeFile(store.file(script,step.before).path) ?: return false
+        return try {
+            vision.read(prior).singleOrNull { matchesText(it.text,title) }?.let { it.score >= .86f } == true
+        } finally {
+            prior.recycle()
+        }
+    }
+
+    fun arrived(result: Outcome, bitmap: Bitmap, labels: List<Label>, beforeTap: Boolean = false): Boolean {
+        val region = result.region?.let { Rect(it.left, it.top, it.right, it.bottom) }
+        if (result.text.isNotBlank()) {
+            val count = labels.count {
+                it.score >= .76f && matchesText(it.text, result.text) &&
+                    (region == null || region.contains(it.box.centerX(), it.box.centerY()))
+            }
+            if (count == 1 || (beforeTap && count > 1)) return true
+        }
+        if (result.image.isNotBlank() && matchImage(result.image, result.threshold, bitmap, region) != null) return true
+        return result.alternate?.let { matchAlternate(it, bitmap) } != null ||
+            result.variants.any { matchAlternate(it, bitmap) != null }
+    }
+
+    private fun matchAlternate(marker: ImageMarker, bitmap: Bitmap): Hit? {
+        val bounds = with(marker.region) { Rect(left, top, right, bottom) }
+        return matchImage(marker.image, marker.threshold, bitmap, bounds)?.let { Hit(it.centerX(), it.centerY()) }
+    }
+
+    private fun matchImage(image: String, threshold: Float, bitmap: Bitmap, region: Rect?): Rect? {
+        val template = BitmapFactory.decodeFile(store.file(script, image).path)
+            ?: error("脚本缺少模板图片")
+        return try {
+            vision.match(bitmap, template, region)?.takeIf { it.score >= threshold }?.box
+        } finally {
+            template.recycle()
+        }
+    }
+
+    private fun findTarget(
+        step: Step, text: String, image: String, bitmap: Bitmap, labels: List<Label>, region: Rect?,
+    ): Hit? {
+        if (text.isNotBlank()) {
+            val found = labels.filter { label ->
+                label.score >= .70f && matchesText(label.text, text) &&
+                    (region == null || region.contains(label.box.centerX(), label.box.centerY()))
+            }
+            val unique = found.singleOrNull() ?: found.singleOrNull { it.box.contains(step.x, step.y) }
+            if (unique != null) return Hit(unique.box.centerX(), unique.box.centerY())
+            if (found.size > 1) error("有多个相同文字目标，请缩小识别区域")
+        }
+        if (image.isBlank()) return null
+        val box = matchImage(image, step.threshold, bitmap, region) ?: return null
+        // A crop at the border is clamped, so its centre need not be the original press point.
+        if (step.before.isNotBlank() && step.events.isNotEmpty() && step.image == image) {
+            val dx = step.x - (step.x - box.width() / 2).coerceIn(0, bitmap.width - box.width())
+            val dy = step.y - (step.y - box.height() / 2).coerceIn(0, bitmap.height - box.height())
+            return Hit(box.left + dx, box.top + dy)
+        }
+        return Hit(box.centerX(), box.centerY())
+    }
+
+    /** A repeat requires positive evidence of the same visible navigation label and page.
+     * A different title, new popup or an image-only approximation invalidates that evidence. */
+    fun navigationVisible(step: Step, hit: Hit, labels: List<Label>): Boolean {
+        if (!step.allowRetry || !step.navigationTarget() || hit.approval || !hit.positive) return false
+        val label = labels.singleOrNull { matchesText(it.text, step.text) } ?: return false
+        return label.score >= .80f && label.box.contains(hit.x, hit.y) &&
+            labels.none { Safety.approval(it.text) } &&
+            labels.any { it !== label && it.score >= .8f && it.text.count(Char::isLetter) >= 2 }
+    }
+
+    fun samePage(reference: Bitmap, current: Bitmap, hit: Hit): Boolean =
+        reference.width == current.width && reference.height == current.height &&
+            sameTarget(reference, current, hit) && consistent(reference, current, samples = 64, fraction = .92f)
+
+    fun sameLabels(origin: List<Label>, current: List<Label>): Boolean {
+        fun stable(lines: List<Label>) = lines.filter { it.score >= .8f && it.text.any(Char::isLetter) }
+        val old = stable(origin)
+        val live = stable(current)
+        return old.size == live.size && old.all { a ->
+            live.any { b -> normalized(a.text) == normalized(b.text) &&
+                abs(a.box.centerX() - b.box.centerX()) <= 12 && abs(a.box.centerY() - b.box.centerY()) <= 12 }
+        }
+    }
+
+    /** Re-check the button immediately before injection. OCR can take longer than a screen transition. */
+    fun sameTarget(reference: Bitmap, current: Bitmap, hit: Hit): Boolean {
+        val bounds = Rect(hit.x - 52, hit.y - 30, hit.x + 52, hit.y + 30)
+        if (!bounds.intersect(0, 0, reference.width, reference.height)) return false
+        return consistent(reference, current, bounds) && (!hit.approval ||
+            consistent(reference, current, dialogBody(reference, hit), samples = 100, fraction = .998f))
+    }
+
+    private fun dialogBody(source: Bitmap, hit: Hit) = Rect(
+        source.width / 6, maxOf(0, hit.y - source.height / 2), source.width * 5 / 6, hit.y - 24,
+    )
+
+    private fun consistent(
+        reference: Bitmap,
+        current: Bitmap,
+        region: Rect = Rect(0, 0, reference.width, reference.height),
+        samples: Int = 20,
+        fraction: Float = .65f,
+    ): Boolean {
+        if (reference.width != current.width || reference.height != current.height) return false
+        var matching = 0
+        for (y in 0 until samples) for (x in 0 until samples) {
+            val px = region.left + x * region.width() / samples
+            val py = region.top + y * region.height() / samples
+            val a = reference.getPixel(px, py)
+            val b = current.getPixel(px, py)
+            val difference = abs((a and 255) - (b and 255)) +
+                abs(((a shr 8) and 255) - ((b shr 8) and 255)) +
+                abs(((a shr 16) and 255) - ((b shr 16) and 255))
+            if (difference <= 100) matching++
+        }
+        return matching >= samples * samples * fraction
+    }
+}

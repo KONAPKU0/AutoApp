@@ -1,0 +1,45 @@
+# AutoApp 第三方声明 · Third-party notices
+
+AutoApp adapts the virtual display, touch mapping, native capture, EGL preview and related tests from [MAA-Meow](https://github.com/Aliothmoon/MAA-Meow) under [AGPL-3.0](LICENSE). Adaptations include a standalone Shizuku user service, a new frame transport and restrictions on touch targets. The OCR model licenses and checksums are included in [assets/ocr](app/src/main/assets/ocr).
+
+## 当前版本的组件
+
+AutoApp 从 [Aliothmoon/MAA-Meow](https://github.com/Aliothmoon/MAA-Meow) 适配了虚拟屏、触控规划、指针映射、原生采集、EGL 预览及相关测试。修改包括拆分独立的 Shizuku 用户服务、替换跨进程画面传递方式、去除 MaaCore 工作进程依赖并限制触控目标。上游授权采用 [GNU AGPL-3.0](LICENSE)。
+
+主要依赖与版本见 [app/build.gradle](app/build.gradle)。下表列出直接使用的主要组件，第三方组件保留各自的版权和许可证。
+
+| 组件 | 用途 | 许可 |
+| --- | --- | --- |
+| [Shizuku API / Provider](https://github.com/RikkaApps/Shizuku-API) | 用户授权、设备服务 | [MIT](https://github.com/RikkaApps/Shizuku-API/blob/master/LICENSE) |
+| [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) | PP-OCRv5 Mobile 检测与识别模型 | [Apache-2.0](app/src/main/assets/ocr/LICENSE-PaddleOCR) |
+| [MaaCommonAssets](https://github.com/MaaXYZ/MaaCommonAssets/tree/main/OCR/ppocr_v5/zh_cn) | ONNX 模型转换与字典，见[素材校验值](app/src/main/assets/ocr/NOTICE.txt) | [MIT](app/src/main/assets/ocr/LICENSE-MaaCommonAssets) |
+| [ONNX Runtime Android](https://github.com/microsoft/onnxruntime) | 本地推理 | [MIT](https://github.com/microsoft/onnxruntime/blob/v1.21.1/LICENSE) |
+| [OpenCV Android](https://github.com/opencv/opencv) | 图像处理、模板匹配 | [Apache-2.0](https://github.com/opencv/opencv/blob/4.12.0/LICENSE) |
+| [OkHttp](https://github.com/square/okhttp) | 可选的 DeepSeek HTTPS 请求 | [Apache-2.0](https://github.com/square/okhttp/blob/parent-4.12.0/LICENSE.txt) |
+| [AndroidX](https://github.com/androidx/androidx) 的 Core、Activity、Compose UI、Material 3 和 Material Icons | Android 应用与界面 | [Apache-2.0](LICENSE-Apache-2.0) |
+| [Kotlin](https://github.com/JetBrains/kotlin)、[协程](https://github.com/Kotlin/kotlinx.coroutines)、[序列化](https://github.com/Kotlin/kotlinx.serialization) | 运行时、异步任务与脚本数据 | [Apache-2.0](LICENSE-Apache-2.0) |
+| [Gradle Wrapper](https://github.com/gradle/gradle/tree/v8.13.0) | 下载和启动指定版本的构建工具 | [Apache-2.0](LICENSE-Apache-2.0) |
+
+### MIT License
+
+Shizuku API / Provider — Copyright (c) 2021 RikkaW<br>
+ONNX Runtime — Copyright (c) Microsoft Corporation<br>
+MaaCommonAssets — Copyright (c) 2023 MAA
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

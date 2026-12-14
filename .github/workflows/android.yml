@@ -1,0 +1,109 @@
+name: Android
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check public files, wrapper and model hashes
+        run: python3 tools/check_public.py
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Prepare Android SDK
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-36" "build-tools;36.0.0" "ndk;29.0.14206865" "cmake;3.22.1"
+      - name: Run unit tests and build application and test APKs
+        run: |
+          ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest :app:assembleDebug \
+            :app:assembleDebugAndroidTest :app:assembleRelease
+      - name: Verify bundled files and version
+        run: |
+          apk=app/build/outputs/apk/release/app-release-unsigned.apk
+          python3 tools/check_public.py "$apk" app/build/outputs/apk/debug/app-debug.apk
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            grep -F "versionName='${GITHUB_REF_NAME#v}'" "$RUNNER_TEMP/badging"
+          fi
+      - name: Save debug APK
+        if: github.ref_type == 'branch' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: AutoApp-debug
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 7
+      - name: Pass unsigned APK to isolated signing job
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned
+          path: app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 1
+
+  release:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned
+      - name: Prepare signing tools
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0"'
+      - name: Sign with the release key and verify the certificate
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          key=$(mktemp "$RUNNER_TEMP/signing.XXXXXXXX")
+          trap 'rm -f -- "$key"' EXIT
+          printf '%s' "${KEYSTORE_BASE64:?Missing keystore}" | tr -d '\r\n' | base64 --decode > "$key"
+          KEYSTORE_PASSWORD="${KEYSTORE_PASSWORD%$'\n'}"
+          KEYSTORE_PASSWORD="${KEYSTORE_PASSWORD%$'\r'}"
+          unset KEYSTORE_BASE64
+          apk="AutoApp-$GITHUB_REF_NAME-arm64-v8a.apk"
+          "$tools/zipalign" -c -P 16 4 app-release-unsigned.apk
+          "$tools/apksigner" sign --ks "$key" --ks-key-alias autoapp \
+            --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEYSTORE_PASSWORD \
+            --out "$apk" app-release-unsigned.apk
+          unset KEYSTORE_PASSWORD
+          "$tools/apksigner" verify --verbose --print-certs "$apk" | tee certificate.txt
+          grep -Fxi 'Signer #1 certificate SHA-256 digest: e782294cc54c58d5f1d2674182fa2126a9e0ce587158e0450335180473630e32' certificate.txt
+          sha256sum "$apk" > SHA256SUMS
+      - name: Publish signed APK and checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          apk="AutoApp-$GITHUB_REF_NAME-arm64-v8a.apk"
+          printf '%s\n\n%s\n\n%s\n\n%s\n' \
+            'Android 10+ · ARM64 · Shizuku' \
+            '下载 APK 安装。首次使用请先授权 Shizuku，再添加应用并录制脚本。' \
+            'Install the APK, authorize Shizuku, then add an app and record your own steps. The interface is in Simplified Chinese.' \
+            "SHA-256 · $(cut -d ' ' -f 1 SHA256SUMS)" > notes.md
+          gh release create "$GITHUB_REF_NAME" "$apk" SHA256SUMS --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --title "AutoApp $GITHUB_REF_NAME" --notes-file notes.md --generate-notes
