@@ -2,6 +2,7 @@ package com.konpaku.autoapp.data
 
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.file.AccessDeniedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.time.Instant
@@ -203,7 +204,18 @@ class DailyLedger(private val root: File, private val clock: () -> Instant = { I
                 out.write(json.encodeToString(snapshot).toByteArray())
                 out.fd.sync()
             }
-            Files.move(temp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            // Windows host tests can briefly lose delete sharing on a just-closed file.
+            // Never unlink the last good ledger, or delay a failure on Android.
+            var attempts = 0
+            while (true) {
+                try {
+                    Files.move(temp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                    break
+                } catch (e: AccessDeniedException) {
+                    if (File.separatorChar != '\\' || attempts == 4) throw e
+                    Thread.sleep(10L shl attempts++)
+                }
+            }
             data.value = snapshot
         } finally {
             temp.delete()
