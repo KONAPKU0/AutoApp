@@ -23,7 +23,7 @@ internal suspend fun ResumePoint.verifyLive(
             val labels = matcher.read(bitmap)
             val words = labels.map { it.text }
             check(!Suggestions.privateScreen(words) && words.none(Safety::approval) &&
-                words.none(::isLoadingLabel) && selectPopup(rules,labels.map { it.text to it.score }) == null) {
+                words.none(::isLoadingLabel) && selectPopup(rules,popupWords(labels)) == null) {
                 "仍在加载或有弹窗，请先在游戏内处理"
             }
             check(marker.text.isBlank() || labels.count { matchesText(it.text,marker.text) } <= 1) {

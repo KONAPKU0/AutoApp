@@ -23,6 +23,8 @@ class AutoApp : Application() {
     private val ui = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val input = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
     val store by lazy { Store(this) }
+    internal val clipboard by lazy { StepClipboard(File(cacheDir,"clipboard")) }
+    internal val edits = EditStack()
     val ledger by lazy { DailyLedger(File(store.root,"ledger")) }
     internal val scheduler by lazy { BatchScheduler(this) }
     internal var checkingDevice = false
@@ -174,14 +176,67 @@ class AutoApp : Application() {
         if (recorder == null) addRecordingAsLaunch = null
     }
     fun save(s: Script) { store.save(s); refresh(); editing = s }
-    fun saveEdit(s: Script) {
+    fun saveEdit(s: Script,history: Int = 0) {
         if (active) return
         task("保存脚本") {
+            val old = editing?.takeIf { it.id == s.id }
+            if (history != 0) {
+                val expected = old?.let { if (history == -1) edits.undo(it) else edits.redo(it) }
+                check(expected == s) { "编辑历史已更新" }
+            }
             withContext(Dispatchers.IO) { store.save(s) }
+            if (old != null) edits.record(old,s,history)
             refresh()
             if (editing?.id == s.id) editing = s
         }
     }
+    internal fun bulk(script: Script, selected: Set<Int>, command: String, at: Int, name: String,
+                      delay: Long?, timeout: Long?) {
+        if (active || editing != script) return
+        task("整理步骤") {
+            val revised = withContext(Dispatchers.IO) {
+                if (command in setOf("copy","cut","new","extend")) clipboard.copy(store,script,selected)
+                val updated = when(command) {
+                    "copy" -> return@withContext null
+                    "cut","delete" -> script.changeSelected(selected) { null }
+                    "enable","disable" -> script.changeSelected(selected) { it.copy(enabled = command=="enable") }
+                    "time" -> script.changeSelected(selected) {
+                        it.copy(delayMs=delay ?: it.delayMs, timeoutMs=timeout ?: it.timeoutMs)
+                    }
+                    "paste" -> clipboard.paste(store,script,at)
+                    "new","extend" -> clipboard.paste(store,script,0,name)
+                    else -> error("未知操作")
+                }
+                if (updated.steps.none { it.enabled }) {
+                    check(command != "extend" && flows.none { it.uses(updated.id) }) { "请保留至少一个启用步骤" }
+                } else com.konpaku.autoapp.engine.checkScript(updated,1,null)
+                store.save(updated)
+                updated
+            }
+            if (revised == null) {
+                notice = "已复制 ${selected.size} 步，可在同一游戏的脚本中粘贴"
+                return@task
+            }
+            if (script.id == revised.id) edits.record(script,revised)
+            refresh()
+            openEditor(revised)
+            notice = "已保存 · 共 ${revised.steps.size} 步"
+            if (command == "extend") playPrefix(revised,revised.steps.lastIndex,true)
+        }
+    }
+
+    internal fun runUntil(script: Script,index: Int,extend: Boolean) {
+        if (active || editing != script) return
+        task("准备运行前半段") { playPrefix(script,index,extend) }
+    }
+
+    private suspend fun playPrefix(script: Script,index: Int,extend: Boolean) {
+        require(index in script.steps.indices && script.steps[index].enabled) { "终点步骤未启用" }
+        val prefix = script.copy(steps = script.selection((0..index).toSet()), recovery = Recovery())
+        val append = if (extend) EditCapture(script,index+1,0) else null
+        launchQueue(listOf(prefix to 1),null,emptyList(),false,script,null,append=append)
+    }
+
     fun learnHome() {
         val g = game ?: return
         if (active) return
@@ -608,7 +663,8 @@ class AutoApp : Application() {
     }
 
     private suspend fun launchQueue(single: List<Pair<Script, Int>>, trial: Int?, runs: List<BatchRun>,
-                                    managed: Boolean, source: Script?, alarm: AlarmTicket?, expectedDisplay: Int? = null) {
+                                    managed: Boolean, source: Script?, alarm: AlarmTicket?, expectedDisplay: Int? = null,
+                                    append: EditCapture? = null) {
             if (runs.isNotEmpty()) ledger.validate(runs, flows, scripts, managed)
             val all = if (runs.isEmpty()) single else runs.flatMap { it.queue }
             for ((s, n) in all) com.konpaku.autoapp.engine.checkScript(s,n,trial)
@@ -631,6 +687,7 @@ class AutoApp : Application() {
                 idle.enter(playing = true, hasGame = game != null, recording = false, paused = false)
             }
             running = ui.launch {
+                var autoRecord = false
                 var completed = 0
                 var failures = 0
                 var reviews = 0
@@ -680,7 +737,20 @@ class AutoApp : Application() {
                         }
                         if (cancelBatch) break
                         val result = runGame(queue,trial,tracker,prefix,managed,alarm != null)
-                        if (run == null) { status = result; break }
+                        if (run == null) {
+                            status = result
+                            if (append != null && !cancelBatch && result == "已完成 1 轮" && game == append.script.game) {
+                                val valid = withContext(Dispatchers.IO) { link.device?.valid(s.game.pkg) == true }
+                                if (valid && !cancelBatch) {
+                                    val saved = scripts.firstOrNull { it.id == append.script.id } ?: append.script
+                                    editCapture = append.copy(script = saved)
+                                    editing = saved
+                                    autoRecord = endpointVerified
+                                    if (!autoRecord) status = "终点未核验，请核对画面再点开始录制"
+                                } else status = "游戏已离开虚拟屏，未进入续录"
+                            }
+                            break
+                        }
                         val maintenance = result.startsWith("维护跳过")
                         if (maintenance) {
                             skippedGames += s.game.pkg
@@ -727,6 +797,10 @@ class AutoApp : Application() {
                     inProgress = null
                     repairs = RepairSession()
                     running = null
+                    if (autoRecord && !cancelBatch && game != null) {
+                        beginRecording()
+                        if (recorder != null) status = "终点已核验 · 正在续录"
+                    }
                     notice = status
                     if (managed) scheduler.report(if (alarm != null) "定时托管结果" else "托管结果",
                         status, scheduled = alarm != null)
@@ -739,6 +813,7 @@ class AutoApp : Application() {
             }
     }
 
+    private var endpointVerified = false
     private suspend fun runGame(
         queue: List<Pair<Script,Int>>, trial: Int?, tracker: BatchProgress?, prefix: String, managed: Boolean,
         scheduled: Boolean
@@ -783,6 +858,7 @@ class AutoApp : Application() {
                 }
             return result
         } finally {
+            endpointVerified = p.endpointVerified
             player=null
             if (tracker != null) withContext(NonCancellable+Dispatchers.IO) {
                 val safe = !p.acted && !cancelBatch && p.lastFailure.isNotBlank()

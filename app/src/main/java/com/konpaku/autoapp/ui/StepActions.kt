@@ -39,6 +39,11 @@ internal fun StepMenu(step: Step, index: Int, size: Int, enabled: Boolean, onCho
         DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
             val actions = buildList {
                 add("step" to "编辑步骤")
+                add("bulk" to "从这里多选 / 粘贴")
+                if (step.enabled) {
+                    add("until" to "运行到这里")
+                    add("extend" to "运行到这里并续录")
+                }
                 add("toggle" to if (step.enabled) "停用" else "启用")
                 if (step.enabled) add("from" to "从这里运行")
                 add("condition" to "设为条件分支")

@@ -142,6 +142,14 @@ fun Editor(host: AutoApp, script: Script) {
                                 Text("追加录制")
                             }
                         }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            TextButton({ index = -1; dialog = "bulk" }, enabled = ready) { Text("多选与粘贴") }
+                            val undo = host.edits.undo(script)
+                            val redo = host.edits.redo(script)
+                            TextButton({ if (undo != null) host.saveEdit(undo,-1) else dialog = "undo" },
+                                enabled = ready) { Text("撤销") }
+                            TextButton({ redo?.let { host.saveEdit(it,1) } }, enabled = ready && redo != null) { Text("重做") }
+                        }
                         TextButton(modifier = Modifier.fillMaxWidth(), onClick = { tools = !tools }) {
                             Text(if (tools) "收起工具" else if (hasRaw) "历史、分析与删除" else "历史与删除")
                             Icon(if (tools) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown, null)
@@ -149,7 +157,7 @@ fun Editor(host: AutoApp, script: Script) {
                         if (tools) {
                             HorizontalDivider()
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                TextButton(onClick = { dialog = "undo" }, enabled = ready) { Text("撤销") }
+                                TextButton(onClick = { dialog = "bulk" }, enabled = ready) { Text("批量操作") }
                                 TextButton(onClick = { dialog = "history" }, enabled = ready) { Text("历史版本") }
                             }
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -256,6 +264,15 @@ fun Editor(host: AutoApp, script: Script) {
     if (!ready) return
     val dismiss = { dialog = "" }
     when (dialog) {
+        "bulk" -> BulkEdit(host,script,index,dismiss)
+        "until", "extend" -> {
+            val extend = dialog == "extend"
+            AlertDialog(onDismissRequest = dismiss, title = { Text(if (extend) "运行到这里并续录" else "运行到这里") },
+                text = { Text("将从头实际执行到第 ${index+1} 步。" + if (extend)
+                    "确认到达后自动开始录制，新步骤会插入在此步之后。无法核验时请先确认画面。" else "") },
+                confirmButton = { TextButton({ dismiss(); host.runUntil(script,index,extend) }) { Text("运行") } },
+                dismissButton = { TextButton(dismiss) { Text("取消") } })
+        }
         "name", "rounds" -> {
             val isName = dialog == "name"
             var value by remember(dialog) { mutableStateOf(if (isName) script.name else rounds.toString()) }

@@ -53,6 +53,7 @@ class Player(
     private var risky = false
     private var confirmed = false
     private var unverifiedAction = false
+    internal val endpointVerified get() = confirmed && !unverifiedAction
     private var currentStep = 0
     private var currentRound = 0
     var failureImage = ""

@@ -2,6 +2,7 @@ package com.konpaku.autoapp.data
 
 import com.konpaku.autoapp.engine.Safety
 import com.konpaku.autoapp.engine.normalized
+import com.konpaku.autoapp.recorder.manualResult
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -100,7 +101,7 @@ internal class ScriptEdits(private val store: Store) {
         }
     }
 
-    private fun importSteps(target: Script, source: Script, folder: File): List<Step> {
+    internal fun importSteps(target: Script, source: Script, folder: File): List<Step> {
         val renamed = mutableMapOf<String, String>()
         return source.steps.map { step ->
             step.mapAssets { name ->
@@ -110,7 +111,8 @@ internal class ScriptEdits(private val store: Store) {
                     require(input.isFile && input.extension in listOf("jpg", "png")) { "素材缺失，请检查原录制" }
                     if (current.isFile && Files.isSameFile(input.toPath(), current.toPath())) name
                     else {
-                        val alias = "edit-" + UUID.randomUUID() + "." + input.extension
+                        val prefix = if (manualResult(name)) "frame-" else "edit-"
+                        val alias = prefix + UUID.randomUUID() + "." + input.extension
                         link(input, store.file(target, alias))
                         alias
                     }
@@ -133,7 +135,7 @@ internal class ScriptEdits(private val store: Store) {
         require(recording.steps.isNotEmpty()) { "未录制新步骤" }
         val source = requireNotNull(store.file(recording, "script.json").parentFile)
         val inserted = importSteps(script, recording, source)
-        return script.copy(steps = script.steps.take(index) + inserted + script.steps.drop(index + replaceCount))
+        return script.insertSteps(index, replaceCount, inserted)
     }
 }
 
@@ -161,5 +163,6 @@ internal fun validPair(first: String, second: String): Boolean {
 internal fun Script.move(from: Int, to: Int): Script {
     require(from in steps.indices && to in steps.indices)
     if (from == to) return this
-    return copy(steps = steps.toMutableList().apply { add(to, removeAt(from)) })
+    val order = steps.indices.toMutableList().apply { add(to, removeAt(from)) }
+    return copy(steps = reordered(order))
 }
