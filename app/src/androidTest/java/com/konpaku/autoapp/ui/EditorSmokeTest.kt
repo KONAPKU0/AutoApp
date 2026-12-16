@@ -1,6 +1,6 @@
 package com.konpaku.autoapp.ui
 
-import android.content.Intent
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.platform.app.InstrumentationRegistry
@@ -50,7 +50,11 @@ class EditorSmokeTest {
         val previous = app.screen
         val edited = app.editing
         check(!app.active)
-        app.startActivity(Intent(app,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        // A long headless suite may leave the test process in the background. Launch only
+        // our own activity through the instrumentation runner and wait for it to draw.
+        val component = app.packageName + "/" + MainActivity::class.java.name
+        val result = test.uiAutomation.executeShellCommand("am start -W -n $component")
+        ParcelFileDescriptor.AutoCloseInputStream(result).use { it.readBytes() }
         test.waitForIdleSync()
         try {
             test.runOnMainSync { app.openEditor(demo) }
