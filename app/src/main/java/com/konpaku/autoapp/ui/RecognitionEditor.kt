@@ -25,6 +25,7 @@ internal fun RecognitionEditor(
     val step = script.steps[index]
     val tap = step.kind.isTap()
     var target by remember(step) { mutableStateOf(RecognitionRule.target(step)) }
+    var newAfter by remember(step) { mutableStateOf<SampleSource?>(null) }
     val initial = remember(marker) { RecognitionRule.result(marker) }
     var result by remember(initial) { mutableStateOf(initial) }
     var name by remember { mutableStateOf(step.name) }
@@ -41,7 +42,11 @@ internal fun RecognitionEditor(
     val expected = if (!tap) null else result.applyResult(marker)
     val canRetry = tap && verify && targetStep.navigationTarget() && expected != null
     val validRules = target.error(false) == null && (!verify || !tap || result.error(true) == null)
-    val draft = targetStep.copy(verifyResult = verify, outcome = expected)
+    val capture = newAfter
+    val draft = targetStep.copy(verifyResult = verify, outcome = expected,
+        after = capture?.path ?: step.after,
+        frames = if (capture == null) step.frames else (step.frames + step.after)
+            .filter(String::isNotBlank).distinct().takeLast(4))
     fun save() {
         val modified = draft.copy(name = name.trim(), delayMs = delay.toLong(), timeoutMs = timeout.toLong(),
             outcome = if (verify && result != initial) expected else step.outcome,
@@ -50,6 +55,7 @@ internal fun RecognitionEditor(
         scope.launch {
             try {
                 withContext(Dispatchers.IO) {
+                    capture?.bytes?.let { host.store.snapshot(script, capture.path, it) }
                     listOfNotNull(target.crop, result.crop).forEach {
                         if (it.name == modified.image || it.name == modified.outcome?.image)
                             host.store.snapshot(script, it.name, it.bytes)
@@ -73,11 +79,13 @@ internal fun RecognitionEditor(
             verticalArrangement = Arrangement.spacedBy(14.dp)) {
             OutlinedTextField(name, { name = it.take(80) }, singleLine = true,
                 label = { Text("步骤名称") }, modifier = Modifier.fillMaxWidth())
-            RulePanel(host, script, index, draft, target, result = false, enabled = true,
+            RulePanel(host, script, index, draft, target, result = false, enabled = true, capture = capture,
                 title = if (tap) "点击目标" else "等待目标", onChange = { target = it; retry = false })
             if (tap) {
                 RulePanel(host, script, index, draft, result, result = true, enabled = verify, title = "完成条件",
-                    onEnable = { verify = it }, onChange = { result = it }) {
+                    onEnable = { verify = it }, onChange = { result = it },
+                    capture = capture, onCapture = { newAfter = it }) {
+                    if (capture != null) Text("已选新完成画面，保存步骤后生效。", style = MaterialTheme.typography.bodySmall)
                     if (verify && step.outcome == null && marker != null && result == initial)
                         Text("沿用下一步的等待目标。关闭验证不会删除等待步骤。", style = MaterialTheme.typography.bodySmall)
                 }
@@ -116,6 +124,7 @@ private fun ToggleLine(label: String, checked: Boolean, change: (Boolean) -> Uni
 private fun RulePanel(
     host: AutoApp, script: Script, index: Int, draft: Step, rule: RecognitionRule, result: Boolean,
     enabled: Boolean, title: String, onChange: (RecognitionRule) -> Unit, onEnable: ((Boolean) -> Unit)? = null,
+    capture: SampleSource? = null, onCapture: ((SampleSource) -> Unit)? = null,
     note: @Composable () -> Unit = {},
 ) {
     val tap = script.steps[index].kind.isTap()
@@ -136,6 +145,13 @@ private fun RulePanel(
                 return@Column
             }
             note()
+            if (result) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(onClick = { tool = FrameTool.SUGGEST }) { Text("智能推荐") }
+                TextButton(onClick = {
+                    previous = SampleSource("补拍虚拟屏")
+                    tool = FrameTool.SUGGEST
+                }) { Text("现场补拍") }
+            }
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 for (mode in modes) FilterChip(selected = mode == rule.mode, onClick = {
                     onChange(rule.copy(mode = mode))
@@ -184,7 +200,7 @@ private fun RulePanel(
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = { tool = if (rule.mode.pixels && !rule.mode.words) FrameTool.TEMPLATE else FrameTool.WORDS },
-                    modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 6.dp)) { Text("选择画面") }
+                    modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 6.dp)) { Text("切换画面") }
                 Button(onClick = { tool = FrameTool.TEST }, enabled = ruleError == null && !empty,
                     modifier = Modifier.weight(1.3f), contentPadding = PaddingValues(horizontal = 6.dp)) { Text("只识别不点击") }
             }
@@ -192,6 +208,7 @@ private fun RulePanel(
     }
     tool?.let { initial ->
         FrameWorkbench(host, script, index, draft, rule, result, initial, previous,
+            capture = capture, onCapture = onCapture,
             onSource = { previous = it }, close = { tool = null },
             apply = { onChange(it); tool = null })
     }

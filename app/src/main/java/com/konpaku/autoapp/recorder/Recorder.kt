@@ -8,7 +8,6 @@ import com.konpaku.autoapp.data.Step
 import com.konpaku.autoapp.data.Store
 import com.konpaku.autoapp.device.IGameDevice
 import java.util.ArrayDeque
-import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -22,8 +21,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Observes preview input, never injects it. Binder, JPEG decoding and disk I/O run off the UI thread.
- * Freeze the frame before each DOWN. Keep the first apparently settled frame after UP as a
- * witness for the next DOWN. If there is no next DOWN, keep the latest frame at finish instead.
+ * Keep observing after UP. A stationary screen can still be a transition or a frozen game.
  */
 class Recorder(
     private val game: Game,
@@ -31,17 +29,15 @@ class Recorder(
     private val store: Store,
     private val onIssue: (String) -> Unit = {},
 ) {
-    private data class Frame(val time: Long, val jpeg: ByteArray, val pixels: IntArray)
-
     private val draft = Script(game, "", emptyList())
     private val steps = mutableListOf<Step>()
     private val gestures = Gestures()
     private val writes = ArrayDeque<Pair<String, ByteArray>>()
     private var sampler: Job? = null
-    private var latest: Frame? = null
-    private var before: Frame? = null
-    private var pendingSince: Long? = null
-    private var settled: Frame? = null
+    private var latest: CapturedFrame? = null
+    private var before: CapturedFrame? = null
+    private var timeline: FrameTimeline? = null
+    private var epoch = 0
     private var error: Throwable? = null
     @Volatile private var accepting = false
     @Volatile private var finishing = false
@@ -55,6 +51,7 @@ class Recorder(
             try {
                 var misses = 0
                 while (isActive) {
+                    val generation = synchronized(this@Recorder) { epoch }
                     if (accepting || finishing) {
                         val time = SystemClock.uptimeMillis()
                         val bytes = runCatching {
@@ -71,7 +68,7 @@ class Recorder(
                         val frame = bytes?.let { sample(time, it) }
                         if (frame != null) {
                             misses = 0
-                            acceptFrame(frame)
+                            acceptFrame(frame, generation)
                         } else if (++misses >= 4 && accepting) {
                             pause()
                             misses = 0
@@ -105,14 +102,15 @@ class Recorder(
             name
         }.orEmpty()
         steps += step.copy(before = filename)
+        timeline = FrameTimeline(now, before?.pixels)
         before = null
-        pendingSince = now
     }
 
     @Synchronized
     fun pause() {
         accepting = false
-        completeAfter(last = true)
+        epoch++
+        completeAfter()
         if (steps.isNotEmpty()) steps[steps.lastIndex] = steps.last().copy(breakAfter = true)
         gestures.reset()
         before = null
@@ -144,15 +142,15 @@ class Recorder(
             gestures.reset()
         }
         try {
-            withTimeoutOrNull(1_650) {
-                while (synchronized(this@Recorder) { pendingSince != null && settled == null && error == null }) delay(60)
+            withTimeoutOrNull(3_100) {
+                while (synchronized(this@Recorder) { timeline?.readyToFinish() == false && error == null }) delay(60)
             }
         } finally {
             sampler?.cancelAndJoin()
         }
         synchronized(this@Recorder) {
             error?.let { throw it }
-            completeAfter(last = true)
+            completeAfter()
             latest = null
             before = null
         }
@@ -170,45 +168,34 @@ class Recorder(
     }
 
     @Synchronized
-    private fun acceptFrame(frame: Frame) {
-        if (!accepting && !finishing) return
-        val prev = latest
+    private fun acceptFrame(frame: CapturedFrame, generation: Int) {
+        if (generation != epoch || (!accepting && !finishing)) return
         latest = frame
-        val at = pendingSince ?: return
-        if (settled != null) return
-        if (frame.time - at >= 1_400 ||
-            (frame.time - at >= 280 && prev != null && prev.time > at && similar(prev.pixels, frame.pixels))) {
-            settled = frame
-        }
+        timeline?.offer(frame)
     }
 
     /** Called only while holding the recorder lock. */
-    private fun completeAfter(last: Boolean = false) {
-        val at = pendingSince ?: return
-        pendingSince = null
-        val first = settled
-        settled = null
-        val frame = (if (last) latest else first ?: latest)?.takeIf { it.time > at } ?: return
+    private fun completeAfter() {
+        val history = timeline ?: return
+        timeline = null
+        val frame = history.latest ?: return
         val index = steps.lastIndex
-        val name = "after-$index.jpg"
+        val earlier = history.earlier().map { sample ->
+            val key = "frame-$index-${sample.time - history.started}.jpg"
+            writes.add(key to sample.jpeg)
+            key
+        }
+        val name = "after-$index-${frame.time - history.started}.jpg"
         writes.add(name to frame.jpeg)
-        steps[index] = steps[index].copy(after = name)
+        steps[index] = steps[index].copy(after = name, frames = earlier)
     }
 
-    private fun sample(time: Long, jpeg: ByteArray): Frame? {
+    private fun sample(time: Long, jpeg: ByteArray): CapturedFrame? {
         val opts = BitmapFactory.Options().apply { inSampleSize = 32 }
         val bitmap = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, opts) ?: return null
         val pixels = IntArray(bitmap.width * bitmap.height)
         bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
         bitmap.recycle()
-        return Frame(time, jpeg, pixels)
-    }
-
-    private fun similar(a: IntArray, b: IntArray): Boolean {
-        if (a.size != b.size || a.isEmpty()) return false
-        // Green is a cheap luminance proxy. Sampling a thumbnail avoids retaining a full bitmap.
-        var diff = 0
-        for (i in a.indices) diff += abs(((a[i] shr 8) and 255) - ((b[i] shr 8) and 255))
-        return diff < a.size * 9
+        return CapturedFrame(time, jpeg, pixels)
     }
 }

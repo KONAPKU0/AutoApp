@@ -1,0 +1,77 @@
+package com.konpaku.autoapp.recorder
+
+import com.konpaku.autoapp.data.Game
+import com.konpaku.autoapp.data.Script
+import com.konpaku.autoapp.data.Step
+import org.junit.Assert.*
+import org.junit.Test
+
+class FrameTimelineTest {
+    private fun frame(time: Long, color: Int) =
+        CapturedFrame(time, byteArrayOf(color.toByte()), IntArray(64) { color })
+
+    @Test fun repeatedIntroAndFrozenLoadingNeverLockTheFinalCapture() {
+        val history = FrameTimeline(0, frame(0, 0).pixels)
+        for (i in 1..4) history.offer(frame(150L * i, 0))
+        assertFalse(history.readyToFinish())
+        for (i in 5..18) history.offer(frame(150L * i, 0xff0000))
+        history.offer(frame(2800, 0x00ff00))
+        assertFalse(history.readyToFinish())
+        for (i in 20..24) history.offer(frame(150L * i, 0x00ff00))
+        assertTrue(history.readyToFinish())
+        assertEquals(3600L, history.latest?.time)
+        val extras = history.earlier()
+        assertTrue(extras.any { it.pixels.first() == 0xff0000 })
+        assertEquals(0x00ff00, extras.last().pixels.first())
+        assertTrue(extras.all { it.time < 3600 })
+    }
+
+    @Test fun aLongAnimationKeepsOnlyThreeEarlierShotsAndTheLatest() {
+        val history = FrameTimeline(0, null)
+        repeat(500) { i -> history.offer(frame(150L * (i+1), i * 113)) }
+        val times = history.earlier().map { it.time }
+        assertTrue(times.size in 1..3)
+        assertEquals(times.distinct().sorted(), times)
+        assertTrue(times.all { it < 75_000 })
+        assertEquals(75_000L, history.latest?.time)
+    }
+
+    @Test fun rejectsOldAndOutOfOrderCaptures() {
+        val history = FrameTimeline(1_000, null)
+        history.offer(frame(999, 0))
+        history.offer(frame(1_000, 0))
+        assertNull(history.latest)
+        history.offer(frame(1_125, 1))
+        history.offer(frame(1_050, 2))
+        assertEquals(1_125L, history.latest?.time)
+        assertTrue(history.earlier().isEmpty())
+    }
+
+    @Test fun identicalFramesCannotEndCaptureEarly() {
+        val history = FrameTimeline(0, frame(0, 0xff).pixels)
+        repeat(20) { i -> history.offer(frame((i+1) * 150L, 0xff)) }
+        assertFalse(history.readyToFinish())
+        assertEquals(1, history.earlier().size)
+        assertTrue(history.earlier().single().time < history.latest!!.time)
+    }
+
+    @Test fun onlyAContiguousNextStepIsPreferred() {
+        val first = Step("入口", before="before-5.jpg", after="after-5-3500.jpg",
+            frames=listOf("frame-5-310.jpg", "frame-5-2960.jpg"))
+        val next = Step("页面", before="before-6.jpg", delayMs=4000)
+        val sample = Script(Game("test.frames", "样例"), "示例", listOf(first, next))
+        val all = resultFrames(sample, 0)
+        assertEquals(listOf(next.before, first.after, first.frames.last(), first.frames.first()), all.map { it.first })
+        assertTrue(all[1].second.contains("3500 ms"))
+        assertTrue(all[2].second.contains("2960 ms"))
+        val paused = sample.copy(steps=listOf(first.copy(breakAfter=true),next))
+        assertEquals(first.after, resultFrames(paused,0).first().first)
+        val changed = sample.copy(steps=listOf(first,next.copy(before="before-7.jpg")))
+        assertEquals(first.after, resultFrames(changed,0).first().first)
+        val custom = first.copy(after="frame-12345678-1234-5678-1234-567812345678.png")
+        val chosen = resultFrames(sample.copy(steps=listOf(custom,next)),0)
+        assertEquals(custom.after, chosen.first().first)
+        assertEquals(1, chosen.count { it.first == custom.after })
+        assertTrue(resultFrames(sample, 12).isEmpty())
+    }
+}

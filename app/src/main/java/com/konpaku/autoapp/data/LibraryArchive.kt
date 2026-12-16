@@ -78,7 +78,7 @@ private fun LibraryIndex.assets(): Map<String,Game> {
         checkScript(if (script.steps.any { it.enabled }) script else
             script.copy(steps = script.steps + Step("占位检查", Kind.WAIT_TEXT, text = "检查")),1,null)
         fun visit(s: Step) {
-            listOf(s.before, s.after, s.image, s.otherwiseImage).forEach { add(script.id,game,it) }
+            (listOf(s.before, s.after, s.image, s.otherwiseImage) + s.frames).forEach { add(script.id,game,it) }
             s.alternate?.let { add(script.id,game,it.image) }
             s.variants.forEach { add(script.id,game,it.image) }
             s.outcome?.let { outcome(script.id,game,it) }

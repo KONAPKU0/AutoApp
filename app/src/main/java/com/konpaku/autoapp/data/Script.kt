@@ -89,4 +89,5 @@ data class Step(
     val fuzzy: Boolean = true,
     val templateBox: Region? = null,
     val manual: Boolean = false,
+    val frames: List<String> = emptyList(),
 )

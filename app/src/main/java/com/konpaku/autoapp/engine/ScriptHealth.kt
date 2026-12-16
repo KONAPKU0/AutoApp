@@ -70,7 +70,7 @@ internal fun Script.audit(exists: (String) -> Boolean): ScriptAudit {
             val variants = step.variants + step.outcome?.variants.orEmpty()
             variants.forEach { states.putIfAbsent(it.image,index) }
             val files = listOfNotNull(step.image, step.otherwiseImage, step.before, step.after,
-                step.outcome?.image,step.alternate?.image,step.outcome?.alternate?.image) + variants.map { it.image }
+                step.outcome?.image,step.alternate?.image,step.outcome?.alternate?.image) + variants.map { it.image } + step.frames
             if (files.any { it.isNotBlank() && !exists(it) }) warn("缺少画面素材，请恢复版本或重录",true)
             if (step.kind.isTap()) {
                 taps++

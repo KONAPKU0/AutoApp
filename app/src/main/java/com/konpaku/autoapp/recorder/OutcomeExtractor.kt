@@ -34,45 +34,154 @@ internal class OutcomeExtractor(
         return lastLabels
     }
 
-    fun find(index: Int, before: Bitmap, old: List<Label>): Outcome? {
-        val step = script.steps[index]
-        if (Safety.screenWarning(old.map { it.text })) return null
-        val next = script.steps.getOrNull(index + 1)?.takeIf { follows(step, it) }
-        val later = next?.let { load(it.before) }
-        val destination = later ?: load(step.after) ?: return null
-        val witness = if (later != null) load(step.after) else null
+    /** Review never persists a template or injects a gesture. A selected older frame is advisory. */
+    fun review(index: Int, file: String = ""): OutcomeReview {
+        val step = script.steps.getOrNull(index) ?: return OutcomeReview("", "步骤已变更")
+        val source = file.ifBlank { resultFrames(script, index).firstOrNull()?.first.orEmpty() }
+        val before = load(step.before) ?: return OutcomeReview(source, "缺少操作前画面，请补拍后再核对")
         return try {
-            val found = labels(if (later == null) step.after else requireNotNull(next).before, destination)
-            if (Safety.screenWarning(found.map { it.text }) || found.any { isLoadingLabel(it.text) }) return null
-            val tap = next?.takeIf { later != null && it.kind.isTap() }
-            val image = "outcome-${frameNumber(step.before) ?: index}.png"
+            inspect(index, before, labels(step.before, before), file)
+        } finally {
+            before.recycle()
+        }
+    }
+
+    /** The editor owns the live, unsaved bitmap. Never cache, persist or recycle it. */
+    fun reviewSample(index: Int, destination: Bitmap): OutcomeReview {
+        val step = script.steps.getOrNull(index) ?: return OutcomeReview("", "步骤已变更")
+        if (destination.width != script.game.width || destination.height != script.game.height)
+            return OutcomeReview("", "画面尺寸与录制分辨率不符")
+        val before = load(step.before) ?: return OutcomeReview("", "缺少操作前画面，无法核对")
+        return try {
+            inspect(index, before, labels(step.before, before), "", destination)
+        } finally { before.recycle() }
+    }
+
+    fun find(index: Int, before: Bitmap, old: List<Label>): Outcome? {
+        val review = inspect(index, before, old, "")
+        val choice = review.candidates.firstOrNull { it.automatic } ?: return null
+        val destination = load(review.file) ?: return null
+        try {
+            val box = choice.box
+            val crop = Bitmap.createBitmap(destination, box.left, box.top, box.right - box.left, box.bottom - box.top)
+            val data = try {
+                val bytes = ByteArrayOutputStream()
+                check(crop.compress(Bitmap.CompressFormat.PNG, 100, bytes))
+                bytes.toByteArray()
+            } finally {
+                if (crop !== destination) crop.recycle()
+            }
+            // Reanalysis and copies must never replace a different step's saved marker.
+            val id = java.util.UUID.nameUUIDFromBytes(data)
+            val image = "outcome-$id.png"
+            store.snapshot(script, image, data)
+            val roi = padded(Rect(box.left, box.top, box.right, box.bottom), destination, 24)
+            return Outcome(choice.text, image, Region(roi.left, roi.top, roi.right, roi.bottom), .90f)
+        } finally {
+            destination.recycle()
+        }
+    }
+
+    private fun inspect(index: Int, before: Bitmap, old: List<Label>, requested: String,
+        live: Bitmap? = null): OutcomeReview {
+        val step = script.steps[index]
+        val options = resultFrames(script, index)
+        val files = if (requested.isEmpty()) options else options.filter { it.first == requested }
+        val (file, destination) = live?.let { "" to it }
+            ?: files.firstNotNullOfOrNull { (name, _) -> load(name)?.let { name to it } }
+            ?: return OutcomeReview(files.firstOrNull()?.first.orEmpty(), "缺少可用结果画面，请从游戏补拍")
+        val next = script.steps.getOrNull(index + 1)?.takeIf { live == null && !manualResult(file) && follows(step, it) }
+        val terminal = live != null || file == next?.before || file == step.after
+        // The recorder observes the same final sample for both after and the next before.
+        // Do not count that sample twice. Older untagged recordings used an earlier witness.
+        val witnessName = when {
+            !terminal -> ""
+            live != null -> step.after
+            step.frames.isNotEmpty() -> step.frames.last()
+            file == next?.before && !timedAfter.matches(step.after) -> step.after
+            else -> ""
+        }
+        var witness: Bitmap? = null
+        return try {
+            val found = if (live != null) vision.read(destination) else labels(file, destination)
+            if (Safety.screenWarning(found.map { it.text }) || Safety.screenWarning(old.map { it.text }))
+                return OutcomeReview(file, "画面需要手动处理，未自动推荐")
+            if (found.any { isLoadingLabel(it.text) })
+                return OutcomeReview(file, "这帧仍在加载，请选择已进入目标页面的画面或现场补拍")
+            val tap = next?.takeIf { terminal && it.kind.isTap() }
+            if (witnessName != file) witness = load(witnessName)
             val words = old.map { normalized(it.text) }
-            // Prefer fixed headings over e.g. the next reward button, which can disappear.
+            val results = mutableListOf<OutcomeCandidate>()
+            var existed = false
+            fun consider(text: String, box: Rect, basis: String, canAuto: Boolean, confirm: Boolean) {
+                if (box.width() !in 16..destination.width / 2 || box.height() !in 10..destination.height / 2) return
+                val roi = padded(box, destination, 24)
+                val crop = Bitmap.createBitmap(destination, box.left, box.top, box.width(), box.height())
+                try {
+                    val hit = vision.match(destination, crop, roi) ?: return
+                    if (hit.score < .95f || kotlin.math.abs(hit.box.left - box.left) > 3 ||
+                        kotlin.math.abs(hit.box.top - box.top) > 3) return
+                    if ((vision.match(before, crop, roi)?.score ?: 0f) >= .65f) {
+                        existed = true
+                        return
+                    }
+                    val repeated = witness?.let { (vision.match(it, crop, roi)?.score ?: 0f) >= .90f } == true
+                    val automatic = terminal && canAuto && (repeated || !confirm)
+                    val reason = when {
+                        !terminal -> "历史画面，请核实是否已结束加载"
+                        repeated -> "$basis · 多帧出现"
+                        confirm -> "$basis · 缺少另一帧佐证"
+                        else -> "$basis · 操作前未出现"
+                    }
+                    results += OutcomeCandidate(text, Region(box.left, box.top, box.right, box.bottom), reason, automatic)
+                } finally {
+                    if (crop !== destination) crop.recycle()
+                }
+            }
             val candidates = found.filter { label ->
                 val key = normalized(label.text)
-                label.score >= .85f && usefulLabel(label.text) && words.none { key in it }
+                val good = usefulLabel(label.text) || (key.any { it.isDigit() } &&
+                    usefulLabel(key.filter(Char::isLetter)) && key.length <= 28 && '|' !in key &&
+                    !key.startsWith("uid") && !Safety.blocked(key) && !Safety.approval(key))
+                val prior = words.any { key in it }
+                if (good && prior) existed = true
+                label.score >= .80f && good && !prior
             }.sortedWith(compareBy(
-                { !localStatus(step,old,it,destination) },
+                { !localStatus(step, old, it, destination) },
                 { !pageName.containsMatchIn(normalized(it.text)) }, { it.box.top }))
             for (label in candidates.take(8)) {
                 val header = label.box.centerY() < destination.height / 4
                 val touched = tap != null && padded(label.box, destination, 16).contains(tap.x, tap.y)
-                val known = pageName.containsMatchIn(normalized(label.text)) || localStatus(step,old,label,destination)
-                if (!header && !touched && !known) continue
-                val box = padded(label.box, destination, 3)
-                marker(image, label.text, box, destination, before, witness, requireWitness = !touched && !known)
-                    ?.let { return it }
+                val status = localStatus(step, old, label, destination)
+                val known = pageName.containsMatchIn(normalized(label.text)) || status
+                val basis = when {
+                    status -> "按钮状态已改变"
+                    known -> "目标页文字"
+                    touched -> "下一步操作位置"
+                    header -> "新出现的标题"
+                    else -> "新出现的文字"
+                }
+                val canAuto = label.score >= .85f && usefulLabel(label.text) && (known || touched || (header && tap != null))
+                consider(label.text, padded(label.box, destination, 3), basis, canAuto, !known && !touched)
             }
-            // An icon must also match the earlier post-tap frame in the same area.
-            // Never derive an icon from rejected text or a highlight on the current button.
-            if (tap == null || witness == null || tap.delayMs < 600) return null
-            val icon = padded(Rect(tap.x - 44, tap.y - 28, tap.x + 44, tap.y + 28), destination, 0)
-            if (icon.isEmpty || icon.contains(step.x, step.y) ||
-                found.any { Rect.intersects(it.box, icon) }) return null
-            marker(image, "", icon, destination, before, witness, requireWitness = true)
+            // Icon-only evidence requires the same shape at the next independent action.
+            if (tap != null && (tap.delayMs >= 600 || step.frames.isNotEmpty())) {
+                val icon = padded(Rect(tap.x - 44, tap.y - 28, tap.x + 44, tap.y + 28), destination, 0)
+                if (!icon.isEmpty && !icon.contains(step.x, step.y) && found.none { Rect.intersects(it.box, icon) })
+                    consider("", icon, "下一步图标", canAuto = true, confirm = true)
+            }
+            val ranked = results.sortedByDescending { it.automatic }
+            val reason = when {
+                ranked.any { it.automatic } -> "已排除操作前出现的标志，优先推荐页面标题和状态变化"
+                ranked.isNotEmpty() -> "以下候选需要核实，请点选或换一帧"
+                existed -> "操作前已有相同内容，请换一帧或框选新出现的图标"
+                found.isEmpty() -> "未读到文字，可换一帧、框选图标或从游戏补拍"
+                else -> "没有找到稳定的新标志，可换一帧、重新框选或补拍"
+            }
+            OutcomeReview(file, reason, ranked)
         } finally {
             witness?.recycle()
-            destination.recycle()
+            if (live == null) destination.recycle()
         }
     }
 
@@ -81,27 +190,6 @@ internal class OutcomeExtractor(
         val button = old.singleOrNull { it.score >= .85f &&
             padded(it.box,destination,16).contains(step.x,step.y) } ?: return false
         return recordedStatus(button.text,label.text)
-    }
-
-    private fun marker(
-        name: String, text: String, box: Rect, destination: Bitmap,
-        before: Bitmap, witness: Bitmap?, requireWitness: Boolean
-    ): Outcome? {
-        if (box.width() < 16 || box.height() < 10 || (requireWitness && witness == null)) return null
-        val roi = padded(box, destination, 24)
-        val crop = Bitmap.createBitmap(destination, box.left, box.top, box.width(), box.height())
-        try {
-            // A visual absence check also covers OCR misses in the source frame.
-            if ((vision.match(destination, crop, roi)?.score ?: 0f) < .95f) return null
-            if ((vision.match(before, crop, roi)?.score ?: 0f) >= .65f) return null
-            if (requireWitness && (vision.match(requireNotNull(witness), crop, roi)?.score ?: 0f) < .90f) return null
-            val bytes = ByteArrayOutputStream()
-            check(crop.compress(Bitmap.CompressFormat.PNG, 100, bytes))
-            store.snapshot(script, name, bytes.toByteArray())
-            return Outcome(text, name, Region(roi.left, roi.top, roi.right, roi.bottom), .90f)
-        } finally {
-            if (crop !== destination) crop.recycle()
-        }
     }
 
     private fun load(file: String): Bitmap? {
@@ -118,6 +206,7 @@ internal class OutcomeExtractor(
     )
 
     internal companion object {
+        private val timedAfter = Regex("""after-[0-9]+-[0-9]+\.jpg""")
         private val pageName = Regex(
             "任务|任務|奖励|獎勵|报酬|報酬|获得道具|獲得道具|已领取|已領取|活动|活動|成就|邮件|郵件|主页|主頁|" +
                 "ミッション|デイリー|イベント|ホーム|メール|プレゼント|お知らせ|受取済|獲得|" +

@@ -100,4 +100,38 @@ class OutcomeExtractorDeviceTest {
         val result = requireNotNull(analyzer.inferOutcomes(raw).steps.first().outcome)
         assertTrue(result.text.isBlank() && result.image.isNotBlank())
     }
+
+    @Test fun historyIsSelectableAndLoadingCannotBeSilentlyAccepted() = runBlocking {
+        val frames = listOf("frame-0-300.jpg", "frame-0-600.jpg", "frame-0-1800.jpg")
+        val current = first.copy(frames=frames, after="after-0-2400.jpg")
+        val sample = raw.copy(steps=listOf(current))
+        store.snapshot(sample, current.before, frame())
+        store.snapshot(sample, frames[0], frame())
+        store.snapshot(sample, frames[1], frame("Loading"))
+        store.snapshot(sample, frames[2], frame("REWARDS"))
+        store.snapshot(sample, current.after, frame("REWARDS"))
+        val reader = OutcomeExtractor(sample, store, vision)
+        val loading = reader.review(0, frames[1])
+        assertEquals(frames[1], loading.file)
+        assertTrue(loading.candidates.isEmpty())
+        val review = reader.review(0)
+        assertEquals(current.after, review.file)
+        assertTrue(review.candidates.any { it.automatic && it.text.uppercase()=="REWARDS" })
+        assertTrue(store.file(sample,current.after).parentFile!!.listFiles().orEmpty().none { it.name.startsWith("outcome-") })
+        assertNotNull(analyzer.inferOutcomes(sample).steps.first().outcome)
+        store.snapshot(sample, current.after, frame("Loading"))
+        assertNull(analyzer.inferOutcomes(sample).steps.first().outcome)
+    }
+
+    @Test fun duplicateAfterAndNextBeforeCannotConfirmAnIcon() = runBlocking {
+        val current = first.copy(frames=listOf("frame-0-500.jpg"), after="after-0-1100.jpg")
+        val sample = raw.copy(steps=listOf(current,next))
+        store.snapshot(sample, current.before, frame())
+        store.snapshot(sample, current.after, frame(icon=true))
+        store.snapshot(sample, next.before, frame(icon=true))
+        store.snapshot(sample, current.frames.single(), frame())
+        assertNull(analyzer.inferOutcomes(sample).steps.first().outcome)
+        store.snapshot(sample, current.frames.single(), frame(icon=true))
+        assertNotNull(analyzer.inferOutcomes(sample).steps.first().outcome)
+    }
 }

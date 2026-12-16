@@ -15,6 +15,7 @@ private fun Step.mapAssets(rewrite: (String) -> String): Step {
     fun path(name: String) = if (name.isBlank()) "" else rewrite(name)
     return copy(
         image = path(image), otherwiseImage = path(otherwiseImage),
+        frames = frames.map(::path),
         alternate = alternate?.let { it.copy(image = path(it.image)) },
         variants = variants.map { it.copy(image = path(it.image)) },
         before = path(before), after = path(after), outcome = outcome?.copy(image = path(outcome.image),
@@ -63,7 +64,7 @@ internal class ScriptEdits(private val store: Store) {
     fun saved(script: Script) { pending.remove(script.id) }
 
     private fun Step.references(name: String): Boolean =
-        image == name || otherwiseImage == name || before == name || after == name || outcome?.image == name ||
+        image == name || otherwiseImage == name || before == name || after == name || name in frames || outcome?.image == name ||
             alternate?.image == name || outcome?.alternate?.image == name ||
             variants.any { it.image == name } || outcome?.variants.orEmpty().any { it.image == name } ||
             yes.any { it.references(name) } || no.any { it.references(name) }

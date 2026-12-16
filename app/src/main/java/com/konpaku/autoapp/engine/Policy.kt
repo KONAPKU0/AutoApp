@@ -114,6 +114,7 @@ internal fun checkScript(script: Script, rounds: Int, trial: Int?) {
 
 private fun checkStep(game: Game, step: Step, depth: Int) {
     require(depth <= 8 && step.count in 1..999) { "循环或分支过深" }
+    require(step.frames.size <= 4 && step.frames.all { it.matches(Regex("[A-Za-z0-9_-]{1,150}[.](png|jpg)")) }) { "关键帧数据无效" }
     require(step.delayMs in 0..3_600_000 && step.timeoutMs in 1..3_600_000 &&
         step.durationMs in 0..3_600_000 && step.threshold in 0.5f..1f) { "步骤参数无效" }
     require(step.alternate == null || step.kind in setOf(Kind.IF,Kind.WAIT_IMAGE)) { "备用图片只允许用于分支或等待" }
