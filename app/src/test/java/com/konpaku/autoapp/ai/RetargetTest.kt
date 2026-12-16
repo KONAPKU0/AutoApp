@@ -43,7 +43,7 @@ class RetargetTest {
     }
     @Test fun confirmSavesOnlyTargetWithUndo() = fixture { store,record,item ->
         val saved=store.confirmRepair(old,record,info,item)
-        assertEquals(step.copy(region=target.box.padded(game),x=550,y=230,allowRetry=false),saved.steps.single())
+        assertEquals(step.copy(region=target.box.padded(game),x=550,y=230,allowRetry=false,manual=true),saved.steps.single())
         assertEquals(old,store.restore(saved,store.revisions(saved).single()))
         assertThrows(IllegalArgumentException::class.java) { store.confirmRepair(old,record,info,item) }
     }

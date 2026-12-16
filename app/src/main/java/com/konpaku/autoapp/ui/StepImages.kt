@@ -193,7 +193,7 @@ internal fun ImageDetail(
     }
 }
 
-private fun validateCrop(
+internal fun validateCrop(
     host: AutoApp, script: Script, step: Step, source: Bitmap, box: Region, result: Boolean,
 ): Replacement {
     val w = box.right - box.left

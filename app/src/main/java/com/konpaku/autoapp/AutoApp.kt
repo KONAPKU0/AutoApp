@@ -23,7 +23,7 @@ class AutoApp : Application() {
     private val ui = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val input = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
     val store by lazy { Store(this) }
-    val ledger by lazy { DailyLedger(File(noBackupFilesDir,"autoapp/ledger")) }
+    val ledger by lazy { DailyLedger(File(store.root,"ledger")) }
     internal val scheduler by lazy { BatchScheduler(this) }
     internal var checkingDevice = false
     internal var configuringBatch = false

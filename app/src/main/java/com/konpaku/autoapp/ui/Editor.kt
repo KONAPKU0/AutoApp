@@ -36,10 +36,7 @@ import com.konpaku.autoapp.data.Script
 import com.konpaku.autoapp.data.Step
 import com.konpaku.autoapp.data.move
 import com.konpaku.autoapp.data.validPair
-import com.konpaku.autoapp.engine.Safety
-import com.konpaku.autoapp.engine.isLoadingLabel
 import com.konpaku.autoapp.engine.isTap
-import com.konpaku.autoapp.engine.navigationTarget
 import com.konpaku.autoapp.engine.resultMarker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
@@ -360,48 +357,28 @@ private fun Kind.caption() = when (this) {
 private fun EditAction(host: AutoApp, script: Script, originalMarker: Outcome?, index: Int, dismiss: () -> Unit,
                        onDelete: () -> Unit, onSave: (Step) -> Unit) {
     val step = script.steps[index]
-    val scope = rememberCoroutineScope()
-    var saving by remember { mutableStateOf(false) }
-    var problem by remember { mutableStateOf("") }
-    var targetCrop by remember { mutableStateOf<Replacement?>(null) }
-    var outcomeCrop by remember { mutableStateOf<Replacement?>(null) }
+    if (step.kind.isTap() || step.kind == Kind.WAIT_IMAGE || step.kind == Kind.WAIT_TEXT) {
+        RecognitionEditor(host, script, index, originalMarker, dismiss, onDelete, onSave)
+        return
+    }
     var threshold by remember { mutableFloatStateOf(step.threshold) }
-    var resultThreshold by remember { mutableFloatStateOf(originalMarker?.threshold ?: .90f) }
-    val marker = outcomeCrop?.let { Outcome(image = it.name, region = it.region, threshold = resultThreshold) } ?: originalMarker
     var name by remember { mutableStateOf(step.name) }
     var delay by remember { mutableStateOf(step.delayMs.toString()) }
     var timeout by remember { mutableStateOf(step.timeoutMs.toString()) }
     var count by remember { mutableStateOf(step.count.toString()) }
-    var verify by remember { mutableStateOf(step.verifyResult) }
-    var retry by remember { mutableStateOf(step.allowRetry) }
     var advanced by remember(step) { mutableStateOf(false) }
-    var expected by remember { mutableStateOf(marker?.text.orEmpty()) }
     var first by remember { mutableStateOf(step.text) }
     var second by remember { mutableStateOf(step.otherwiseText) }
     val conditionChanged = step.kind == Kind.IF && (first.trim() != step.text || second.trim() != step.otherwiseText)
     val branchError = conditionChanged && !validPair(first, second)
-    val changed = expected.trim() != marker?.text.orEmpty()
-    val textError = verify && changed && expected.isNotBlank() && expected.split('|').any {
-        it.isBlank() || isLoadingLabel(it) || Safety.approval(it) || Safety.blocked(it)
-    }
+
     val validNumbers = name.isNotBlank() && (delay.toLongOrNull() ?: -1L) in 0..3_600_000L &&
         (timeout.toLongOrNull() ?: 0L) in 1..3_600_000L && (count.toIntOrNull() ?: 0) in 1..999
-    AlertDialog(onDismissRequest = { if (!saving) dismiss() },
+    AlertDialog(onDismissRequest = dismiss,
         title = { Text("第 ${index + 1} 步 · ${step.kind.caption()}") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                StepImages(host, script, index, originalMarker) { result, crop ->
-                    if (result) {
-                        expected = ""
-                        verify = true
-                        outcomeCrop = crop
-                    } else {
-                        retry = false
-                        targetCrop = crop
-                    }
-                }
-                if (targetCrop != null) Text("新目标图片已选定。保存后按图片匹配，保留原触点。", style = MaterialTheme.typography.bodySmall)
-                if (outcomeCrop != null && !changed) Text("新结果图片已选定", style = MaterialTheme.typography.bodySmall)
+                StepImages(host, script, index, originalMarker) { _, _ -> }
                 OutlinedTextField(name, { name = it.take(80) }, singleLine = true, label = { Text("步骤名称") })
                 NumberField("执行前延时 (ms)", delay) { delay = it }
                 if (step.kind == Kind.LOOP) {
@@ -410,35 +387,7 @@ private fun EditAction(host: AutoApp, script: Script, originalMarker: Outcome?, 
                     NumberField("识别超时 (ms)", timeout) { timeout = it }
                 }
                 if (!validNumbers) Text("名称不能为空。延时可为 0，超时须大于 0，均不超过一小时。循环最多 999 次。", color = MaterialTheme.colorScheme.error)
-                if (step.text.isNotBlank() && step.kind != Kind.IF && targetCrop == null) Text("目标文字  ${step.text}")
-                if (step.kind.isTap()) {
-                    HorizontalDivider()
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("验证点击结果", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-                        Switch(checked = verify, onCheckedChange = { verify = it })
-                    }
-                    if (verify) {
-                        if (marker != null && !changed && marker.image.isNotBlank() && outcomeCrop == null) {
-                            val preview by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, marker.image) {
-                                value = withContext(Dispatchers.IO) {
-                                    runCatching { BitmapFactory.decodeFile(host.store.file(script, marker.image).path)
-                                        ?.asImageBitmap() }.getOrNull()
-                                }
-                            }
-                            preview?.let { Image(it, "结果标志", Modifier.fillMaxWidth().height(54.dp),
-                                contentScale = ContentScale.Fit) }
-                        }
-                        OutlinedTextField(expected, { expected = it.take(80) }, singleLine = true,
-                            isError = textError, label = { Text("结果文字（可选）") })
-                        Text(when {
-                            textError -> "请填写明确的页面标题或状态，排除加载、确认和付费提示"
-                            changed && expected.isNotBlank() -> "保存后仅匹配全屏文字，替代原有图片或区域"
-                            marker == null || changed -> "未设置标志时只点击一次。可以填写进入目标页后才出现的文字"
-                            step.outcome == null && outcomeCrop == null -> "沿用下一步等待的目标。关闭本项不会移除下一步"
-                            else -> "连续两次识别到结果后继续。超时后只复查结果"
-                        }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
+
                 if (step.kind == Kind.IF || step.kind == Kind.LOOP) {
                     if (step.kind == Kind.IF) {
                         OutlinedTextField(first, { first = it.take(80) }, singleLine = true,
@@ -454,73 +403,29 @@ private fun EditAction(host: AutoApp, script: Script, originalMarker: Outcome?, 
                             style = MaterialTheme.typography.bodySmall)
                     }
                 }
-                val imageTarget = targetCrop != null || step.image.isNotBlank() ||
-                    step.kind == Kind.IF && step.otherwiseImage.isNotBlank()
-                val imageResult = step.kind.isTap() && verify && !changed &&
-                    (outcomeCrop != null || step.outcome?.image?.isNotBlank() == true)
-                val canRetry = step.kind.isTap() && verify && targetCrop == null &&
-                    step.navigationTarget() && (expected.isNotBlank() || (!changed && marker != null))
-                if (imageTarget || imageResult || canRetry) {
+                if (step.image.isNotBlank() || step.kind == Kind.IF && step.otherwiseImage.isNotBlank()) {
                     HorizontalDivider()
-                    TextButton(onClick = { advanced = !advanced }, modifier = Modifier.fillMaxWidth()) {
-                        Text(if (!advanced && canRetry && retry) "进阶设置 · 重试已开启" else "进阶识别设置",
-                            Modifier.weight(1f))
-                        Icon(if (advanced) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown, null)
-                    }
-                    if (advanced) {
-                        if (imageTarget) Threshold("目标图片相似度", threshold) { threshold = it }
-                        if (imageResult) Threshold("结果图片相似度", resultThreshold) { resultThreshold = it }
-                        if (canRetry) Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("原页面无响应时最多重试 2 次", Modifier.weight(1f),
-                                style = MaterialTheme.typography.bodySmall)
-                            Switch(checked = retry, onCheckedChange = { retry = it })
-                        }
-                    }
+                    TextButton(onClick = { advanced = !advanced }) { Text("进阶识别设置") }
+                    if (advanced) Threshold("目标图片相似度", threshold) { threshold = it }
                 }
-                if (problem.isNotBlank()) Text(problem, color = MaterialTheme.colorScheme.error)
-                TextButton(onClick = onDelete, enabled = !saving) {
+                TextButton(onClick = onDelete) {
                     Icon(Icons.Default.Delete, null, tint = MaterialTheme.colorScheme.error)
                     Spacer(Modifier.width(6.dp))
                     Text("删除步骤", color = MaterialTheme.colorScheme.error)
                 }
             }
         },
-        confirmButton = { TextButton(enabled = validNumbers && !textError && !branchError && !saving, onClick = {
-            val result = when {
-                !verify -> step.outcome
-                changed -> expected.trim().takeIf { it.isNotEmpty() }?.let { Outcome(text = it) }
-                outcomeCrop != null -> marker
-                else -> step.outcome?.copy(threshold = resultThreshold)
-            }
-            val target = targetCrop
-            val image = outcomeCrop?.takeIf { it.name == result?.image }
-            val base = when {
-                conditionChanged -> step.copy(text = first.trim(), otherwiseText = second.trim(), stableObservation=false,
-                    image = "", otherwiseImage = "", region = null, alternate = null, variants = emptyList())
-                target != null -> step.copy(kind = Kind.TAP_IMAGE, image = target.name, text = "", region = target.region, alternate = null)
-                else -> step
-            }
-            val modified = base.copy(name = name.trim(), delayMs = delay.toLong(), timeoutMs = timeout.toLong(),
-                count = count.toInt(), outcome = result, verifyResult = verify, allowRetry = retry, threshold = threshold)
-            if (image == null && target == null) onSave(modified) else {
-                saving = true
-                scope.launch {
-                    try {
-                        withContext(Dispatchers.IO) {
-                            listOfNotNull(target, image).forEach { host.store.snapshot(script, it.name, it.bytes) }
-                        }
-                        onSave(modified)
-                    } catch (e: CancellationException) { throw e }
-                    catch (e: Exception) { problem = e.message ?: "无法保存图片" }
-                    finally { saving = false }
-                }
-            }
+        confirmButton = { TextButton(enabled = validNumbers && !branchError, onClick = {
+            val base = if (conditionChanged) step.copy(text = first.trim(), otherwiseText = second.trim(), stableObservation = false,
+                image = "", otherwiseImage = "", region = null, alternate = null, variants = emptyList()) else step
+            onSave(base.copy(name = name.trim(), delayMs = delay.toLong(), timeoutMs = timeout.toLong(),
+                count = count.toInt(), threshold = threshold, manual = true))
         }) { Text("保存") } },
-        dismissButton = { TextButton(enabled = !saving, onClick = dismiss) { Text("取消") } })
+        dismissButton = { TextButton(onClick = dismiss) { Text("取消") } })
 }
 
 @Composable
-private fun Threshold(title: String, value: Float, change: (Float) -> Unit) {
+internal fun Threshold(title: String, value: Float, change: (Float) -> Unit) {
     Column {
         Text(title + "  " + (value * 100).roundToInt() + "%", style = MaterialTheme.typography.labelLarge)
         Slider(value, onValueChange = change, valueRange = .5f..1f, steps = 49)
@@ -528,7 +433,8 @@ private fun Threshold(title: String, value: Float, change: (Float) -> Unit) {
 }
 
 @Composable
-private fun NumberField(label: String, value: String, change: (String) -> Unit) {
+internal fun NumberField(label: String, value: String, change: (String) -> Unit) {
     OutlinedTextField(value, { change(it.filter { c -> c in '0'..'9' }.take(7)) }, singleLine = true,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), label = { Text(label) })
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), label = { Text(label) },
+        modifier = Modifier.fillMaxWidth())
 }

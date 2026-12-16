@@ -14,6 +14,20 @@ internal fun matchesText(value: String, target: String): Boolean {
     return text.isNotEmpty() && target.split('|').any { normalized(it) == text }
 }
 
+/** Substrings are opt-in at the interaction layer. State, payment and dialog decisions stay exact. */
+internal fun matchesButton(value: String, target: String, fuzzy: Boolean): Boolean {
+    if (matchesText(value, target)) return true
+    if (!fuzzy || Safety.blocked(value) || Safety.approval(value)) return false
+    val line = normalized(value)
+    return target.split('|').any {
+        val term = normalized(it)
+        term.isNotEmpty() && term in line && !Safety.approval(term) &&
+            !ambiguousState.containsMatchIn(line)
+    }
+}
+
+private val ambiguousState = Regex("未领取|已领取|未領取|已領取|不可领取|不可領取|受取済|受け取り済|受取不可|未受取|claimed|unavailable|disabled|キャンセル|取消")
+
 internal object Safety {
     // OCR may put the expired-session notice and the sign-in button in separate boxes.
     // Match prompts and state changes, not a bare word like "login" on the daily rewards page.
@@ -88,7 +102,7 @@ internal object Safety {
 }
 
 internal fun checkScript(script: Script, rounds: Int, trial: Int?) {
-    require(script.version == 1) { "脚本版本不兼容" }
+    require(script.version == 2) { "脚本版本不兼容" }
     require(script.recovery.limit in 1..3) { "恢复次数应为 1 到 3" }
     require(script.recovery.maxMinutes >= 0) { "脚本运行时限不能为负数" }
     require(rounds in 1..999) { "运行次数应为 1 到 999" }
@@ -117,7 +131,7 @@ private fun checkStep(game: Game, step: Step, depth: Int) {
         require(marker.threshold in .5f..1f && marker.image.isNotBlank() &&
             marker.image.none { it == '/' || it == '\\' } && marker.image !in listOf(".", "..")) { "无效的备用图片" }
     }
-    (listOfNotNull(step.region, step.outcome?.region, step.alternate?.region, step.outcome?.alternate?.region) +
+    (listOfNotNull(step.templateBox, step.region, step.outcome?.region, step.alternate?.region, step.outcome?.alternate?.region) +
         learned.map { it.region }).forEach {
         require(it.left >= 0 && it.right <= game.width && it.top >= 0 && it.bottom <= game.height &&
             it.left < it.right && it.top < it.bottom) { "识别区域超出画面" }
@@ -132,7 +146,7 @@ private fun checkStep(game: Game, step: Step, depth: Int) {
     }
     when (step.kind) {
         Kind.WAIT_IMAGE, Kind.TAP_IMAGE -> require(step.image.isNotBlank()) { "缺少目标图片" }
-        Kind.WAIT_TEXT, Kind.TAP_TEXT -> require(step.text.isNotBlank()) { "缺少目标文字" }
+        Kind.WAIT_TEXT, Kind.TAP_TEXT -> require(step.text.isNotBlank() && step.text.split('|').none(String::isBlank)) { "缺少目标文字" }
         Kind.IF -> {
             require(step.text.isNotBlank() || step.image.isNotBlank()) { "缺少条件目标" }
             require(step.otherwiseText.isNotBlank() || step.otherwiseImage.isNotBlank()) { "缺少另一分支的识别目标" }

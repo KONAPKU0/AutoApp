@@ -1,0 +1,223 @@
+package com.konpaku.autoapp.ui
+
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.*
+import com.konpaku.autoapp.AutoApp
+import com.konpaku.autoapp.data.*
+import com.konpaku.autoapp.engine.isTap
+import com.konpaku.autoapp.engine.navigationTarget
+import kotlinx.coroutines.*
+
+@Composable
+internal fun RecognitionEditor(
+    host: AutoApp, script: Script, index: Int, marker: Outcome?, dismiss: () -> Unit,
+    onDelete: () -> Unit, onSave: (Step) -> Unit
+) {
+    val step = script.steps[index]
+    val tap = step.kind.isTap()
+    var target by remember(step) { mutableStateOf(RecognitionRule.target(step)) }
+    val initial = remember(marker) { RecognitionRule.result(marker) }
+    var result by remember(initial) { mutableStateOf(initial) }
+    var name by remember { mutableStateOf(step.name) }
+    var delay by remember { mutableStateOf(step.delayMs.toString()) }
+    var timeout by remember { mutableStateOf(step.timeoutMs.toString()) }
+    var verify by remember { mutableStateOf(step.verifyResult) }
+    var retry by remember { mutableStateOf(step.allowRetry) }
+    var saving by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    val valid = name.isNotBlank() && (delay.toLongOrNull() ?: -1) in 0L..3_600_000L &&
+        (timeout.toLongOrNull() ?: 0) in 1L..3_600_000L
+    val targetStep = target.applyTarget(step)
+    val expected = if (!tap) null else result.applyResult(marker)
+    val canRetry = tap && verify && targetStep.navigationTarget() && expected != null
+    val validRules = target.error(false) == null && (!verify || !tap || result.error(true) == null)
+    val draft = targetStep.copy(verifyResult = verify, outcome = expected)
+    fun save() {
+        val modified = draft.copy(name = name.trim(), delayMs = delay.toLong(), timeoutMs = timeout.toLong(),
+            outcome = if (verify && result != initial) expected else step.outcome,
+            allowRetry = if (tap) canRetry && retry else step.allowRetry, manual = true)
+        saving = true
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    listOfNotNull(target.crop, result.crop).forEach {
+                        if (it.name == modified.image || it.name == modified.outcome?.image)
+                            host.store.snapshot(script, it.name, it.bytes)
+                    }
+                }
+                onSave(modified)
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { problem = e.message ?: "无法保存本步素材" }
+            finally { saving = false }
+        }
+    }
+    FullEditorDialog(close = { if (!saving) dismiss() }) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(enabled = !saving, onClick = dismiss) { Text("取消") }
+            Text("编辑第 ${index + 1} 步", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+            Button(enabled = !saving && valid && validRules, onClick = ::save) { Text(if (saving) "保存中" else "保存") }
+        }
+        if (problem.isNotEmpty()) Text(problem, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error)
+        HorizontalDivider()
+        Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            OutlinedTextField(name, { name = it.take(80) }, singleLine = true,
+                label = { Text("步骤名称") }, modifier = Modifier.fillMaxWidth())
+            RulePanel(host, script, index, draft, target, result = false, enabled = true,
+                title = if (tap) "点击目标" else "等待目标", onChange = { target = it; retry = false })
+            if (tap) {
+                RulePanel(host, script, index, draft, result, result = true, enabled = verify, title = "完成条件",
+                    onEnable = { verify = it }, onChange = { result = it }) {
+                    if (verify && step.outcome == null && marker != null && result == initial)
+                        Text("沿用下一步的等待目标。关闭验证不会删除等待步骤。", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            Text("执行设置", style = MaterialTheme.typography.titleMedium)
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Box(Modifier.weight(1f)) { NumberField("执行前延时 (ms)", delay) { delay = it } }
+                Box(Modifier.weight(1f)) { NumberField("识别超时 (ms)", timeout) { timeout = it } }
+            }
+            if (!valid) Text("名称不能为空，延时不得超过一小时，超时须为 1 至 3600000 毫秒。", color = MaterialTheme.colorScheme.error)
+            if (canRetry) ToggleLine("原页面无响应时最多重试 2 次", retry) { retry = it }
+            TextButton(onClick = onDelete, enabled = !saving) { Text("删除步骤", color = MaterialTheme.colorScheme.error) }
+        }
+    }
+}
+
+@Composable
+internal fun FullEditorDialog(close: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    Dialog(close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false,
+        securePolicy = SecureFlagPolicy.SecureOn)) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
+            Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding(), content = content)
+        }
+    }
+}
+
+@Composable
+private fun ToggleLine(label: String, checked: Boolean, change: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        Switch(checked = checked, onCheckedChange = change)
+    }
+}
+
+@Composable
+private fun RulePanel(
+    host: AutoApp, script: Script, index: Int, draft: Step, rule: RecognitionRule, result: Boolean,
+    enabled: Boolean, title: String, onChange: (RecognitionRule) -> Unit, onEnable: ((Boolean) -> Unit)? = null,
+    note: @Composable () -> Unit = {},
+) {
+    val tap = script.steps[index].kind.isTap()
+    var tool by remember { mutableStateOf<FrameTool?>(null) }
+    var previous by remember { mutableStateOf<SampleSource?>(null) }
+    val ruleError = rule.error(result)
+    val empty = result && rule.activeText.isBlank() && rule.activeImage.isBlank()
+    val modes = if (!result && script.steps[index].kind == Kind.TAP) MatchMode.entries
+        else MatchMode.entries.drop(1)
+    OutlinedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp)) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                if (onEnable != null) Switch(checked = enabled, onCheckedChange = onEnable)
+            }
+            if (!enabled) {
+                Text("关闭后只点击一次，不核对点击结果。")
+                return@Column
+            }
+            note()
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (mode in modes) FilterChip(selected = mode == rule.mode, onClick = {
+                    onChange(rule.copy(mode = mode))
+                    if (mode.pixels && rule.image.isBlank()) tool = FrameTool.TEMPLATE
+                }, label = { Text(mode.title) })
+            }
+            if (rule.mode == MatchMode.FALLBACK) Text("文字未命中时尝试图片模板。", style = MaterialTheme.typography.bodySmall)
+            if (rule.mode.words) {
+                OutlinedTextField(rule.text, { onChange(rule.copy(text = it.take(160))) },
+                    label = { Text(if (result) "完成后才出现的文字" else "匹配文字") },
+                    modifier = Modifier.fillMaxWidth(), singleLine = true, trailingIcon = {
+                        TextButton(onClick = { tool = FrameTool.WORDS }) { Text("看图选字") }
+                    })
+                WordChips(rule, onChange)
+                if (tap && !result) ToggleLine("模糊匹配 · 包含所选文字", rule.fuzzy) { onChange(rule.copy(fuzzy = it)) }
+                else Text("整行匹配，多个候选用 | 分隔。", style = MaterialTheme.typography.bodySmall)
+            }
+            if (rule.mode.pixels) {
+                val thumbnail by produceState<android.graphics.Bitmap?>(null, rule.image) {
+                    value = withContext(Dispatchers.IO) {
+                        rule.crop?.bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+                            ?: rule.image.takeIf { it.isNotBlank() }?.let {
+                                runCatching { BitmapFactory.decodeFile(host.store.file(script, it).path) }.getOrNull()
+                            }
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f).height(62.dp), contentAlignment = Alignment.Center) {
+                        thumbnail?.let { Image(it.asImageBitmap(), "图片模板", Modifier.fillMaxSize()) }
+                    }
+                    TextButton(onClick = { tool = FrameTool.TEMPLATE }) { Text("框选模板") }
+                }
+                Threshold("图片相似度", rule.threshold) { onChange(rule.copy(threshold = it)) }
+            }
+            if (empty && ruleError == null) Text("尚无完成标志，只点击一次。可从操作后画面选字或框选图片。",
+                style = MaterialTheme.typography.bodySmall)
+            if (ruleError != null) Text(ruleError, color = MaterialTheme.colorScheme.error)
+            if (rule.mode != MatchMode.ORIGINAL) {
+                val r = rule.region
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (r == null) "搜索全屏" else "局部搜索 · ${r.right-r.left} × ${r.bottom-r.top}",
+                        Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                    if (r != null) TextButton(onClick = { onChange(rule.copy(region = null)) }) { Text("全屏") }
+                    TextButton(onClick = { tool = FrameTool.AREA }) { Text("框选范围") }
+                }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { tool = if (rule.mode.pixels && !rule.mode.words) FrameTool.TEMPLATE else FrameTool.WORDS },
+                    modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 6.dp)) { Text("选择画面") }
+                Button(onClick = { tool = FrameTool.TEST }, enabled = ruleError == null && !empty,
+                    modifier = Modifier.weight(1.3f), contentPadding = PaddingValues(horizontal = 6.dp)) { Text("只识别不点击") }
+            }
+        }
+    }
+    tool?.let { initial ->
+        FrameWorkbench(host, script, index, draft, rule, result, initial, previous,
+            onSource = { previous = it }, close = { tool = null },
+            apply = { onChange(it); tool = null })
+    }
+}
+
+@Composable
+private fun WordChips(rule: RecognitionRule, change: (RecognitionRule) -> Unit) {
+    val source = rule.originalText
+    if (source.isBlank() || '|' in source || source.length > 80) return
+    val glyphs = remember(source) { source.codePoints().toArray().map { String(Character.toChars(it)) } }
+    var removed by remember(source) { mutableStateOf(emptySet<Int>()) }
+    val value = glyphs.filterIndexed { i, _ -> i !in removed }.joinToString("")
+    val manual = value != rule.text
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Text("点字移除", style = MaterialTheme.typography.labelSmall)
+        glyphs.forEachIndexed { i, ch ->
+            FilterChip(!manual && i !in removed, {
+                removed = when {
+                    manual -> setOf(i)
+                    i in removed -> removed - i
+                    else -> removed + i
+                }
+                change(rule.copy(text = glyphs.filterIndexed { j, _ -> j !in removed }.joinToString("")))
+            }, label = { Text(if (ch.isBlank()) "空格" else ch) })
+        }
+        TextButton(onClick = { removed = emptySet(); change(rule.copy(text = source)) }) { Text("还原") }
+    }
+}

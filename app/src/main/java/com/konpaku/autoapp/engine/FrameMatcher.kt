@@ -28,7 +28,20 @@ internal class FrameMatcher(
     private val store: Store,
     private val vision: Vision,
     private val lines: LineCache? = null,
+    private val drafts: Map<String,ByteArray> = emptyMap(),
 ) {
+    internal var evidence: Label? = null
+        private set
+    internal var matchCount = 0
+        private set
+    internal var testedImage: Label? = null
+        private set
+
+    private fun resetEvidence() {
+        evidence = null
+        matchCount = 0
+        testedImage = null
+    }
     fun read(bitmap: Bitmap): List<Label> {
         val game = script.game
         check(bitmap.width == game.width && bitmap.height == game.height) { "分辨率与录制时不同" }
@@ -39,6 +52,7 @@ internal class FrameMatcher(
     }
 
     fun find(step: Step, bitmap: Bitmap, labels: List<Label> = read(bitmap)): Hit? {
+        resetEvidence()
         step.kind.guardObservation { labels.any { Safety.approval(it.text) } }
         val region = step.region?.let { Rect(it.left, it.top, it.right, it.bottom) }
         val target = when (step.kind) {
@@ -121,13 +135,18 @@ internal class FrameMatcher(
     }
 
     fun arrived(result: Outcome, bitmap: Bitmap, labels: List<Label>, beforeTap: Boolean = false): Boolean {
+        resetEvidence()
         val region = result.region?.let { Rect(it.left, it.top, it.right, it.bottom) }
         if (result.text.isNotBlank()) {
-            val count = labels.count {
+            val found = labels.filter {
                 it.score >= .76f && matchesText(it.text, result.text) &&
                     (region == null || region.contains(it.box.centerX(), it.box.centerY()))
             }
-            if (count == 1 || (beforeTap && count > 1)) return true
+            matchCount = found.size
+            if (found.size == 1 || (beforeTap && found.size > 1)) {
+                evidence = found.first()
+                return true
+            }
         }
         if (result.image.isNotBlank() && matchImage(result.image, result.threshold, bitmap, region) != null) return true
         return result.alternate?.let { matchAlternate(it, bitmap) } != null ||
@@ -140,10 +159,13 @@ internal class FrameMatcher(
     }
 
     private fun matchImage(image: String, threshold: Float, bitmap: Bitmap, region: Rect?): Rect? {
-        val template = BitmapFactory.decodeFile(store.file(script, image).path)
+        val template = (drafts[image]?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+            ?: BitmapFactory.decodeFile(store.file(script, image).path))
             ?: error("脚本缺少模板图片")
         return try {
-            vision.match(bitmap, template, region)?.takeIf { it.score >= threshold }?.box
+            val best = vision.match(bitmap, template, region)
+            testedImage = best
+            best?.takeIf { it.score >= threshold }?.also { evidence = it }?.box
         } finally {
             template.recycle()
         }
@@ -153,16 +175,26 @@ internal class FrameMatcher(
         step: Step, text: String, image: String, bitmap: Bitmap, labels: List<Label>, region: Rect?,
     ): Hit? {
         if (text.isNotBlank()) {
+            val fuzzy = step.kind == Kind.TAP_TEXT && step.fuzzy && text == step.text
             val found = labels.filter { label ->
-                label.score >= .70f && matchesText(label.text, text) &&
+                label.score >= .70f && matchesButton(label.text, text, fuzzy) &&
                     (region == null || region.contains(label.box.centerX(), label.box.centerY()))
             }
+            matchCount = found.size
             val unique = found.singleOrNull() ?: found.singleOrNull { it.box.contains(step.x, step.y) }
-            if (unique != null) return Hit(unique.box.centerX(), unique.box.centerY())
+            if (unique != null) {
+                evidence = unique
+                if (step.kind == Kind.TAP_TEXT && text == step.text) {
+                    if (step.templateBox != null && step.image.isEmpty()) return relativeHit(step, unique.box)
+                    if (step.events.isNotEmpty() && unique.box.contains(step.x,step.y)) return Hit(step.x,step.y)
+                }
+                return Hit(unique.box.centerX(), unique.box.centerY())
+            }
             if (found.size > 1) error("有多个相同文字目标，请缩小识别区域")
         }
         if (image.isBlank()) return null
         val box = matchImage(image, step.threshold, bitmap, region) ?: return null
+        if (step.kind.isTap() && step.templateBox != null && image == step.image) return relativeHit(step, box)
         // A crop at the border is clamped, so its centre need not be the original press point.
         if (step.before.isNotBlank() && step.events.isNotEmpty() && step.image == image) {
             val dx = step.x - (step.x - box.width() / 2).coerceIn(0, bitmap.width - box.width())
@@ -170,6 +202,14 @@ internal class FrameMatcher(
             return Hit(box.left + dx, box.top + dy)
         }
         return Hit(box.centerX(), box.centerY())
+    }
+
+    private fun relativeHit(step: Step, box: Rect): Hit {
+        val original = requireNotNull(step.templateBox)
+        val x = box.left + (step.x.toLong() - original.left)
+        val y = box.top + (step.y.toLong() - original.top)
+        check(x in 0L until script.game.width.toLong() && y in 0L until script.game.height.toLong()) { "偏移后的触点超出屏幕" }
+        return Hit(x.toInt(),y.toInt())
     }
 
     /** A repeat requires positive evidence of the same visible navigation label and page.

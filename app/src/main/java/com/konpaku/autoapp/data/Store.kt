@@ -9,7 +9,7 @@ import java.nio.file.StandardCopyOption
 
 /** App-private store. Call on an IO dispatcher for non-trivial scripts or images. */
 class Store(internal val root: File) {
-    constructor(context: Context) : this(File(context.noBackupFilesDir, "autoapp"))
+    constructor(context: Context) : this(File(context.noBackupFilesDir, "library-v2"))
 
     private val scripts = File(root, "scripts")
     private val plans = File(root, "flows")
@@ -52,7 +52,7 @@ class Store(internal val root: File) {
     private fun readScript(source: File): Script? {
         if (!source.isFile) return null
         return runCatching { json.decodeFromString<Script>(source.readText()) }.getOrNull()
-            ?.takeIf { it.id == source.parentFile?.name && it.version == 1 }
+            ?.takeIf { it.id == source.parentFile?.name && it.version == 2 }
     }
 
     fun scripts(): List<Script> = scripts.listFiles().orEmpty().map { File(it, "script.json") }
@@ -70,7 +70,7 @@ class Store(internal val root: File) {
 
     @Synchronized
     fun save(script: Script) {
-        require(script.version == 1)
+        require(script.version == 2)
         val path = file(script, "script.json")
         edits.beforeSave(readScript(path), script)
         encode(path, script)

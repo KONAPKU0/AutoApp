@@ -18,7 +18,7 @@ data class Script(
     val name: String,
     val steps: List<Step>,
     val id: String = UUID.randomUUID().toString(),
-    val version: Int = 1,
+    val version: Int = 2,
     val recovery: Recovery = Recovery(),
 )
 
@@ -86,4 +86,7 @@ data class Step(
     val variants: List<ImageMarker> = emptyList(),
     // Generated observations require the same decision on two successive non-loading samples.
     val stableObservation: Boolean = false,
+    val fuzzy: Boolean = true,
+    val templateBox: Region? = null,
+    val manual: Boolean = false,
 )
