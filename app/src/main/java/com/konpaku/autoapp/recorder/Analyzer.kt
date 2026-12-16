@@ -30,7 +30,8 @@ class Analyzer(private val vision: Vision, private val store: Store) {
         val results = OutcomeExtractor(raw, store, vision)
         raw.copy(steps = raw.steps.mapIndexed { index, step ->
             ensureActive()
-            val needsTarget = optimizeTargets && step.kind == Kind.TAP
+            if (!step.enabled) return@mapIndexed step
+            val needsTarget = optimizeTargets && !step.manual && step.kind == Kind.TAP
             val infer = step.kind.isTap() && step.verifyResult &&
                 step.resultMarker(raw.steps.getOrNull(index + 1)) == null
             if (step.before.isBlank() || (!needsTarget && !infer)) return@mapIndexed step
@@ -45,7 +46,7 @@ class Analyzer(private val vision: Vision, private val store: Store) {
                 // A slow response is reflected by the gap *after* this tap, before the next one.
                 // Only raise timeouts when generating a script, never while filling an edited one.
                 val gap = raw.steps.getOrNull(index + 1)
-                    ?.takeIf { optimizeTargets && OutcomeExtractor.follows(step, it) }?.delayMs ?: 0L
+                    ?.takeIf { optimizeTargets && !step.manual && OutcomeExtractor.follows(step, it) }?.delayMs ?: 0L
                 target.copy(outcome = result, timeoutMs = maxOf(target.timeoutMs, gap.coerceIn(0L, 1_800_000L) * 2))
             } finally {
                 frame.recycle()
@@ -72,24 +73,27 @@ class Analyzer(private val vision: Vision, private val store: Store) {
             }
         val text = label?.text.orEmpty()
         val crop = vision.cropTarget(frame, x, y)
-        val image = "target-$index.png"
-        val reliable = try {
-            val bytes = ByteArrayOutputStream()
-            check(crop.compress(Bitmap.CompressFormat.PNG, 100, bytes))
-            store.snapshot(raw, image, bytes.toByteArray())
+        val image = try {
             // Self-match catches solid backgrounds and repeated icons that would select a neighbour.
             val match = vision.match(frame, crop, roi)
             val left = (x - crop.width / 2).coerceIn(0, w - crop.width)
             val top = (y - crop.height / 2).coerceIn(0, h - crop.height)
-            match != null && match.score >= .88f && abs(match.box.left - left) <= 4 && abs(match.box.top - top) <= 4
+            if (match == null || match.score < .88f || abs(match.box.left - left) > 4 ||
+                abs(match.box.top - top) > 4) "" else {
+                // Indexes are not asset identities. Reordered or copied steps can still use older crops.
+                val bytes = ByteArrayOutputStream()
+                check(crop.compress(Bitmap.CompressFormat.PNG, 100, bytes))
+                val id = java.util.UUID.randomUUID()
+                "target-$id.png".also { store.snapshot(raw, it, bytes.toByteArray()) }
+            }
         } finally {
             if (crop !== frame) crop.recycle()
         }
-        if (!reliable && text.isBlank()) return step.copy(name = "点击画面 ${index + 1}")
+        if (image.isEmpty() && text.isBlank()) return step.copy(name = "点击画面 ${index + 1}")
         return step.copy(
             name = if (text.isBlank()) "点击图标 ${index + 1}" else "点击「$text」",
             kind = if (text.isBlank()) Kind.TAP_IMAGE else Kind.TAP_TEXT,
-            text = text, image = if (reliable) image else "", region = region, threshold = .88f,
+            text = text, image = image, region = region, threshold = .88f,
             delayMs = minOf(step.delayMs, 300),
             timeoutMs = maxOf(if (index == 0) 120_000L else 15_000L, step.delayMs * 2).coerceAtMost(3_600_000),
         )

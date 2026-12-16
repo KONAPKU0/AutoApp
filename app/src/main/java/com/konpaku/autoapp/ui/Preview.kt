@@ -102,6 +102,7 @@ private fun PreviewControls(host: AutoApp, onRotate:(Boolean)->Unit) {
     // The overlay is a sibling of the game. Even a touch in between controls stays here.
     BoxWithConstraints(Modifier.fillMaxSize().displayCutoutPadding().padding(6.dp)) {
         if (!expanded) {
+            if (recording && !paused) RecordingHint(host, Modifier.align(Alignment.TopCenter))
             val limit = with(LocalDensity.current) { ((maxHeight - 48.dp) / 2).toPx().coerceAtLeast(0f) }
             Box(Modifier.align(Alignment.CenterEnd)
                 .offset { IntOffset(0, drag.coerceIn(-limit, limit).roundToInt()) }

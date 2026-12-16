@@ -35,7 +35,7 @@ internal fun RecordingGuide(host: AutoApp, close: () -> Unit, preview: (() -> Un
                 Text("等页面加载完成再操作。轻点右侧浮标，可以开始、暂停、继续和结束录制。")
                 Text("操作前后的画面会保存在手机里。登录、支付和查看私人消息前请暂停录制。",
                     color = MaterialTheme.colorScheme.error)
-                Text(if (host.assistant.enabled) "已开启 AI 辅助。录完会将筛选过的按钮局部图和识别文字发给 DeepSeek，可在设置中关闭。"
+                Text(if (host.assistant.postEnabled) "已开启 AI 辅助。录制中仅本地分析。录后按设置发送允许的文字或截图给 DeepSeek。"
                     else "当前仅在手机上分析录制内容。",
                     style = MaterialTheme.typography.bodySmall)
                 if (preview != null) OutlinedButton(

@@ -52,6 +52,7 @@ class AutoApp : Application() {
     private var editCapture: EditCapture? = null
     var askDiscard by mutableStateOf(false)
     var renameRecorded by mutableStateOf<String?>(null)
+    internal var reviewAfterRecording by mutableStateOf<String?>(null)
     internal var recentRecordingId by mutableStateOf<String?>(null)
     val recordingForFlow get() = addRecordingAsLaunch != null
     var runningFlow by mutableStateOf<FlowPlan?>(null)
@@ -454,7 +455,7 @@ class AutoApp : Application() {
                     service?.update()
                 }
             }
-        }.also { it.start() }
+        }.also { it.assist(vision, assistant.options); it.start() }
         service?.update()
     }
 
@@ -524,6 +525,7 @@ class AutoApp : Application() {
                         }
                     }
                     openEditor(merged)
+                    if (assistant.options.review) reviewAfterRecording = merged.id
                     notice = "已更新 ${capture.steps.size} 步，可在历史版本中恢复"
                 } finally { refresh() }
                 return@task
@@ -539,7 +541,9 @@ class AutoApp : Application() {
             } else {
                 recentRecordingId = raw.id
                 openEditor(raw)
-                analyzeRaw(raw)
+                try { analyzeRaw(raw) } finally {
+                    if (assistant.options.review) reviewAfterRecording = raw.id
+                }
             }
         }
     }
@@ -563,8 +567,7 @@ class AutoApp : Application() {
     }
 
     fun reanalyze(s:Script) = task("读取录制数据") {
-        val raw = store.raw(s) ?: error("这份脚本没有原始录制")
-        analyzeRaw(raw.copy(name=s.name, recovery=s.recovery))
+        analyzeRaw(s)
     }
     fun completeOutcomes(script: Script) = task("正在本地比对点击前后的画面") {
         val updated = Analyzer(vision, store).inferOutcomes(script)
@@ -574,7 +577,7 @@ class AutoApp : Application() {
             refresh()
             if (editing?.id == script.id) editing = updated
             notice = "新增 $added 个结果验证，已保留原有编辑"
-        } else notice = "没有找到可靠的新标志。可以点开步骤填写点击后才出现的文字"
+        } else notice = "没有找到可靠的新标志。可在步骤里看图选字、补拍或框选模板"
     }
     private suspend fun analyzeRaw(raw:Script) {
         busy = "本地识别按钮和点击结果"
@@ -582,7 +585,7 @@ class AutoApp : Application() {
         withContext(Dispatchers.IO) { store.save(local) }
         refresh()
         editing = local
-        if(assistant.enabled) {
+        if(assistant.postEnabled) {
             busy = "DeepSeek 正在整理步骤"
             try {
                 val improved = withContext(Dispatchers.IO) { assistant.optimize(local,store,vision) }

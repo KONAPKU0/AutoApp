@@ -132,7 +132,7 @@ private fun FailureAnalysis(
         if (ai == report.local) Text("DeepSeek 与本地建议一致", color = colors.primary)
         else SuggestionPanel("DeepSeek 建议", ai)
     } else if (report.canSend) {
-        if (host.assistant.enabled) {
+        if (host.assistant.diagnosticEnabled) {
             Text(if (report.dialog != null) "仅发送弹窗类别、匹配状态和建议选项，不上传弹窗文字或图片。消耗少量 API 额度。"
                 else "点击后会向 DeepSeek 发送匹配状态和白名单菜单文字，消耗少量 API 额度。图片、原始日志、脚本和游戏名称仅留在手机。",
                 style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)

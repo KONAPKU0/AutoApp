@@ -19,12 +19,18 @@ import com.konpaku.autoapp.BuildConfig
 import com.konpaku.autoapp.IDLE_AUTO
 import com.konpaku.autoapp.IDLE_BLACK
 import com.konpaku.autoapp.ai.CheckState
+import com.konpaku.autoapp.ai.AssistOptions
 import kotlinx.coroutines.*
 
 @Composable
 internal fun Settings(host:AutoApp,ask:()->Unit,portrait:Boolean,onPortrait:(Boolean)->Unit) {
     var key by remember { mutableStateOf("") }
     var enabled by remember { mutableStateOf(host.assistant.enabled) }
+    var options by remember { mutableStateOf(host.assistant.options) }
+    fun change(value: AssistOptions) {
+        options = value
+        host.assistant.updateOptions(value)
+    }
     var saving by remember { mutableStateOf(false) }
     val checkState by host.assistant.checkStatus.collectAsState()
     val testing = checkState == CheckState.Running
@@ -40,8 +46,9 @@ internal fun Settings(host:AutoApp,ask:()->Unit,portrait:Boolean,onPortrait:(Boo
             try {
                 withContext(Dispatchers.IO) { host.assistant.configure(value) }
                 enabled = host.assistant.enabled
+                options = host.assistant.options
                 key = ""
-                host.notice = if(enabled) "已保存，录制后自动分析" else "已移除密钥"
+                host.notice = if(enabled) "已保存密钥，录后分析按下方开关执行" else "已移除密钥"
             } catch(e:Exception) {host.notice="密钥保存失败，请检查输入"}
             finally { saving=false }
         }
@@ -72,12 +79,22 @@ internal fun Settings(host:AutoApp,ask:()->Unit,portrait:Boolean,onPortrait:(Boo
         }
         Group("性能与电量") { PowerSettings(host) }
         Group("AI 辅助录制") {
-            Text(if(enabled) "DeepSeek Flash · 已开启" else "DeepSeek Flash · 未配置",color=MaterialTheme.colorScheme.primary)
-            Text("配置后，录制结束时会将经过筛选的局部按钮图和识别文字发给 DeepSeek。不会发送整屏。API 用量由你的账号承担，回放始终在本地完成。",fontSize=14.sp,lineHeight=22.sp)
+            Text("录制时在本机分析。提醒在松手后出现，点击浮层可调整目标，继续操作会自动收起。",fontSize=14.sp,lineHeight=22.sp)
+            AssistSwitch("实时分析与浮窗提醒",options.realtime){ change(options.copy(realtime=it)) }
+            if (options.realtime) {
+                AssistSwitch("每次点击都提示",options.eachTap){ change(options.copy(eachTap=it)) }
+                if (!options.eachTap) Text("仅在发现可改进的步骤时提醒。",style=MaterialTheme.typography.bodySmall)
+                AssistSwitch("识别不清时尝试增强",options.enhance){ change(options.copy(enhance=it)) }
+                AssistSwitch("建议遮罩动态区域",options.mask){ change(options.copy(mask=it)) }
+            }
+            AssistSwitch("录完自动打开集中检查",options.review){ change(options.copy(review=it)) }
+            HorizontalDivider()
+            Text(if(enabled) "DeepSeek Flash · 已保存密钥" else "DeepSeek Flash · 未配置",color=MaterialTheme.colorScheme.primary)
+            Text("录后分析可生成中文步骤名、推荐目标和结果，保留手动修改。云端调用可能产生费用，回放始终在本机完成。",fontSize=14.sp,lineHeight=22.sp)
             OutlinedTextField(key,{key=it},Modifier.fillMaxWidth(),singleLine=true,enabled=!saving && !testing,
                 label={ Text(if(enabled)"替换 API Key" else "API Key") }, visualTransformation=PasswordVisualTransformation())
             Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                Button(onClick={configure(key.trim())},enabled=!saving && !testing && key.isNotBlank()) {Text("加密保存并启用")}
+                Button(onClick={configure(key.trim())},enabled=!saving && !testing && key.isNotBlank()) {Text("加密保存")}
                 if(enabled) TextButton(onClick={configure("")},enabled=!saving && !testing) { Text("清除密钥") }
             }
             HorizontalDivider()
@@ -101,6 +118,22 @@ internal fun Settings(host:AutoApp,ask:()->Unit,portrait:Boolean,onPortrait:(Boo
                 Text(done.display, fontSize=14.sp, lineHeight=20.sp,
                     color=if(done.success) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
             }
+            HorizontalDivider()
+            AssistSwitch("录制结束后调用 DeepSeek",options.cloud,enabled){ change(options.copy(cloud=it)) }
+            if (options.cloud) {
+                AssistSwitch("生成中文步骤名",options.titles){ change(options.copy(titles=it)) }
+                AssistSwitch("翻译按钮与候选标志",options.translation){ change(options.copy(translation=it)) }
+                AssistSwitch("推荐识别方式与等待时间",options.matching){ change(options.copy(matching=it)) }
+                AssistSwitch("推荐完成条件",options.results,options.words){ change(options.copy(results=it)) }
+                if (!options.allowPost) Text("至少选择一种数据和一种分析功能后才会调用。",color=MaterialTheme.colorScheme.error)
+            }
+            AssistSwitch("允许手动请求失败诊断",options.diagnose,options.words){ change(options.copy(diagnose=it)) }
+            HorizontalDivider()
+            Text("允许发送的数据",fontWeight=FontWeight.SemiBold)
+            AssistSwitch("OCR 文字",options.words){ change(options.copy(words=it)) }
+            AssistSwitch("点击附近的局部截图",options.crops){ change(options.copy(crops=it)) }
+            AssistSwitch("完整游戏画面",options.full){ change(options.copy(full=it)) }
+            Text("截图可能含聊天和账号信息，即使关闭文字也可能在图片中看见。检测到登录、验证或支付页面时不分析。关闭 OCR 文字也会停用结果推荐和云端失败诊断。",style=MaterialTheme.typography.bodySmall)
         }
         Group("本地识别") {
             Text("PP-OCRv5 · 简体中文、繁體中文、日本語、English",fontSize=14.sp)
@@ -140,5 +173,13 @@ internal fun Settings(host:AutoApp,ask:()->Unit,portrait:Boolean,onPortrait:(Boo
             Text(title,fontSize=18.sp,fontWeight=FontWeight.Bold)
             content()
         }
+    }
+}
+@Composable
+private fun AssistSwitch(label: String, checked: Boolean, enabled: Boolean = true, change: (Boolean) -> Unit) {
+    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f), color = if (enabled) MaterialTheme.colorScheme.onSurface
+            else MaterialTheme.colorScheme.onSurfaceVariant)
+        Switch(checked = checked, enabled = enabled, onCheckedChange = change)
     }
 }

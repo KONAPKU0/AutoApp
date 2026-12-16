@@ -49,7 +49,7 @@ private fun safeWord(label:String) = label.isNotBlank() && '|' !in label &&
     !Safety.blocked(label) && !Safety.approval(label) && !isLoadingLabel(label) &&
     !Safety.screenWarning(listOf(label))
 
-private fun Step.canChange() = enabled && kind in setOf(Kind.TAP_TEXT,Kind.TAP_IMAGE) &&
+private fun Step.canChange() = enabled && !manual && kind in setOf(Kind.TAP_TEXT,Kind.TAP_IMAGE) &&
     before.isNotBlank() && !breakAfter && verifyResult && otherwiseImage.isBlank() && otherwiseText.isBlank() &&
     !Safety.blocked(name) && !Safety.approval(name) && (text.isBlank() || safeWord(text))
 
@@ -62,6 +62,8 @@ private fun Step.destination(): Outcome? = outcome?.takeIf {
  * completed state from the disappearance of a button, a loading frame or a generic success popup. */
 private fun Step.claimGuard(index: Int): RecordingProposal? {
     val marker = destination() ?: return null
+    // IF has a single preprocessing profile. Its negative OCR branch reads the original frame.
+    if (marker.enhance.filtersActive) return null
     val roi = marker.region ?: return null
     val area = region ?: return null
     if (!recordedStatus(text,marker.text) || after.isBlank() || after==before ||
@@ -70,10 +72,10 @@ private fun Step.claimGuard(index: Int): RecordingProposal? {
     if (x !in roi.left until roi.right || y !in roi.top until roi.bottom ||
         x !in area.left until area.right || y !in area.top until area.bottom) return null
     val wait = Step("复核「${marker.text}」",Kind.WAIT_TEXT, text=marker.text, region=roi,
-        delayMs=350, timeoutMs=timeoutMs, stableObservation=true)
+        delayMs=350, timeoutMs=timeoutMs, stableObservation=true, enhance=marker.enhance)
     val gate = Step("判断「$text」或「${marker.text}」",Kind.IF,text=text,otherwiseText=marker.text,
         region=roi, delayMs=delayMs, timeoutMs=timeoutMs, before=before, after=after,
-        yes=listOf(copy(delayMs=0,allowRetry=false)), no=listOf(wait),stableObservation=true)
+        yes=listOf(copy(delayMs=0,allowRetry=false)), no=listOf(wait),stableObservation=true,enhance=enhance)
     return RecordingProposal(index,RecordingChange.BRANCH,"已完成时跳过",
         "连续两次看到「$text」才执行原操作。看到「${marker.text}」只复核，不点击。两个状态都不匹配时等待，同时出现时暂停。",
         listOf(gate))
@@ -166,14 +168,14 @@ internal fun Script.recordingPlan(raw:Script?, exists:(String)->Boolean = { true
         if (gap>=2_000 && priorIsVerified && s.kind==Kind.TAP_TEXT && safeWord(s.text) &&
             s.region!=null && s.navigationTarget() && marker!=null && s.delayMs<=300) {
             val wait=Step("等待「${s.text}」可见",Kind.WAIT_TEXT,text=s.text,region=s.region,
-                timeoutMs=maxOf(s.timeoutMs,(gap.coerceAtMost(1_800_000)*2)),stableObservation=true)
+                timeoutMs=maxOf(s.timeoutMs,(gap.coerceAtMost(1_800_000)*2)),stableObservation=true,enhance=s.enhance)
             changes+=RecordingProposal(index,RecordingChange.WAIT,"先等目标出现",
                 "演示时隔了 ${gap/1000} 秒。先在录制区域确认「${s.text}」，再按原步骤检查加载状态并操作。",listOf(wait,s))
         } else if (index==last && !recovery.returnHome && marker!=null && !explicitClaim && s.after.isNotBlank()) {
             val label=marker.text.ifBlank { "结果图片" }
             val wait=Step("结束前复核「$label」",if(marker.text.isEmpty()) Kind.WAIT_IMAGE else Kind.WAIT_TEXT,
                 text=marker.text,image=marker.image,region=marker.region,threshold=marker.threshold,
-                timeoutMs=s.timeoutMs,delayMs=500,stableObservation=true)
+                timeoutMs=s.timeoutMs,delayMs=500,stableObservation=true,enhance=marker.enhance)
             changes+=RecordingProposal(index,RecordingChange.FINISH,"复核最终画面",
                 "原点击验证通过后，再等 500 毫秒复查「$label」。避免把短暂出现的过渡页面算作完成。",listOf(s,wait))
         }

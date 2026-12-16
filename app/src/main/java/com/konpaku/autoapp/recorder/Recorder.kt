@@ -2,6 +2,8 @@ package com.konpaku.autoapp.recorder
 
 import android.graphics.BitmapFactory
 import android.os.SystemClock
+import com.konpaku.autoapp.ai.AssistOptions
+import com.konpaku.autoapp.vision.Vision
 import com.konpaku.autoapp.data.Game
 import com.konpaku.autoapp.data.Script
 import com.konpaku.autoapp.data.Step
@@ -36,6 +38,16 @@ class Recorder(
     private var sampler: Job? = null
     private var latest: CapturedFrame? = null
     private var before: CapturedFrame? = null
+    private var prior: CapturedFrame? = null
+    private var beforePrior: CapturedFrame? = null
+    internal var advisor: LiveAdvisor? = null
+        private set
+
+    internal fun assist(vision: Vision, options: AssistOptions) {
+        check(sampler == null && advisor == null)
+        if (options.realtime) advisor = LiveAdvisor(game, vision, options)
+    }
+
     private var timeline: FrameTimeline? = null
     private var epoch = 0
     private var error: Throwable? = null
@@ -92,6 +104,9 @@ class Recorder(
         if (!accepting || finishing) return
         val now = SystemClock.uptimeMillis()
         if (action == 0 && !gestures.touching) {
+            advisor?.clear()
+            beforePrior = prior
+            prior = null
             completeAfter()
             before = latest?.takeIf { now - it.time <= 900 }
         }
@@ -102,6 +117,9 @@ class Recorder(
             name
         }.orEmpty()
         steps += step.copy(before = filename)
+        before?.let { advisor?.tap(steps.lastIndex, step, it, beforePrior) }
+        beforePrior = null
+        prior = null
         timeline = FrameTimeline(now, before?.pixels)
         before = null
     }
@@ -110,6 +128,9 @@ class Recorder(
     fun pause() {
         accepting = false
         epoch++
+        advisor?.clear()
+        prior = null
+        beforePrior = null
         completeAfter()
         if (steps.isNotEmpty()) steps[steps.lastIndex] = steps.last().copy(breakAfter = true)
         gestures.reset()
@@ -127,6 +148,7 @@ class Recorder(
         if (finishing) return
         finishing = true
         pause()
+        advisor?.stop()
         writes.clear()
         sampler?.apply {
             invokeOnCompletion { CoroutineScope(Dispatchers.IO).launch { store.delete(draft) } }
@@ -139,6 +161,9 @@ class Recorder(
             check(!finishing)
             accepting = false
             finishing = true
+            advisor?.stop()
+            prior = null
+            beforePrior = null
             gestures.reset()
         }
         try {
@@ -157,7 +182,7 @@ class Recorder(
         flush()
         val result = draft.copy(name = name, steps = steps.toList())
         if (steps.isNotEmpty()) store.saveRaw(result)
-        result
+        advisor?.selected(result, store) ?: result
     }
 
     private fun flush() {
@@ -170,8 +195,13 @@ class Recorder(
     @Synchronized
     private fun acceptFrame(frame: CapturedFrame, generation: Int) {
         if (generation != epoch || (!accepting && !finishing)) return
+        val start = timeline?.started
+        if (advisor != null && accepting && !gestures.touching)
+            prior = latest?.takeIf { it.time > (start ?: 0L) }
         latest = frame
         timeline?.offer(frame)
+        if (accepting && start != null && frame.time - start >= 1_300L)
+            advisor?.checkAfter(steps.lastIndex, frame)
     }
 
     /** Called only while holding the recorder lock. */

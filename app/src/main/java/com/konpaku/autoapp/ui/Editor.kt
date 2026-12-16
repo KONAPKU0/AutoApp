@@ -35,6 +35,7 @@ import com.konpaku.autoapp.data.Outcome
 import com.konpaku.autoapp.data.Script
 import com.konpaku.autoapp.data.Step
 import com.konpaku.autoapp.data.move
+import com.konpaku.autoapp.data.changeSelected
 import com.konpaku.autoapp.data.validPair
 import com.konpaku.autoapp.engine.isTap
 import com.konpaku.autoapp.engine.resultMarker
@@ -50,11 +51,14 @@ import kotlin.math.roundToInt
 fun Editor(host: AutoApp, script: Script) {
     val ready = host.busy.isBlank() && !host.active
     val usedBy = host.flows.filter { it.uses(script.id) }
-    val hasRaw by produceState(false, script.id) {
-        value = withContext(Dispatchers.IO) { host.store.file(script, "recording.json").isFile }
-    }
     var dialog by rememberSaveable(script.id) { mutableStateOf("") }
     var index by rememberSaveable(script.id) { mutableIntStateOf(-1) }
+    LaunchedEffect(ready,script.id,host.reviewAfterRecording) {
+        if (ready && host.reviewAfterRecording == script.id) {
+            host.reviewAfterRecording = null
+            dialog = "review"
+        }
+    }
     var rounds by rememberSaveable(script.id) { mutableIntStateOf(1) }
     var tools by rememberSaveable(script.id) { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
@@ -151,19 +155,17 @@ fun Editor(host: AutoApp, script: Script) {
                             TextButton({ redo?.let { host.saveEdit(it,1) } }, enabled = ready && redo != null) { Text("重做") }
                         }
                         TextButton(modifier = Modifier.fillMaxWidth(), onClick = { tools = !tools }) {
-                            Text(if (tools) "收起工具" else if (hasRaw) "历史、分析与删除" else "历史与删除")
+                            Text(if (tools) "收起工具" else "集中检查、历史与更多")
                             Icon(if (tools) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown, null)
                         }
                         if (tools) {
                             HorizontalDivider()
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                TextButton(onClick = { dialog = "bulk" }, enabled = ready) { Text("批量操作") }
+                                TextButton(onClick = { dialog = "analyze" }, enabled = ready) { Text("重新分析") }
                                 TextButton(onClick = { dialog = "history" }, enabled = ready) { Text("历史版本") }
                             }
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                if (hasRaw) TextButton(enabled = ready, onClick = { dialog = "analyze" }) {
-                                    Text("重新分析")
-                                }
+                                TextButton(enabled = ready, onClick = { dialog = "review" }) { Text("集中检查") }
                                 TextButton(onClick = {
                                     if (usedBy.isEmpty()) dialog = "delete"
                                     else host.notice = "请先从流程「${usedBy.first().name}」移除此脚本"
@@ -264,6 +266,7 @@ fun Editor(host: AutoApp, script: Script) {
     if (!ready) return
     val dismiss = { dialog = "" }
     when (dialog) {
+        "review" -> RecordingReview(host,script,dismiss) { i -> index = i; dialog = "step" }
         "bulk" -> BulkEdit(host,script,index,dismiss)
         "until", "extend" -> {
             val extend = dialog == "extend"
@@ -304,7 +307,7 @@ fun Editor(host: AutoApp, script: Script) {
             dismissButton = { TextButton(onClick = dismiss) { Text("取消") } })
         "analyze", "delete", "drop" -> {
             val (label, message) = when (dialog) {
-                "analyze" -> "重新分析" to "将使用原始录制重新生成步骤，覆盖手动编辑。"
+                "analyze" -> "重新分析" to "将按当前顺序重新识别，保留手动选定的目标和已有完成条件。"
                 "delete" -> "删除脚本" to "将永久删除「${script.name}」及其录制、截图和运行记录。"
                 else -> "删除步骤" to "将从脚本中移除「${script.steps.getOrNull(index)?.name}」。"
             }
@@ -323,7 +326,8 @@ fun Editor(host: AutoApp, script: Script) {
                         }
                         "drop" -> if (usedBy.isNotEmpty() && script.steps.filterIndexed { i, _ -> i != index }.none { it.enabled }) {
                             host.notice = "此脚本用于「${usedBy.first().name}」，请至少保留一步"
-                        } else host.saveEdit(script.copy(steps = script.steps.filterIndexed { i, _ -> i != index }))
+                        } else if (script.steps.size == 1) host.notice = "请至少保留一步"
+                        else host.saveEdit(script.changeSelected(setOf(index)) { null })
                     }
                     dismiss()
                 }) { Text(label, color = if (dialog == "analyze") colors.primary else colors.error) } },
