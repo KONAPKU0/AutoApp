@@ -1,6 +1,7 @@
 package com.konpaku.autoapp.engine
 
 import com.konpaku.autoapp.data.Kind
+import com.konpaku.autoapp.vision.Label
 import com.konpaku.autoapp.data.PopupKind
 import com.konpaku.autoapp.data.PopupRule
 import com.konpaku.autoapp.data.Script
@@ -37,6 +38,32 @@ internal fun PopupRule.requireHelper(helper: Script?) {
             "响应脚本已改变，请在「主页与弹窗」核对后重新保存规则"
         }
     }
+}
+
+/** OCR sometimes separates a network title at the space. Join only adjacent fragments on
+ * the same line spelling a complete known network error. Never fabricate a retry button. */
+internal fun popupWords(labels: List<Label>): List<Pair<String,Float>> {
+    val words = labels.mapTo(mutableListOf()) { it.text to it.score }
+    if (labels.size !in 2..256) return words
+    val ordered = labels.sortedBy { it.box.left }
+    for ((index, first) in ordered.withIndex()) {
+        val left = first.box
+        val h = left.height()
+        if (h <= 0 || networkIssue.containsMatchIn(normalized(first.text))) continue
+        for (j in index+1 until ordered.size) {
+            val second = ordered[j]
+            val right = second.box
+            val gap = right.left - left.right
+            if (gap > h * 3 / 4) break
+            if (gap < -h / 4 || kotlin.math.abs(left.centerY() - right.centerY()) > h / 4 ||
+                right.height() !in h*2/3..h*3/2) continue
+            val joined = first.text + " " + second.text
+            if (networkIssue.matches(normalized(joined)))
+                words += joined to minOf(first.score,second.score)
+            break
+        }
+    }
+    return words
 }
 
 /** The selector only identifies a registered prompt. It never manufactures an action. */

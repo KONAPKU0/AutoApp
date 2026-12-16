@@ -256,7 +256,7 @@ class Player(
         } finally { auxiliary = false; activePopup = null }
     }
 
-    private fun identifyPopup(labels: List<Label>) = selectPopup(assist.popups,labels.map { it.text to it.score })
+    private fun identifyPopup(labels: List<Label>) = selectPopup(assist.popups,popupWords(labels))
 
     private suspend fun popup(
         script: Script, labels: List<Label>, pending: Boolean = false,

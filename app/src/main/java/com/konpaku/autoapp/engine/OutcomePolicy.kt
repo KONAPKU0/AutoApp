@@ -21,7 +21,7 @@ internal fun Step.resultMarker(next: Step?): Outcome? {
     if (breakAfter || next == null || !next.enabled || next.kind !in setOf(Kind.WAIT_TEXT, Kind.WAIT_IMAGE)) return null
     val label = if (next.kind == Kind.WAIT_TEXT) next.text else ""
     if (label.split('|').any(::isLoadingLabel)) return null
-    return Outcome(label, next.image, next.region, next.threshold, next.alternate, next.variants)
+    return Outcome(label, next.image, next.region, next.threshold, next.alternate, next.variants, next.enhance)
 }
 
 // Exact, idempotent destinations only. A free-form step name, image or AI suggestion cannot

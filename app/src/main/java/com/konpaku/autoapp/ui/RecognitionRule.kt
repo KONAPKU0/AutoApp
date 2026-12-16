@@ -24,6 +24,7 @@ internal data class RecognitionRule(
     val textBox: Region? = null,
     val crop: Replacement? = null,
     val originalText: String = text,
+    val enhance: Enhancement = Enhancement(),
 ) {
     val activeText get() = if (mode.words) text.trim() else ""
     val activeImage get() = if (mode.pixels) image else ""
@@ -39,7 +40,7 @@ internal data class RecognitionRule(
 
     fun withImage(replacement: Replacement, box: Region) = copy(
         mode = if (mode == MatchMode.FALLBACK) mode else MatchMode.IMAGE,
-        imageBox = box, image = replacement.name, region = replacement.region, crop = replacement
+        enhance = enhance.copy(mask = ""), imageBox = box, image = replacement.name, region = replacement.region, crop = replacement
     )
 
     fun withText(value: String, box: Region, game: Game) = copy(
@@ -63,14 +64,20 @@ internal data class RecognitionRule(
         val label = if (kind == Kind.TAP_IMAGE && base.kind == kind && base.image == activeImage) base.text
             else activeText
         return base.copy(kind = kind, text = label, image = activeImage, threshold = threshold,
-            fuzzy = fuzzy, region = region, templateBox = anchor, x = x, y = y,
+            enhance = activeEnhancement(), fuzzy = fuzzy, region = region, templateBox = anchor, x = x, y = y,
             alternate = base.alternate.takeIf { kind == Kind.WAIT_IMAGE })
+    }
+
+    private fun activeEnhancement() = when {
+        mode == MatchMode.ORIGINAL -> Enhancement()
+        activeImage.isEmpty() -> enhance.copy(mask = "")
+        else -> enhance
     }
 
     fun applyResult(previous: Outcome?): Outcome? {
         if (activeText.isBlank() && activeImage.isBlank()) return null
         return (previous ?: Outcome()).copy(text = activeText, image = activeImage,
-            region = region, threshold = threshold)
+            region = region, threshold = threshold, enhance = activeEnhancement())
     }
 
     companion object {
@@ -86,13 +93,13 @@ internal data class RecognitionRule(
                 Kind.TAP_IMAGE, Kind.WAIT_IMAGE -> MatchMode.IMAGE
                 else -> mode(step.text, step.image)
             }, step.text, step.image, step.region, step.threshold, step.fuzzy, step.x, step.y,
-            imageBox = step.templateBox.takeIf { step.image.isNotBlank() },
+            enhance = step.enhance, imageBox = step.templateBox.takeIf { step.image.isNotBlank() },
             textBox = step.templateBox.takeIf { step.image.isBlank() }
         )
 
         fun result(marker: Outcome?) = RecognitionRule(
             mode(marker?.text.orEmpty(), marker?.image.orEmpty()), marker?.text.orEmpty(),
-            marker?.image.orEmpty(), marker?.region, marker?.threshold ?: .9f
+            marker?.image.orEmpty(), marker?.region, marker?.threshold ?: .9f, enhance = marker?.enhance ?: Enhancement()
         )
     }
 }

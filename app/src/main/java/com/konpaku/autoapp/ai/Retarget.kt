@@ -58,7 +58,7 @@ internal fun Store.confirmRepair(script:Script,record:TaskRecord,info:Diagnosis,
     val viaText=repair.anchor.label.isNotEmpty()
     val click=s.kind.isTap()
     val adjusted=s.copy(
-        templateBox=null, manual=true,
+        templateBox=null, manual=true, enhance=com.konpaku.autoapp.data.Enhancement(),
         x=if(click) (box.left+box.right)/2 else s.x,
         y=if(click) (box.top+box.bottom)/2 else s.y,
         region=box.padded(script.game),

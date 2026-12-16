@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Rect
 import com.konpaku.autoapp.data.Kind
+import com.konpaku.autoapp.data.Enhancement
 import com.konpaku.autoapp.data.ImageMarker
 import com.konpaku.autoapp.data.Outcome
 import com.konpaku.autoapp.data.Script
@@ -138,7 +139,8 @@ internal class FrameMatcher(
         resetEvidence()
         val region = result.region?.let { Rect(it.left, it.top, it.right, it.bottom) }
         if (result.text.isNotBlank()) {
-            val found = labels.filter {
+            val source = if (result.enhance.filtersActive) vision.readEnhanced(bitmap,region,result.enhance) else labels
+            val found = source.filter {
                 it.score >= .76f && matchesText(it.text, result.text) &&
                     (region == null || region.contains(it.box.centerX(), it.box.centerY()))
             }
@@ -148,7 +150,7 @@ internal class FrameMatcher(
                 return true
             }
         }
-        if (result.image.isNotBlank() && matchImage(result.image, result.threshold, bitmap, region) != null) return true
+        if (result.image.isNotBlank() && matchImage(result.image, result.threshold, bitmap, region, result.enhance) != null) return true
         return result.alternate?.let { matchAlternate(it, bitmap) } != null ||
             result.variants.any { matchAlternate(it, bitmap) != null }
     }
@@ -158,12 +160,13 @@ internal class FrameMatcher(
         return matchImage(marker.image, marker.threshold, bitmap, bounds)?.let { Hit(it.centerX(), it.centerY()) }
     }
 
-    private fun matchImage(image: String, threshold: Float, bitmap: Bitmap, region: Rect?): Rect? {
+    private fun matchImage(image: String, threshold: Float, bitmap: Bitmap, region: Rect?, enhance: Enhancement = Enhancement()): Rect? {
         val template = (drafts[image]?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
             ?: BitmapFactory.decodeFile(store.file(script, image).path))
             ?: error("脚本缺少模板图片")
         return try {
-            val best = vision.match(bitmap, template, region)
+            val best = if (enhance.filtersActive || enhance.mask.isNotEmpty())
+                vision.matchEnhanced(bitmap, template, region, enhance) else vision.match(bitmap, template, region)
             testedImage = best
             best?.takeIf { it.score >= threshold }?.also { evidence = it }?.box
         } finally {
@@ -176,7 +179,9 @@ internal class FrameMatcher(
     ): Hit? {
         if (text.isNotBlank()) {
             val fuzzy = step.kind == Kind.TAP_TEXT && step.fuzzy && text == step.text
-            val found = labels.filter { label ->
+            val source = if (text == step.text && step.enhance.filtersActive)
+                vision.readEnhanced(bitmap,region,step.enhance) else labels
+            val found = source.filter { label ->
                 label.score >= .70f && matchesButton(label.text, text, fuzzy) &&
                     (region == null || region.contains(label.box.centerX(), label.box.centerY()))
             }
@@ -193,7 +198,8 @@ internal class FrameMatcher(
             if (found.size > 1) error("有多个相同文字目标，请缩小识别区域")
         }
         if (image.isBlank()) return null
-        val box = matchImage(image, step.threshold, bitmap, region) ?: return null
+        val box = matchImage(image, step.threshold, bitmap, region,
+            if (image == step.image) step.enhance else Enhancement()) ?: return null
         if (step.kind.isTap() && step.templateBox != null && image == step.image) return relativeHit(step, box)
         // A crop at the border is clamped, so its centre need not be the original press point.
         if (step.before.isNotBlank() && step.events.isNotEmpty() && step.image == image) {

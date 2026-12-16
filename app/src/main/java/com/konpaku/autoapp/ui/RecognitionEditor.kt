@@ -189,6 +189,7 @@ private fun RulePanel(
             if (empty && ruleError == null) Text("尚无完成标志，只点击一次。可从操作后画面选字或框选图片。",
                 style = MaterialTheme.typography.bodySmall)
             if (ruleError != null) Text(ruleError, color = MaterialTheme.colorScheme.error)
+            EnhanceRuleButton(host, script, index, rule, result, previous, onChange)
             if (rule.mode != MatchMode.ORIGINAL) {
                 val r = rule.region
                 Row(verticalAlignment = Alignment.CenterVertically) {

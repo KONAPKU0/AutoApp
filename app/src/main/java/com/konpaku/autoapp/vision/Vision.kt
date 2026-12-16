@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
 import com.konpaku.autoapp.ADAPTIVE_POLL
+import com.konpaku.autoapp.data.Enhancement
 import org.opencv.android.OpenCVLoader
 import org.opencv.android.Utils
 import org.opencv.core.Core
@@ -57,12 +58,16 @@ class Vision(context: Context) : AutoCloseable {
 
     @Synchronized
     internal fun readFrame(bitmap: Bitmap, cache: LineCache?): List<Label> = withImage(bitmap) { src ->
+        readMat(src, cache)
+    }
+
+    private fun readMat(src: Mat, cache: LineCache?): List<Label> {
         val regions = detect(src).ifEmpty {
             // A tight single-line crop can be too small for the detector.
             if (src.rows() <= 96 && src.cols() in src.rows()..560)
                 listOf(Rect(0, 0, src.cols(), src.rows())) else emptyList()
         }
-        regions.mapNotNull { r ->
+        return regions.mapNotNull { r ->
             src.submat(r.top, r.bottom, r.left, r.right).scoped { patch ->
                 val infer = {
                     val w = ((r.width() * 6f / r.height()).roundToInt() * 8).coerceIn(32, 640)
@@ -77,6 +82,56 @@ class Vision(context: Context) : AutoCloseable {
                 if (text.isNotBlank() && score >= .50f) Label(text, r, score) else null
             }
         }.sortedWith(compareBy({ it.box.top / 10 }, { it.box.left }))
+    }
+
+    /** OCR localizes on the cropped image, so adjacent text outside the box cannot join a line. */
+    @Synchronized
+    fun readEnhanced(bitmap: Bitmap, region: Rect?, settings: Enhancement): List<Label> {
+        val bounds = Rect(0,0,bitmap.width,bitmap.height)
+        if (region != null && !bounds.intersect(region)) return emptyList()
+        val tile = if (bounds.width()==bitmap.width && bounds.height()==bitmap.height) bitmap
+            else Bitmap.createBitmap(bitmap,bounds.left,bounds.top,bounds.width(),bounds.height())
+        return try {
+            withImage(tile) { src ->
+                val scale = settings.scaleFor(src)
+                src.enhance(settings,scale)
+                if (src.channels() == 1) Imgproc.cvtColor(src,src,Imgproc.COLOR_GRAY2BGR)
+                readMat(src,null).map { label ->
+                    val r = label.box
+                    label.copy(box = Rect(
+                        bounds.left + r.left / scale,
+                        bounds.top + r.top / scale,
+                        bounds.left + (r.right + scale - 1) / scale,
+                        bounds.top + (r.bottom + scale - 1) / scale
+                    ))
+                }
+            }
+        } finally { if (tile !== bitmap) tile.recycle() }
+    }
+
+    /** Caller owns the rendered preview. No frame or template is altered in storage. */
+    @Synchronized
+    internal fun enhancedPreview(source: Bitmap, settings: Enhancement): Bitmap = withImage(source) { src ->
+        src.enhance(settings,settings.scaleFor(src))
+        Imgproc.cvtColor(src,src,if (src.channels()==1) Imgproc.COLOR_GRAY2RGBA else Imgproc.COLOR_BGR2RGBA)
+        Bitmap.createBitmap(src.cols(),src.rows(),Bitmap.Config.ARGB_8888).also { Utils.matToBitmap(src,it) }
+    }
+
+    /** A preview and actual playback share the same filters and uniqueness checks. */
+    @Synchronized
+    fun matchEnhanced(bitmap: Bitmap, template: Bitmap, roi: Rect?, settings: Enhancement): Label? {
+        val bounds = Rect(0,0,bitmap.width,bitmap.height)
+        if (roi != null && !bounds.intersect(roi)) return null
+        if (template.width > bounds.width() || template.height > bounds.height()) return null
+        val tile = if (bounds.width()==bitmap.width && bounds.height()==bitmap.height) bitmap
+            else Bitmap.createBitmap(bitmap,bounds.left,bounds.top,bounds.width(),bounds.height())
+        return try {
+            withImage(tile) { area ->
+                withImage(template) { ref ->
+                    enhancedMatch(area,ref,settings)?.also { it.box.offset(bounds.left,bounds.top) }
+                }
+            }
+        } finally { if (tile !== bitmap) tile.recycle() }
     }
 
     /** DB segmentation returns the inner text area. Expand each box back to the glyph boundary. */

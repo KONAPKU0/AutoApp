@@ -162,7 +162,11 @@ class RecoveryPlaybackTest {
             val paused = CompletableDeferred<String>()
             val player = Player(screen, app.vision, store, onPause = { paused.complete(it) })
             val job = async { player.play(next.copy(steps=listOf(next.steps.first().copy(timeoutMs=35_000)))) }
-            assertTrue(paused.await().contains("已处理 2 次"))
+            val reason = paused.await()
+            val labels = android.graphics.BitmapFactory.decodeByteArray(network,0,network.size).let { frame ->
+                try { app.vision.read(frame).map { it.text to it.score } } finally { frame.recycle() }
+            }
+            assertTrue("pause=$reason taps=${screen.taps} fixture=$labels",reason.contains("已处理 2 次"))
             player.stop()
             assertEquals("已停止",job.await())
             assertEquals(2,screen.taps)

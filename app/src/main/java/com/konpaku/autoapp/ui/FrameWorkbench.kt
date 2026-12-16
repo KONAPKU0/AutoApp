@@ -113,7 +113,11 @@ internal fun FrameWorkbench(
                         OutcomeReview(source.path, "操作前画面只能用作反例，请切换到操作后的画面。")
                     else analyzer.review(index, source.path)
                 }
-            } else words = withContext(Dispatchers.Default) { host.vision.read(frame) }
+            } else words = withContext(Dispatchers.Default) {
+                if (rule.enhance.filtersActive) host.vision.readEnhanced(frame,
+                    rule.region?.let { android.graphics.Rect(it.left,it.top,it.right,it.bottom) },rule.enhance)
+                else host.vision.read(frame)
+            }
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { issue = e.message ?: "识别失败" }
         finally { analyzing = false }

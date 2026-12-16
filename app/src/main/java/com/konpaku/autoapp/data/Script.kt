@@ -45,6 +45,7 @@ data class Outcome(
     val threshold: Float = .88f,
     val alternate: ImageMarker? = null,
     val variants: List<ImageMarker> = emptyList(),
+    val enhance: Enhancement = Enhancement(),
 )
 
 /**
@@ -90,4 +91,5 @@ data class Step(
     val templateBox: Region? = null,
     val manual: Boolean = false,
     val frames: List<String> = emptyList(),
+    val enhance: Enhancement = Enhancement(),
 )
