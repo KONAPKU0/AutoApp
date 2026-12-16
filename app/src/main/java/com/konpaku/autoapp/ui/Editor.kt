@@ -129,7 +129,7 @@ fun Editor(host: AutoApp, script: Script) {
             item {
                 Surface(shape = RoundedCornerShape(20.dp), color = colors.primaryContainer) {
                     Column(Modifier.fillMaxWidth().padding(18.dp)) {
-                        Text(script.game.name + "  ·  " + script.game.width + " × " + script.game.height,
+                        Text((if (script.shared) "公共步骤组 · " else "") + script.game.name + "  ·  " + script.game.width + " × " + script.game.height,
                             style = MaterialTheme.typography.labelMedium)
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(script.name, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge,
@@ -154,8 +154,12 @@ fun Editor(host: AutoApp, script: Script) {
                                 enabled = ready) { Text("撤销") }
                             TextButton({ redo?.let { host.saveEdit(it,1) } }, enabled = ready && redo != null) { Text("重做") }
                         }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            FilledTonalButton(onClick = { dialog = "review" }, enabled = ready) { Text("集中检查") }
+                            FilledTonalButton(onClick = { dialog = "debug" }, enabled = ready) { Text("断点调试") }
+                        }
                         TextButton(modifier = Modifier.fillMaxWidth(), onClick = { tools = !tools }) {
-                            Text(if (tools) "收起工具" else "集中检查、历史与更多")
+                            Text(if (tools) "收起工具" else "重新分析、历史与更多")
                             Icon(if (tools) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown, null)
                         }
                         if (tools) {
@@ -165,7 +169,7 @@ fun Editor(host: AutoApp, script: Script) {
                                 TextButton(onClick = { dialog = "history" }, enabled = ready) { Text("历史版本") }
                             }
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                TextButton(enabled = ready, onClick = { dialog = "review" }) { Text("集中检查") }
+                                TextButton(enabled = ready, onClick = { host.saveEdit(script.copy(shared = !script.shared)) }) { Text(if (script.shared) "取消公共标记" else "设为公共步骤组") }
                                 TextButton(onClick = {
                                     if (usedBy.isEmpty()) dialog = "delete"
                                     else host.notice = "请先从流程「${usedBy.first().name}」移除此脚本"
@@ -266,6 +270,10 @@ fun Editor(host: AutoApp, script: Script) {
     if (!ready) return
     val dismiss = { dialog = "" }
     when (dialog) {
+        "debug" -> DebugSetup(script,dismiss) { stops,start ->
+            dismiss()
+            host.debug(script,stops,start)
+        }
         "review" -> RecordingReview(host,script,dismiss) { i -> index = i; dialog = "step" }
         "bulk" -> BulkEdit(host,script,index,dismiss)
         "until", "extend" -> {

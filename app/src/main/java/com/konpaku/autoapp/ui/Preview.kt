@@ -75,6 +75,20 @@ fun Preview(host:AutoApp, g:Game, onRotate:(Boolean)->Unit) {
 @Composable
 private fun PreviewControls(host: AutoApp, onRotate:(Boolean)->Unit) {
     var review by remember(host.paused) { mutableStateOf(false) }
+    val debugPlayer = host.player?.takeIf { it.debugging && host.paused }
+    val point = debugPlayer?.debugPoint
+    var debugOpen by remember(debugPlayer,point) { mutableStateOf(point != null) }
+    var fixing by remember(debugPlayer,point) { mutableStateOf(false) }
+    if (debugPlayer != null && point != null && debugOpen) {
+        if (fixing && point.canEdit) {
+            RecognitionEditor(host,point.script,point.index,point.step.outcome,
+                dismiss = { fixing = false }, onDelete = {}, onSave = {}, repair = { replacement ->
+                    host.repairDebug(point,replacement)
+                    fixing = false
+                    debugOpen = false
+                })
+        } else DebugPanel(host,debugPlayer,point,close = { debugOpen = false },edit = { fixing = true })
+    }
     val script = host.inProgress
     if (review && script != null) PausedFailure(host,script) { review = false }
     var expanded by remember { mutableStateOf(false) }
@@ -124,7 +138,8 @@ private fun PreviewControls(host: AutoApp, onRotate:(Boolean)->Unit) {
             val narrow = maxWidth < 680.dp
             val actions: @Composable () -> Unit = {
                 if(host.active) {
-                    if (paused && !recording && host.player?.lastFailure?.isNotBlank()==true)
+                    if (point != null) Control("调试",{debugOpen=true})
+                    else if (debugPlayer == null && paused && !recording && host.player?.lastFailure?.isNotBlank()==true)
                         Control("诊断",{review=true})
                     Control(if(paused) "继续" else "暂停", { host.togglePause(); expanded = !paused })
                     Control(if(recording) "结束录制" else "停止",host::stopAction,true)

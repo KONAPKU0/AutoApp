@@ -105,5 +105,10 @@ jobs:
             '下载 APK 安装。首次使用请先授权 Shizuku，再添加应用并录制脚本。' \
             'Install the APK, authorize Shizuku, then add an app and record your own steps. The interface is in Simplified Chinese.' \
             "SHA-256 · $(cut -d ' ' -f 1 SHA256SUMS)" > notes.md
+          if [[ "$GITHUB_REF_NAME" == v2.0.0 ]]; then
+            printf '\n%s\n\n%s\n' \
+              '升级提醒 · 2.0 使用新脚本库。旧版脚本和流程不会迁移，请先在旧版备份。新增看图选字、模板遮罩、集中检查、复制续录与断点调试。' \
+              'Upgrade notice · 2.0 starts with a fresh library. Export existing flows for use with the older version before upgrading. New tools include visual editing, masks, review, copy and resume, and breakpoints.' >> notes.md
+          fi
           gh release create "$GITHUB_REF_NAME" "$apk" SHA256SUMS --repo "$GITHUB_REPOSITORY" \
             --verify-tag --title "AutoApp $GITHUB_REF_NAME" --notes-file notes.md --generate-notes

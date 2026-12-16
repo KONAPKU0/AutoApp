@@ -20,7 +20,7 @@ import kotlinx.coroutines.*
 @Composable
 internal fun RecognitionEditor(
     host: AutoApp, script: Script, index: Int, marker: Outcome?, dismiss: () -> Unit,
-    onDelete: () -> Unit, onSave: (Step) -> Unit
+    onDelete: () -> Unit, onSave: (Step) -> Unit, repair: (suspend (Step) -> Unit)? = null
 ) {
     val step = script.steps[index]
     val tap = step.kind.isTap()
@@ -41,7 +41,7 @@ internal fun RecognitionEditor(
     val targetStep = target.applyTarget(step)
     val expected = if (!tap) null else result.applyResult(marker)
     val canRetry = tap && verify && targetStep.navigationTarget() && expected != null
-    val validRules = target.error(false) == null && (!verify || !tap || result.error(true) == null)
+    val validRules = target.error(false) == null && (repair == null || target.mode != MatchMode.ORIGINAL) && (repair != null || !verify || !tap || result.error(true) == null)
     val capture = newAfter
     val draft = targetStep.copy(verifyResult = verify, outcome = expected,
         after = capture?.path ?: step.after,
@@ -61,7 +61,7 @@ internal fun RecognitionEditor(
                             host.store.snapshot(script, it.name, it.bytes)
                     }
                 }
-                onSave(modified)
+                if (repair != null) repair(modified) else onSave(modified)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { problem = e.message ?: "无法保存本步素材" }
             finally { saving = false }
@@ -71,16 +71,18 @@ internal fun RecognitionEditor(
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             TextButton(enabled = !saving, onClick = dismiss) { Text("取消") }
             Text("编辑第 ${index + 1} 步", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-            Button(enabled = !saving && valid && validRules, onClick = ::save) { Text(if (saving) "保存中" else "保存") }
+            Button(enabled = !saving && valid && validRules, onClick = ::save) { Text(if (saving) "保存中" else if (repair == null) "保存" else "保存并继续") }
         }
         if (problem.isNotEmpty()) Text(problem, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error)
         HorizontalDivider()
         Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            OutlinedTextField(name, { name = it.take(80) }, singleLine = true,
+            if (repair != null) Text("仅替换当前识别目标。保存后将重新识别并继续执行。")
+            else OutlinedTextField(name, { name = it.take(80) }, singleLine = true,
                 label = { Text("步骤名称") }, modifier = Modifier.fillMaxWidth())
             RulePanel(host, script, index, draft, target, result = false, enabled = true, capture = capture,
                 title = if (tap) "点击目标" else "等待目标", onChange = { target = it; retry = false })
+            if (repair != null) return@Column
             if (tap) {
                 RulePanel(host, script, index, draft, result, result = true, enabled = verify, title = "完成条件",
                     onEnable = { verify = it }, onChange = { result = it },
@@ -129,10 +131,12 @@ private fun RulePanel(
 ) {
     val tap = script.steps[index].kind.isTap()
     var tool by remember { mutableStateOf<FrameTool?>(null) }
-    var previous by remember { mutableStateOf<SampleSource?>(null) }
+    var previous by remember(host.player?.debugging) {
+        mutableStateOf<SampleSource?>(if (host.player?.debugging == true) SampleSource("补拍虚拟屏") else null)
+    }
     val ruleError = rule.error(result)
     val empty = result && rule.activeText.isBlank() && rule.activeImage.isBlank()
-    val modes = if (!result && script.steps[index].kind == Kind.TAP) MatchMode.entries
+    val modes = if (!result && host.player?.debugging != true && script.steps[index].kind == Kind.TAP) MatchMode.entries
         else MatchMode.entries.drop(1)
     OutlinedCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp)) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -154,11 +158,11 @@ private fun RulePanel(
             }
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 for (mode in modes) FilterChip(selected = mode == rule.mode, onClick = {
-                    onChange(rule.copy(mode = mode))
+                    onChange(rule.switchMode(mode))
                     if (mode.pixels && rule.image.isBlank()) tool = FrameTool.TEMPLATE
                 }, label = { Text(mode.title) })
             }
-            if (rule.mode == MatchMode.FALLBACK) Text("文字未命中时尝试图片模板。", style = MaterialTheme.typography.bodySmall)
+            if (rule.mode == MatchMode.FALLBACK) Text("文字未命中时尝试图片模板。触点在文字框外时，文字命中会点文字中心。", style = MaterialTheme.typography.bodySmall)
             if (rule.mode.words) {
                 OutlinedTextField(rule.text, { onChange(rule.copy(text = it.take(160))) },
                     label = { Text(if (result) "完成后才出现的文字" else "匹配文字") },

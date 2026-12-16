@@ -106,7 +106,7 @@ internal class LiveAdvisor(
             text = choice.text, image = image.orEmpty(), region = choice.area, templateBox = choice.box,
             threshold = .90f, fuzzy = choice.fuzzy, enhance = choice.enhance,
             delayMs = minOf(step.delayMs, 300L),
-            timeoutMs = maxOf(if (i == 0) 120_000L else 15_000L, step.delayMs * 2).coerceAtMost(3_600_000L),
+            timeoutMs = maxOf(step.timeoutMs, if (i == 0) 120_000L else 15_000L, step.delayMs * 2).coerceAtMost(3_600_000L),
             manual = true, allowRetry = false,
         )
     })

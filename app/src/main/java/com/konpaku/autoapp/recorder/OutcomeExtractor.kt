@@ -113,7 +113,7 @@ internal class OutcomeExtractor(
             val words = old.map { normalized(it.text) }
             val results = mutableListOf<OutcomeCandidate>()
             var existed = false
-            fun consider(text: String, box: Rect, basis: String, canAuto: Boolean, confirm: Boolean) {
+            fun consider(text: String, box: Rect, basis: String, canAuto: Boolean) {
                 if (box.width() !in 16..destination.width / 2 || box.height() !in 10..destination.height / 2) return
                 val roi = padded(box, destination, 24)
                 val crop = Bitmap.createBitmap(destination, box.left, box.top, box.width(), box.height())
@@ -126,12 +126,11 @@ internal class OutcomeExtractor(
                         return
                     }
                     val repeated = witness?.let { (vision.match(it, crop, roi)?.score ?: 0f) >= .90f } == true
-                    val automatic = terminal && canAuto && (repeated || !confirm)
+                    val automatic = terminal && canAuto && repeated
                     val reason = when {
                         !terminal -> "历史画面，请核实是否已结束加载"
                         repeated -> "$basis · 多帧出现"
-                        confirm -> "$basis · 缺少另一帧佐证"
-                        else -> "$basis · 操作前未出现"
+                        else -> "$basis · 缺少另一帧佐证"
                     }
                     results += OutcomeCandidate(text, Region(box.left, box.top, box.right, box.bottom), reason, automatic)
                 } finally {
@@ -162,13 +161,13 @@ internal class OutcomeExtractor(
                     else -> "新出现的文字"
                 }
                 val canAuto = label.score >= .85f && usefulLabel(label.text) && (known || touched || (header && tap != null))
-                consider(label.text, padded(label.box, destination, 3), basis, canAuto, !known && !touched)
+                consider(label.text, padded(label.box, destination, 3), basis, canAuto)
             }
             // Icon-only evidence requires the same shape at the next independent action.
             if (tap != null && (tap.delayMs >= 600 || step.frames.isNotEmpty())) {
                 val icon = padded(Rect(tap.x - 44, tap.y - 28, tap.x + 44, tap.y + 28), destination, 0)
                 if (!icon.isEmpty && !icon.contains(step.x, step.y) && found.none { Rect.intersects(it.box, icon) })
-                    consider("", icon, "下一步图标", canAuto = true, confirm = true)
+                    consider("", icon, "下一步图标", canAuto = true)
             }
             val ranked = results.sortedByDescending { it.automatic }
             val reason = when {

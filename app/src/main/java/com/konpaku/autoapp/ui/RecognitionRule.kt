@@ -38,14 +38,28 @@ internal data class RecognitionRule(
         else -> null
     }
 
+    private fun combined(first: Region, other: Region?) = if (other == null) first else Region(
+        minOf(first.left,other.left),minOf(first.top,other.top),
+        maxOf(first.right,other.right),maxOf(first.bottom,other.bottom))
+
+    fun switchMode(next: MatchMode): RecognitionRule {
+        var bounds = region
+        if (next == MatchMode.FALLBACK && bounds != null) {
+            bounds = combined(combined(bounds,imageBox),textBox)
+        }
+        return copy(mode = next,region = bounds)
+    }
+
     fun withImage(replacement: Replacement, box: Region) = copy(
         mode = if (mode == MatchMode.FALLBACK) mode else MatchMode.IMAGE,
-        enhance = enhance.copy(mask = ""), imageBox = box, image = replacement.name, region = replacement.region, crop = replacement
+        enhance = enhance.copy(mask = ""), imageBox = box, image = replacement.name, region = if (mode == MatchMode.FALLBACK && text.isNotBlank())
+            combined(replacement.region, textBox ?: region) else replacement.region, crop = replacement
     )
 
     fun withText(value: String, box: Region, game: Game) = copy(
         mode = if (mode == MatchMode.FALLBACK) mode else MatchMode.TEXT, textBox = box,
-        text = value, originalText = value, region = box.padded(game)
+        text = value, originalText = value, region = if (mode == MatchMode.FALLBACK && image.isNotBlank())
+            combined(box.padded(game), crop?.region ?: imageBox ?: region) else box.padded(game)
     )
 
     fun applyTarget(base: Step): Step {

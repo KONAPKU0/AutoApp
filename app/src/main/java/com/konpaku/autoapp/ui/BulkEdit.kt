@@ -68,6 +68,7 @@ internal fun BulkEdit(host:AutoApp,script:Script,initial:Int,close:()->Unit) {
                 TextButton({submit("disable")},enabled=has){Text("停用")}
                 TextButton({action="批量时间"},enabled=has){Text("批量时间")}
                 TextButton({action="另存脚本"},enabled=has){Text("另存脚本")}
+                TextButton({action="另存为公共步骤组"},enabled=has){Text("另存为公共步骤组")}
                 TextButton({action="另存并续录"},enabled=has){Text("另存并续录")}
             }
         }
@@ -88,10 +89,11 @@ internal fun BulkEdit(host:AutoApp,script:Script,initial:Int,close:()->Unit) {
                     NumberField("超时 (ms)",timeout){timeout=it}
                 }
                 if(naming) OutlinedTextField(name,{name=it.take(60)},label={Text("新脚本名称")},singleLine=true)
+                if(action=="另存为公共步骤组") Text("可在多个流程中引用并统一编辑。原脚本保留当前内容。")
                 if(action=="另存并续录") Text("将实际运行选中步骤。请确认前置操作完整，核验终点后进入待录状态。")
             }
         },confirmButton={TextButton({submit(when(action){
-            "批量时间"->"time";"另存脚本"->"new";"另存并续录"->"extend";else->"delete"
+            "批量时间"->"time";"另存脚本"->"new";"另存为公共步骤组"->"group";"另存并续录"->"extend";else->"delete"
         })},enabled=valid){Text("确认")}},dismissButton={TextButton({action=""}){Text("返回")}})
     }
 }

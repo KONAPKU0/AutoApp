@@ -20,6 +20,7 @@ data class Script(
     val id: String = UUID.randomUUID().toString(),
     val version: Int = 2,
     val recovery: Recovery = Recovery(),
+    val shared: Boolean = false,
 )
 
 @Serializable

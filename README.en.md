@@ -6,6 +6,21 @@ AutoApp records and replays Android game routines on a virtual display. Record s
 
 **Android 10+ · ARM64 · Requires [Shizuku](https://shizuku.rikka.app/) · Simplified Chinese interface**
 
+## Upgrading to 2.0
+
+**This version starts with a fresh library.** Game profiles, recordings, flows and history from 1.4 are not migrated. To retain older flows, export them before updating and keep the backup for use with the older version.
+
+| Problem | What to do |
+| --- | --- |
+| OCR includes a changing counter | Pick text from the screenshot and deselect unwanted characters. A tap can match a substring such as “Menu” in “Menu 40”. Completion checks and branches stay strict. |
+| The recorded page is still loading | Compare later frames in **集中检查** (Review), or capture the destination again. Pick a marker that appears only after the action. A static frame alone cannot prove readiness. |
+| Text is unreadable or a timer changes | Draw a template, preview contrast, inversion, thresholding or stroke changes, then mask changing areas. Compare multiple frames for a suggested mask. Test on a saved, imported or live image. |
+| Several scripts share a starting sequence | Copy steps and their assets with **多选与粘贴**. To share future changes, save the selection as a reusable group and reference that script from multiple flows. |
+| Resume recording midway | Choose **运行到这里并续录** in a step menu. Recording starts after the endpoint is verified. If the result is uncertain, inspect the preview first. New steps go after the chosen step. |
+| Inspect a single action | Select a start point and breakpoints in **断点调试**. Step through, inspect live matches or repair a target before dispatch. A dispatched tap can only be rechecked. |
+
+**Review and image tests do not send touches. Debugging and prefix playback operate the actual game.** Configure local hints, enhancement and review in Settings.
+
 ## Record your first script
 
 The library starts empty. Try opening a menu and returning to the home screen first. This gives you a quick way to check that the virtual display and recognition work on your device.
@@ -39,7 +54,7 @@ Recognition can make mistakes. Supervise the first run and use automation only w
 ## Privacy and data
 
 - **On-device processing.** PP-OCRv5 Mobile runs through ONNX Runtime for Simplified Chinese, Traditional Chinese, Japanese and English. OpenCV handles image matching. Test the four languages in **设置** (Settings). Playback uses no AI requests. The game itself may need network access.
-- **Optional DeepSeek assistance.** Saving your own API key under **设置 → AI 辅助录制** enables analysis. After recording or during reanalysis, AutoApp can send selected button crops, filtered labels and step parameters to DeepSeek. API charges may apply. Full-screen captures stay on the device. Filtering can miss private details, so pause recording before sensitive actions. The API key is encrypted with a key held in Android Keystore. Clear it to disable assistance. Local analysis remains available if the service is unavailable.
+- **Optional DeepSeek assistance.** A key held in Android Keystore encrypts your API key. Live suggestions run locally. Post-recording cloud analysis defaults to off. If enabled, you can select OCR text, button crops or full screenshots along with step parameters. Screenshots can contain account details and chat messages. Connection tests use a synthetic button. Manual failure diagnosis sends match status and limited menu labels. API charges may apply. Local analysis remains available offline.
 - **Backups and issue reports.** Raw recordings, step images and failure captures can contain account details. ZIP backups exported under **设置 → 备份与素材** are **unencrypted** and include recordings and images. They exclude the API key, run history and prior script revisions. Import only trusted backups. Use synthetic examples in bug reports and keep backups, keys and private screenshots out of public issues.
 
 ## Build from source

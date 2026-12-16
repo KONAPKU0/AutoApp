@@ -54,6 +54,10 @@ class Player(
     private var confirmed = false
     private var unverifiedAction = false
     internal val endpointVerified get() = confirmed && !unverifiedAction
+    @Volatile private var debug: DebugRun? = null
+    internal val debugging get() = debug != null
+    internal val debugPoint get() = if (gate.state == State.PAUSED) debug?.point else null
+    private class DebugChange(val command: DebugRun.Command) : Exception()
     private var currentStep = 0
     private var currentRound = 0
     var failureImage = ""
@@ -69,12 +73,13 @@ class Player(
         private set
     @Volatile private var reached: ResumePoint? = null
     internal fun confirmPoint(point: ResumePoint) {
-        check(gate.state == State.PAUSED && pausedPoint === point) { "暂停位置已改变" }
+        check(!debugging && gate.state == State.PAUSED && pausedPoint === point) { "暂停位置已改变" }
         if (point.mode == ResumePoint.Mode.ARRIVED) reached = point
     }
     // A live repair changes read-only observations only, never the current gesture or branch actions.
     @Volatile private var learned: Map<Step, List<com.konpaku.autoapp.data.ImageMarker>> = emptyMap()
     internal fun learnForResume(original: Script, updated: Script) {
+        check(!debugging) { "调试中请使用修复当前目标" }
         val entries = java.util.IdentityHashMap<Step,List<com.konpaku.autoapp.data.ImageMarker>>()
         entries.putAll(learned)
         fun visit(a: Step,b: Step) {
@@ -94,7 +99,25 @@ class Player(
     fun stop() = gate.stop()
     fun pause() = gate.pause()
     suspend fun awaitPaused() = gate.awaitPaused()
-    fun resume() = gate.resume()
+    @Synchronized fun resume() {
+        if (gate.state == State.PAUSED) debug?.resume()
+        gate.resume()
+    }
+
+    private fun pausedDebug(): DebugRun {
+        check(gate.state == State.PAUSED) { "请先暂停调试" }
+        return checkNotNull(debug) { "调试已结束" }
+    }
+    @Synchronized internal fun debugSingle(point: DebugPoint) = pausedDebug().stepOnce(point)
+    @Synchronized internal fun debugSkip(point: DebugPoint) = pausedDebug().skip(point)
+    @Synchronized internal fun validateDebugEdit(point: DebugPoint, edited: Step): Script =
+        pausedDebug().validateEdit(point,edited)
+    @Synchronized internal fun replaceDebugTarget(point: DebugPoint, candidate: Script) =
+        pausedDebug().replace(point,candidate)
+
+    internal suspend fun playDebug(
+        script: Script, breakpoints: Set<Int>, start: Int = script.steps.indexOfFirst { it.enabled }
+    ): String = runSegments(listOf(script to 1),null,null,DebugRun(script,breakpoints,start))
 
     suspend fun play(script: Script, rounds: Int = 1, trial: Int? = null): String =
         runSegments(listOf(script to rounds), trial, null)
@@ -105,7 +128,26 @@ class Player(
         onSegment: (index: Int, script: Script, repeatCount: Int) -> Unit = { _, _, _ -> },
     ): String = runSegments(queue.toList(), null, onSegment)
 
+    private val occupied = java.util.concurrent.atomic.AtomicBoolean(false)
     private suspend fun runSegments(
+        queue: List<Pair<Script, Int>>,
+        trial: Int?,
+        onSegment: ((Int, Script, Int) -> Unit)?,
+        run: DebugRun? = null
+    ): String {
+        check(occupied.compareAndSet(false,true)) { "脚本正在运行" }
+        pausedPoint = null
+        reached = null
+        if (run != null) learned = emptyMap()
+        debug = run
+        return try { runOnWorker(queue,trial,onSegment) }
+        finally {
+            debug = null
+            occupied.set(false)
+        }
+    }
+
+    private suspend fun runOnWorker(
         queue: List<Pair<Script, Int>>,
         trial: Int?,
         onSegment: ((Int, Script, Int) -> Unit)?,
@@ -115,7 +157,7 @@ class Player(
         val game = queue.first().first.game
         assist = store.assist(game)
         home = HomeGuard(game,store,vision)
-        trialRun = trial != null
+        trialRun = trial != null || debugging
         helpers = if (assist.returnId.isNotEmpty() || assist.popups.isNotEmpty())
             store.scripts().filter { it.game.compatibleWith(game) && it.canAssist() }.associateBy { it.id }
         else emptyMap()
@@ -164,11 +206,14 @@ class Player(
                 try {
                     val ok = runScript(script,matcher,rounds,onSegment != null)
                     awaitRunning()
+                    debug?.let {
+                        return@withContext if (it.skipped == 0) "调试结束" else "调试结束 · 已手动跳过 ${it.skipped} 步"
+                    }
                     if (!ok) failed++
                     onResult(index,ok && confirmed && !unverifiedAction,if(ok) "" else lastFailure,currentStep,failureImage,acted)
                     record(script, if (ok) "已完成 $rounds 轮" else "已跳过 · $lastFailure")
                 } catch (done: Finished) {
-                    record(script, done.status)
+                    if (!debugging) record(script, done.status)
                     throw done
                 }
             }
@@ -205,6 +250,7 @@ class Player(
             while (true) {
                 try {
                     script.steps.forEachIndexed { i, step ->
+                        if (i < (debug?.start ?: 0)) return@forEachIndexed
                         execute(script,matcher,step,round,i+1,script.steps.getOrNull(i+1))
                     }
                     break
@@ -225,7 +271,7 @@ class Player(
                     confirmed = false
                 }
             }
-            if (script.recovery.returnHome || (flow && assist.betweenParts)) restoreHome(script,matcher)
+            if (!debugging && (script.recovery.returnHome || (flow && assist.betweenParts))) restoreHome(script,matcher)
             allVerified = allVerified && confirmed
         }
         confirmed = allVerified
@@ -344,9 +390,42 @@ class Player(
         runCatching { store.saveTrace(script, trace.toList()) }
     }
 
-    private suspend fun execute(script: Script, matcher: FrameMatcher, step: Step, round: Int, index: Int, next: Step?) {
+    private suspend fun execute(
+        script: Script, matcher: FrameMatcher, step: Step, round: Int, index: Int, next: Step?, nested: Boolean = false
+    ) {
         if (!step.enabled) return
         if (!auxiliary) { currentStep = index; currentRound = round }
+        val run = debug ?: return executeBody(script,matcher,step,round,index,next)
+        check(!auxiliary) { "调试时不会执行辅助脚本" }
+        val stopHere = run.enter(index-1,step,next,nested)
+        try {
+            if (stopHere) {
+                release()
+                if (gate.acknowledged(State.RUNNING)) {
+                    onPause("调试 · 第 $index 步" + (if (nested) " 子步骤" else "") + " · ${step.name}")
+                }
+            }
+            while (true) {
+                val point = checkNotNull(run.point)
+                try {
+                    executeBody(point.script,matcher,point.step,round,index,next)
+                    return
+                } catch (change: DebugChange) {
+                    when (change.command) {
+                        DebugRun.Command.REPLACE -> lines.clear()
+                        DebugRun.Command.SKIP -> {
+                            confirmed = false
+                            unverifiedAction = true
+                            onProgress(round,index,"已手动跳过")
+                            return
+                        }
+                    }
+                }
+            }
+        } finally { run.leave() }
+    }
+
+    private suspend fun executeBody(script: Script, matcher: FrameMatcher, step: Step, round: Int, index: Int, next: Step?) {
         awaitRunning()
         if (trace.size >= 160) trace.removeFirst()
         trace.addLast("${System.currentTimeMillis()}\t$round\t$index\t${step.kind}\t${step.name.lineSequence().first().take(60)}")
@@ -355,13 +434,13 @@ class Player(
         when (step.kind) {
             Kind.STOP -> throw Finished("脚本已结束")
             Kind.LOOP -> repeat(step.count) {
-                step.yes.forEachIndexed { i, item -> execute(script, matcher, item, round, index, step.yes.getOrNull(i + 1)) }
+                step.yes.forEachIndexed { i, item -> execute(script, matcher, item, round, index, step.yes.getOrNull(i + 1),nested=true) }
             }
             Kind.IF -> {
                 val hit = perform(script, matcher, step, next = null, inject = false) {}
                 val branch = if (hit.positive) step.yes else step.no
                 if (!auxiliary && branch.none { it.enabled }) confirmed = true
-                branch.forEachIndexed { i, item -> execute(script, matcher, item, round, index, branch.getOrNull(i + 1)) }
+                branch.forEachIndexed { i, item -> execute(script, matcher, item, round, index, branch.getOrNull(i + 1),nested=true) }
             }
             else -> {
                 val hit = perform(script, matcher, step, next, step.kind != Kind.WAIT_IMAGE && step.kind != Kind.WAIT_TEXT) { phase ->
@@ -393,6 +472,8 @@ class Player(
         try {
             while (true) {
                 awaitRunning(sent?.watch)
+                if (sent == null && debug?.point?.dispatched == true)
+                    throw Finished("触控已尝试发送，缺少结果标志，调试已停止以避免重复操作")
                 try {
                     val arrival = reached
                     reached = null
@@ -427,6 +508,10 @@ class Player(
                     throw e
                 } catch (_: Interrupted) {
                     sent?.watch?.suspendRetries()
+                    if (debug?.point?.dispatched == false) {
+                        sent?.reference?.recycle()
+                        sent = null
+                    }
                 } catch (e: Exception) {
                     sent?.watch?.suspendRetries()
                     release()
@@ -453,10 +538,11 @@ class Player(
                             else -> Unit
                         }
                     }
+                    if (e is ManualScreen) debug?.restrict()
                     if (gate.acknowledged(State.RUNNING)) {
                         if (!trialRun && e !is ManualScreen && currentStep > 0)
                             pausedPoint = script.livePoint(currentStep-1,step,sent != null)
-                        runCatching { store.recordResult(script, "已暂停 · $reason") }
+                        if (!debugging) runCatching { store.recordResult(script, "已暂停 · $reason") }
                         onPause(reason)
                     }
                 }
@@ -527,7 +613,7 @@ class Player(
                             checkRunning()
                             verify(script)
                             if (SystemClock.uptimeMillis() >= deadline) break
-                            if (result == null || !matcher.navigationVisible(step, hit, labels)) return Target(hit)
+                            if (debugging || result == null || !matcher.navigationVisible(step, hit, labels)) return Target(hit)
                             return Target(hit, bitmap.copy(Bitmap.Config.ARGB_8888, false), labels)
                         }
                     }
@@ -659,6 +745,7 @@ class Player(
         var nextCheck = start + 200
         var complete = false
         try {
+            var first = true
             for (event in events) {
                 while (true) {
                     checkRunning()
@@ -672,6 +759,10 @@ class Player(
                     delay(minOf(remaining, 20))
                 }
                 checkRunning()
+                if (first) {
+                    debug?.dispatch()
+                    first = false
+                }
                 check(device.touch(event.action, event.x, event.y, event.contact)) { "触控发送失败" }
             }
             complete = true
@@ -707,7 +798,11 @@ class Player(
             val command = gate.awaitCommand()
             if (pausedAt != null) budget?.excludePause(pausedAt,SystemClock.elapsedRealtime())
             when (command) {
-                State.RUNNING -> { checkBudget(); return }
+                State.RUNNING -> {
+                    checkBudget()
+                    debug?.consume()?.let { throw DebugChange(it) }
+                    return
+                }
                 State.STOPPED -> throw Finished("已停止")
                 State.PAUSING -> {
                     watch?.suspendRetries()

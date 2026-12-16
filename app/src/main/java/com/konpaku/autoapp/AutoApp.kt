@@ -8,6 +8,7 @@ import com.konpaku.autoapp.ai.Assistant
 import com.konpaku.autoapp.ai.confirmRepair
 import com.konpaku.autoapp.data.*
 import com.konpaku.autoapp.engine.Player
+import com.konpaku.autoapp.engine.DebugPoint
 import com.konpaku.autoapp.engine.RepairSession
 import com.konpaku.autoapp.engine.startingAt
 import com.konpaku.autoapp.engine.learnState
@@ -196,7 +197,7 @@ class AutoApp : Application() {
         if (active || editing != script) return
         task("整理步骤") {
             val revised = withContext(Dispatchers.IO) {
-                if (command in setOf("copy","cut","new","extend")) clipboard.copy(store,script,selected)
+                if (command in setOf("copy","cut","new","extend","group")) clipboard.copy(store,script,selected)
                 val updated = when(command) {
                     "copy" -> return@withContext null
                     "cut","delete" -> script.changeSelected(selected) { null }
@@ -205,7 +206,7 @@ class AutoApp : Application() {
                         it.copy(delayMs=delay ?: it.delayMs, timeoutMs=timeout ?: it.timeoutMs)
                     }
                     "paste" -> clipboard.paste(store,script,at)
-                    "new","extend" -> clipboard.paste(store,script,0,name)
+                    "group","new","extend" -> clipboard.paste(store,script,0,name).copy(shared=command=="group")
                     else -> error("未知操作")
                 }
                 if (updated.steps.none { it.enabled }) {
@@ -222,7 +223,7 @@ class AutoApp : Application() {
             refresh()
             openEditor(revised)
             notice = "已保存 · 共 ${revised.steps.size} 步"
-            if (command == "extend") playPrefix(revised,revised.steps.lastIndex,true)
+            if (command == "extend") playPrefix(revised,revised.steps.indexOfLast { it.enabled },true)
         }
     }
 
@@ -460,7 +461,7 @@ class AutoApp : Application() {
     }
 
     fun togglePause() {
-        if (!active || switching || (player == null && recorder == null)) return
+        if (savingDebugEdit || !active || switching || (player == null && recorder == null)) return
         val p = player
         val r = recorder
         switching = true
@@ -667,7 +668,7 @@ class AutoApp : Application() {
 
     private suspend fun launchQueue(single: List<Pair<Script, Int>>, trial: Int?, runs: List<BatchRun>,
                                     managed: Boolean, source: Script?, alarm: AlarmTicket?, expectedDisplay: Int? = null,
-                                    append: EditCapture? = null) {
+                                    append: EditCapture? = null, debug: DebugRequest? = null) {
             if (runs.isNotEmpty()) ledger.validate(runs, flows, scripts, managed)
             val all = if (runs.isEmpty()) single else runs.flatMap { it.queue }
             for ((s, n) in all) com.konpaku.autoapp.engine.checkScript(s,n,trial)
@@ -739,7 +740,7 @@ class AutoApp : Application() {
                             continue
                         }
                         if (cancelBatch) break
-                        val result = runGame(queue,trial,tracker,prefix,managed,alarm != null)
+                        val result = runGame(queue,trial,tracker,prefix,managed,alarm != null,debug)
                         if (run == null) {
                             status = result
                             if (append != null && !cancelBatch && result == "已完成 1 轮" && game == append.script.game) {
@@ -816,10 +817,45 @@ class AutoApp : Application() {
             }
     }
 
+    private data class DebugRequest(val breaks: Set<Int>, val start: Int)
+
+    internal fun debug(script: Script, breaks: Set<Int>, start: Int) {
+        if (active || editing != script) return
+        task("准备调试") {
+            launchQueue(listOf(script to 1),null,emptyList(),false,null,null,
+                debug = DebugRequest(breaks.toSet(), start))
+        }
+    }
+
+    private var savingDebugEdit = false
+
+    internal suspend fun repairDebug(point: DebugPoint, step: Step) {
+        val p = requireNotNull(player) { "调试已结束" }
+        fun activePoint() = paused && !cancelBatch && !switching && player === p &&
+            p.debugPoint === point && inProgress == point.script
+        check(!savingDebugEdit && activePoint()) { "暂停位置已改变" }
+        val candidate = p.validateDebugEdit(point,step)
+        savingDebugEdit = true
+        try {
+            withContext(Dispatchers.IO) {
+                check(store.scripts().singleOrNull { it.id == candidate.id } == point.script) { "脚本已有更新，请重新调试" }
+            }
+            check(activePoint()) { "暂停位置已改变" }
+            withContext(NonCancellable + Dispatchers.IO) { store.save(candidate) }
+            if (editing?.id == candidate.id) editing = candidate
+            edits.record(point.script,candidate)
+            refresh()
+            check(activePoint()) { "已保存，调试位置已改变，本次不会重试" }
+            p.replaceDebugTarget(point,candidate)
+            inProgress = candidate
+        } finally { savingDebugEdit = false }
+        togglePause()
+    }
+
     private var endpointVerified = false
     private suspend fun runGame(
         queue: List<Pair<Script,Int>>, trial: Int?, tracker: BatchProgress?, prefix: String, managed: Boolean,
-        scheduled: Boolean
+        scheduled: Boolean, debug: DebugRequest?
     ): String {
         var rounds = queue.first().second
         var position = prefix
@@ -850,7 +886,8 @@ class AutoApp : Application() {
         player=p
         var result = "意外中断"
         try {
-            result = if (tracker == null) p.play(queue.first().first,rounds,trial) else
+            result = if (debug != null) p.playDebug(queue.single().first,debug.breaks,debug.start)
+                else if (tracker == null) p.play(queue.first().first,rounds,trial) else
                 p.playQueue(queue) { i,script,repeatCount ->
                     tracker.begin(i,script,repeatCount)
                     ui.launch {

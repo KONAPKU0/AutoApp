@@ -233,7 +233,9 @@ private fun ChooseScript(plan: FlowPlan, scripts: List<Script>, launch: Boolean,
             if (launch) plan.parts.none { it.scriptId == script.id } else script.id != plan.launchId
     }
     var search by rememberSaveable { mutableStateOf("") }
-    val filtered = candidates.filter { it.name.contains(search.trim(), ignoreCase = true) }
+    var onlyShared by rememberSaveable { mutableStateOf(false) }
+    val filtered = candidates.filter { (!onlyShared || it.shared) && it.name.contains(search.trim(),ignoreCase=true) }
+        .sortedByDescending { it.shared }
     val colors = MaterialTheme.colorScheme
     val title = when {
         launch -> "启动后先运行"
@@ -243,6 +245,11 @@ private fun ChooseScript(plan: FlowPlan, scripts: List<Script>, launch: Boolean,
     AlertDialog(onDismissRequest = close, title = { Text(title) }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Caption("${plan.game.name} · ${plan.game.width} × ${plan.game.height} · ${plan.game.dpi} DPI")
+            if (candidates.any { it.shared }) {
+                FilterChip(selected=onlyShared,onClick={ onlyShared = !onlyShared },
+                    label={ Text("只看公共步骤组") })
+                Caption("流程引用同一份脚本，修改后所有引用它的流程都会更新。")
+            }
             if (candidates.size > 5) {
                 OutlinedTextField(search, { search = it }, singleLine = true, label = { Text("搜索脚本") },
                     leadingIcon = { Icon(Icons.Default.Search, null) })
@@ -262,7 +269,7 @@ private fun ChooseScript(plan: FlowPlan, scripts: List<Script>, launch: Boolean,
                         Column(Modifier.weight(1f)) {
                             Text(script.name, fontWeight = FontWeight.SemiBold)
                             val marker = if (plan.parts.any { it.scriptId == script.id }) " · 已在流程中" else ""
-                            Caption("${script.steps.size} 步$marker")
+                            Caption((if (script.shared) "公共步骤组 · " else "") + "${script.steps.size} 步$marker")
                         }
                         if (launch && plan.launchId == script.id) Icon(Icons.Default.Check, "已选", tint = colors.primary)
                     }

@@ -59,12 +59,15 @@ internal suspend fun inspectFrame(
 
 internal suspend fun captureForEditor(host: AutoApp, game:Game): Bitmap {
     val display = host.displayId
-    check(!host.active && host.game == game && display > 0) { "请先启动对应游戏并保留虚拟屏" }
+    val debugPoint = host.player?.debugPoint
+    fun permitted() = if (debugPoint == null) !host.active else host.paused &&
+        !debugPoint.restricted && debugPoint.script.game == game && host.player?.debugPoint === debugPoint
+    check(permitted() && host.game == game && display > 0) { "请先启动对应游戏并保留虚拟屏" }
     val device = requireNotNull(host.link.device) { "设备未连接" }
     return withContext(Dispatchers.IO) {
         check(device.valid(game.pkg)) { "目标游戏不在虚拟屏" }
         val bytes = device.frame()
-        check(bytes != null && bytes.isNotEmpty() && device.valid(game.pkg) && display == host.displayId && host.game == game) {
+        check(bytes != null && bytes.isNotEmpty() && device.valid(game.pkg) && display == host.displayId && host.game == game && permitted()) {
             "无法读取此画面，请检查游戏状态"
         }
         val bitmap = requireNotNull(BitmapFactory.decodeByteArray(bytes,0,bytes.size)) { "截图无法解码" }

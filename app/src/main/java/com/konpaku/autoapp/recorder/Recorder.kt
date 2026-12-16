@@ -182,7 +182,8 @@ class Recorder(
         flush()
         val result = draft.copy(name = name, steps = steps.toList())
         if (steps.isNotEmpty()) store.saveRaw(result)
-        advisor?.selected(result, store) ?: result
+        val timed = result.withRecordedTimeouts()
+        advisor?.selected(timed, store) ?: timed
     }
 
     private fun flush() {

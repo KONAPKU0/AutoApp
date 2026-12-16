@@ -19,6 +19,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
+/** Capture real loading gaps before any choice reduces the next step's lead-in delay. */
+internal fun Script.withRecordedTimeouts(): Script = copy(steps = steps.mapIndexed { i, step ->
+    val next = steps.getOrNull(i + 1)
+    if (step.kind != Kind.TAP || next == null || !OutcomeExtractor.follows(step,next)) step
+    else step.copy(timeoutMs=maxOf(step.timeoutMs,next.delayMs.coerceIn(0,1_800_000L)*2))
+})
+
 class Analyzer(private val vision: Vision, private val store: Store) {
     /** The original recording and captures stay immutable. Only the generated steps are returned. */
     suspend fun analyze(raw: Script): Script = process(raw, optimizeTargets = true)
@@ -95,7 +102,7 @@ class Analyzer(private val vision: Vision, private val store: Store) {
             kind = if (text.isBlank()) Kind.TAP_IMAGE else Kind.TAP_TEXT,
             text = text, image = image, region = region, threshold = .88f,
             delayMs = minOf(step.delayMs, 300),
-            timeoutMs = maxOf(if (index == 0) 120_000L else 15_000L, step.delayMs * 2).coerceAtMost(3_600_000),
+            timeoutMs = maxOf(step.timeoutMs, if (index == 0) 120_000L else 15_000L, step.delayMs * 2).coerceAtMost(3_600_000),
         )
     }
 }
