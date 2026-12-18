@@ -49,7 +49,7 @@ private fun safeWord(label:String) = label.isNotBlank() && '|' !in label &&
     !Safety.blocked(label) && !Safety.approval(label) && !isLoadingLabel(label) &&
     !Safety.screenWarning(listOf(label))
 
-private fun Step.canChange() = enabled && !manual && kind in setOf(Kind.TAP_TEXT,Kind.TAP_IMAGE) &&
+private fun Step.canChange() = enabled && !manual && onTimeout == TimeoutAction.INHERIT && kind in setOf(Kind.TAP_TEXT,Kind.TAP_IMAGE) &&
     before.isNotBlank() && !breakAfter && verifyResult && otherwiseImage.isBlank() && otherwiseText.isBlank() &&
     !Safety.blocked(name) && !Safety.approval(name) && (text.isBlank() || safeWord(text))
 

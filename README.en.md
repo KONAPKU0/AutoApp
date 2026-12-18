@@ -6,7 +6,15 @@ AutoApp records and replays Android game routines on a virtual display. Record s
 
 **Android 10+ · ARM64 · Requires [Shizuku](https://shizuku.rikka.app/) · Simplified Chinese interface**
 
-## Upgrading to 2.0
+## 2.1 · Optional steps and timeout actions
+
+For an occasional announcement, record the close button as a step. Choose **⋮ → 超时处理 → 可选步骤** (Optional step), select **3 秒** and save. AutoApp clicks the button when present and moves on when the lookup times out. Check for the home screen in the following step. The same controls appear in step settings and in **子步骤超时处理** for actions inside branches and loops.
+
+Each lookup can inherit the script policy (the default for existing 2.0 scripts), pause, skip the current step, skip it plus the next N positions, skip the remaining script and rounds, verify home before skipping the script, or stop the whole run. N includes disabled positions and stops at the current block boundary. Direct script skips leave the game on its current page, so check where the next script starts.
+
+Automatic skips apply only to missing targets. Loading, login checks, and uncertain results after a tap still require attention. Single-step tests and debugging pause for inspection. A wait with its own policy runs independently of the preceding tap. Set an explicit result marker on that tap if necessary. A skipped script cannot satisfy a dependency.
+
+## Upgrading from 1.4 to 2.x
 
 **This version starts with a fresh library.** Game profiles, recordings, flows and history from 1.4 are not migrated. To retain older flows, export them before updating and keep the backup for use with the older version.
 

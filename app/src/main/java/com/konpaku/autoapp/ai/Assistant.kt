@@ -15,6 +15,7 @@ import com.konpaku.autoapp.data.Kind
 import com.konpaku.autoapp.data.Outcome
 import com.konpaku.autoapp.data.Script
 import com.konpaku.autoapp.data.Step
+import com.konpaku.autoapp.data.TimeoutAction
 import com.konpaku.autoapp.data.Store
 import com.konpaku.autoapp.vision.Vision
 import com.konpaku.autoapp.engine.isLoadingLabel
@@ -113,7 +114,8 @@ class Assistant(context: Context) {
             if (!enabled || options != config) return local
             val buttons = indices.mapNotNull { i ->
                 val step = local.steps[i]
-                if (step.manual || !step.enabled || step.kind !in setOf(Kind.TAP_TEXT, Kind.TAP_IMAGE) ||
+                if (step.manual || step.onTimeout != TimeoutAction.INHERIT || !step.enabled ||
+                    step.kind !in setOf(Kind.TAP_TEXT, Kind.TAP_IMAGE) ||
                     step.before.isBlank()) return@mapNotNull null
                 val frame = BitmapFactory.decodeFile(store.file(local, step.before).path)
                     ?: return@mapNotNull null

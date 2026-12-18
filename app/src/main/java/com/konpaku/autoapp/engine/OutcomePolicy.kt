@@ -3,6 +3,7 @@ package com.konpaku.autoapp.engine
 import com.konpaku.autoapp.data.Kind
 import com.konpaku.autoapp.data.Outcome
 import com.konpaku.autoapp.data.Step
+import com.konpaku.autoapp.data.TimeoutAction
 
 // Strong standalone hints only. Not seeing a hint is never evidence that an action worked.
 private val loading = Regex(
@@ -13,12 +14,13 @@ internal fun isLoadingLabel(value: String) = loading.matches(normalized(value))
 
 internal fun Kind.isTap() = this == Kind.TAP || this == Kind.TAP_IMAGE || this == Kind.TAP_TEXT
 
-/** A following explicit wait is also useful evidence for pre-0.3 recipes, including in branches.
- * Keep the wait itself: it may specify another delay before the following interaction. */
+/** A wait with its own timeout action is an independent check. Requiring it during the
+ * preceding tap would turn a target miss into a pending result and bypass its policy. */
 internal fun Step.resultMarker(next: Step?): Outcome? {
     if (!kind.isTap()) return null
     outcome?.let { return it }
-    if (breakAfter || next == null || !next.enabled || next.kind !in setOf(Kind.WAIT_TEXT, Kind.WAIT_IMAGE)) return null
+    if (breakAfter || next == null || !next.enabled || next.onTimeout != TimeoutAction.INHERIT ||
+        next.kind !in setOf(Kind.WAIT_TEXT, Kind.WAIT_IMAGE)) return null
     val label = if (next.kind == Kind.WAIT_TEXT) next.text else ""
     if (label.split('|').any(::isLoadingLabel)) return null
     return Outcome(label, next.image, next.region, next.threshold, next.alternate, next.variants, next.enhance)

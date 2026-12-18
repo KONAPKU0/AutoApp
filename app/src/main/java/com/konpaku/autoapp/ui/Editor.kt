@@ -34,6 +34,7 @@ import com.konpaku.autoapp.data.Kind
 import com.konpaku.autoapp.data.Outcome
 import com.konpaku.autoapp.data.Script
 import com.konpaku.autoapp.data.Step
+import com.konpaku.autoapp.data.TimeoutAction
 import com.konpaku.autoapp.data.move
 import com.konpaku.autoapp.data.changeSelected
 import com.konpaku.autoapp.data.validPair
@@ -219,6 +220,10 @@ fun Editor(host: AutoApp, script: Script) {
                             Text("${step.kind.caption()}  ·  延时 ${step.delayMs} ms" +
                                 if (step.stableObservation) "  ·  连续核对" else "",
                                 style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                            if (step.kind.canTimeOut && step.onTimeout != TimeoutAction.INHERIT) {
+                                Text(step.timeoutSummary(), style = MaterialTheme.typography.labelMedium,
+                                    color = colors.primary)
+                            }
                             if (step.kind.isTap()) {
                                 val marker = markers[i]
                                 val result = when {
@@ -300,6 +305,11 @@ fun Editor(host: AutoApp, script: Script) {
                     dismiss()
                 }) { Text("确定") } },
                 dismissButton = { TextButton(onClick = dismiss) { Text("取消") } })
+        }
+        "timeout" -> script.steps.getOrNull(index)?.let { step ->
+            TimeoutDialog(step, "第 ${index + 1} 步", script.recovery.mode, script.steps.lastIndex - index, dismiss) {
+                if (it != step) update(index, it)
+            }
         }
         "step" -> script.steps.getOrNull(index)?.let { step ->
             EditAction(host, script, markers[index], index, dismiss, onDelete = { dialog = "drop" }) { updated ->
@@ -393,7 +403,8 @@ private fun EditAction(host: AutoApp, script: Script, originalMarker: Outcome?, 
     var threshold by remember { mutableFloatStateOf(step.threshold) }
     var name by remember { mutableStateOf(step.name) }
     var delay by remember { mutableStateOf(step.delayMs.toString()) }
-    var timeout by remember { mutableStateOf(step.timeoutMs.toString()) }
+    var timeout by remember(step) { mutableStateOf(TimeoutDraft(step)) }
+    var edited by remember(step) { mutableStateOf(step) }
     var count by remember { mutableStateOf(step.count.toString()) }
     var advanced by remember(step) { mutableStateOf(false) }
     var first by remember { mutableStateOf(step.text) }
@@ -402,7 +413,7 @@ private fun EditAction(host: AutoApp, script: Script, originalMarker: Outcome?, 
     val branchError = conditionChanged && !validPair(first, second)
 
     val validNumbers = name.isNotBlank() && (delay.toLongOrNull() ?: -1L) in 0..3_600_000L &&
-        (timeout.toLongOrNull() ?: 0L) in 1..3_600_000L && (count.toIntOrNull() ?: 0) in 1..999
+        (count.toIntOrNull() ?: 0) in 1..999
     AlertDialog(onDismissRequest = dismiss,
         title = { Text("第 ${index + 1} 步 · ${step.kind.caption()}") },
         text = {
@@ -412,10 +423,10 @@ private fun EditAction(host: AutoApp, script: Script, originalMarker: Outcome?, 
                 NumberField("执行前延时 (ms)", delay) { delay = it }
                 if (step.kind == Kind.LOOP) {
                     NumberField("重复次数", count) { count = it }
-                } else if (step.kind != Kind.STOP) {
-                    NumberField("识别超时 (ms)", timeout) { timeout = it }
+                } else if (step.kind.canTimeOut) {
+                    TimeoutControls(timeout, script.recovery.mode, script.steps.lastIndex - index) { timeout = it }
                 }
-                if (!validNumbers) Text("名称不能为空。延时可为 0，超时须大于 0，均不超过一小时。循环最多 999 次。", color = MaterialTheme.colorScheme.error)
+                if (!validNumbers) Text("名称不能为空。延时可为 0，不超过一小时。循环最多 999 次。", color = MaterialTheme.colorScheme.error)
 
                 if (step.kind == Kind.IF || step.kind == Kind.LOOP) {
                     if (step.kind == Kind.IF) {
@@ -432,6 +443,7 @@ private fun EditAction(host: AutoApp, script: Script, originalMarker: Outcome?, 
                             style = MaterialTheme.typography.bodySmall)
                     }
                 }
+                ChildTimeouts(edited, script.recovery.mode) { edited = it }
                 if (step.image.isNotBlank() || step.kind == Kind.IF && step.otherwiseImage.isNotBlank()) {
                     HorizontalDivider()
                     TextButton(onClick = { advanced = !advanced }) { Text("进阶识别设置") }
@@ -444,10 +456,10 @@ private fun EditAction(host: AutoApp, script: Script, originalMarker: Outcome?, 
                 }
             }
         },
-        confirmButton = { TextButton(enabled = validNumbers && !branchError, onClick = {
-            val base = if (conditionChanged) step.copy(text = first.trim(), otherwiseText = second.trim(), stableObservation = false,
-                image = "", otherwiseImage = "", region = null, alternate = null, variants = emptyList()) else step
-            onSave(base.copy(name = name.trim(), delayMs = delay.toLong(), timeoutMs = timeout.toLong(),
+        confirmButton = { TextButton(enabled = validNumbers && timeout.valid && !branchError, onClick = {
+            val base = if (conditionChanged) edited.copy(text = first.trim(), otherwiseText = second.trim(), stableObservation = false,
+                image = "", otherwiseImage = "", region = null, alternate = null, variants = emptyList()) else edited
+            onSave(timeout.applyTo(base).copy(name = name.trim(), delayMs = delay.toLong(),
                 count = count.toInt(), threshold = threshold, manual = true))
         }) { Text("保存") } },
         dismissButton = { TextButton(onClick = dismiss) { Text("取消") } })

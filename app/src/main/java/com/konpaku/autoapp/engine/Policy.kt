@@ -113,6 +113,7 @@ internal fun checkScript(script: Script, rounds: Int, trial: Int?) {
 }
 
 private fun checkStep(game: Game, step: Step, depth: Int) {
+    require(step.skipCount in 1..999) { "超时后额外跳过的步数应为 1 到 999" }
     require(depth <= 8 && step.count in 1..999) { "循环或分支过深" }
     require(step.frames.size <= 4 && step.frames.all { it.matches(Regex("[A-Za-z0-9_-]{1,150}[.](png|jpg)")) }) { "关键帧数据无效" }
     require(step.delayMs in 0..3_600_000 && step.timeoutMs in 1..3_600_000 &&

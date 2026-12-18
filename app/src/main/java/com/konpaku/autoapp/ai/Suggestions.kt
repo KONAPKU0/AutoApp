@@ -2,6 +2,7 @@ package com.konpaku.autoapp.ai
 
 import com.konpaku.autoapp.data.Kind
 import com.konpaku.autoapp.data.Script
+import com.konpaku.autoapp.data.TimeoutAction
 import com.konpaku.autoapp.engine.Safety
 import com.konpaku.autoapp.engine.normalized
 import kotlinx.serialization.Serializable
@@ -92,7 +93,7 @@ internal object Suggestions {
         for (item in items) {
             require(item.id in ids && item.id in result.indices)
             val step = result[item.id]
-            if (step.manual || !step.enabled) continue
+            if (step.manual || !step.enabled || step.onTimeout != TimeoutAction.INHERIT) continue
             require(step.kind == Kind.TAP_TEXT || step.kind == Kind.TAP_IMAGE)
             val kind = when (item.mode) {
                 "keep" -> step.kind

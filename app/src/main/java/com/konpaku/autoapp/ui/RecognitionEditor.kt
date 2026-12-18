@@ -30,14 +30,13 @@ internal fun RecognitionEditor(
     var result by remember(initial) { mutableStateOf(initial) }
     var name by remember { mutableStateOf(step.name) }
     var delay by remember { mutableStateOf(step.delayMs.toString()) }
-    var timeout by remember { mutableStateOf(step.timeoutMs.toString()) }
+    var timeout by remember(step) { mutableStateOf(TimeoutDraft(step)) }
     var verify by remember { mutableStateOf(step.verifyResult) }
     var retry by remember { mutableStateOf(step.allowRetry) }
     var saving by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
-    val valid = name.isNotBlank() && (delay.toLongOrNull() ?: -1) in 0L..3_600_000L &&
-        (timeout.toLongOrNull() ?: 0) in 1L..3_600_000L
+    val valid = name.isNotBlank() && (delay.toLongOrNull() ?: -1) in 0L..3_600_000L
     val targetStep = target.applyTarget(step)
     val expected = if (!tap) null else result.applyResult(marker)
     val canRetry = tap && verify && targetStep.navigationTarget() && expected != null
@@ -48,7 +47,7 @@ internal fun RecognitionEditor(
         frames = if (capture == null) step.frames else (step.frames + step.after)
             .filter(String::isNotBlank).distinct().takeLast(4))
     fun save() {
-        val modified = draft.copy(name = name.trim(), delayMs = delay.toLong(), timeoutMs = timeout.toLong(),
+        val modified = timeout.applyTo(draft).copy(name = name.trim(), delayMs = delay.toLong(),
             outcome = if (verify && result != initial) expected else step.outcome,
             allowRetry = if (tap) canRetry && retry else step.allowRetry, manual = true)
         saving = true
@@ -71,7 +70,7 @@ internal fun RecognitionEditor(
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             TextButton(enabled = !saving, onClick = dismiss) { Text("取消") }
             Text("编辑第 ${index + 1} 步", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-            Button(enabled = !saving && valid && validRules, onClick = ::save) { Text(if (saving) "保存中" else if (repair == null) "保存" else "保存并继续") }
+            Button(enabled = !saving && valid && validRules && timeout.valid, onClick = ::save) { Text(if (saving) "保存中" else if (repair == null) "保存" else "保存并继续") }
         }
         if (problem.isNotEmpty()) Text(problem, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error)
         HorizontalDivider()
@@ -93,11 +92,9 @@ internal fun RecognitionEditor(
                 }
             }
             Text("执行设置", style = MaterialTheme.typography.titleMedium)
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Box(Modifier.weight(1f)) { NumberField("执行前延时 (ms)", delay) { delay = it } }
-                Box(Modifier.weight(1f)) { NumberField("识别超时 (ms)", timeout) { timeout = it } }
-            }
-            if (!valid) Text("名称不能为空，延时不得超过一小时，超时须为 1 至 3600000 毫秒。", color = MaterialTheme.colorScheme.error)
+            NumberField("执行前延时 (ms)", delay) { delay = it }
+            if (!valid) Text("名称不能为空，延时不得超过一小时。", color = MaterialTheme.colorScheme.error)
+            TimeoutControls(timeout, script.recovery.mode, script.steps.lastIndex - index) { timeout = it }
             if (canRetry) ToggleLine("原页面无响应时最多重试 2 次", retry) { retry = it }
             TextButton(onClick = onDelete, enabled = !saving) { Text("删除步骤", color = MaterialTheme.colorScheme.error) }
         }

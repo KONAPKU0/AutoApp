@@ -20,7 +20,8 @@ class EditorSmokeTest {
         var nodes = 0
         fun find(item: AccessibilityNodeInfo, depth: Int = 0): AccessibilityNodeInfo? {
             if (depth > 32 || ++nodes > 800) return null
-            if (item.text?.toString() == label && item.isVisibleToUser) return item
+            if (item.isVisibleToUser && (item.text?.toString() == label ||
+                    item.contentDescription?.toString() == label || item.hintText?.toString() == label)) return item
             for (index in 0 until item.childCount) {
                 val child = item.getChild(index) ?: continue
                 find(child,depth+1)?.let { return it }
@@ -67,6 +68,17 @@ class EditorSmokeTest {
             node("集中检查")
             node("重新检查",false)
             node("关闭")
+            node("第 1 步更多操作")
+            node("超时处理")
+            node("可选步骤")
+            node("3000",false)
+            node("跳过当前步骤",false)
+            node("可选步骤")
+            node("15000",false)
+            node("遵循脚本设置")
+            node("跳过当前及后续 N 步")
+            node("额外跳过的步数",false)
+            node("取消")
             node("示例按钮")
             node("看图选字",false)
             node("取消")

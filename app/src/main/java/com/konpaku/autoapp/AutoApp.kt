@@ -743,7 +743,7 @@ class AutoApp : Application() {
                         val result = runGame(queue,trial,tracker,prefix,managed,alarm != null,debug)
                         if (run == null) {
                             status = result
-                            if (append != null && !cancelBatch && result == "已完成 1 轮" && game == append.script.game) {
+                            if (append != null && !cancelBatch && result.startsWith("已完成 1 轮") && game == append.script.game) {
                                 val valid = withContext(Dispatchers.IO) { link.device?.valid(s.game.pkg) == true }
                                 if (valid && !cancelBatch) {
                                     val saved = scripts.firstOrNull { it.id == append.script.id } ?: append.script
@@ -765,7 +765,7 @@ class AutoApp : Application() {
                         completed += stats.verified
                         failures += stats.failed
                         reviews += stats.review
-                        blocked += stats.blocked + if (maintenance) queue.size - stats.current - 1 else 0
+                        blocked += stats.blocked + stats.skipped + if (maintenance) queue.size - stats.current - 1 else 0
                         val inactive = run.plan.parts.size - run.plan.todaysParts(run.date).size
                         val summary = if (interrupted || maintenance) result else
                             stats.summary() + if (inactive > 0) " · 跳过 $inactive 项" else ""
@@ -860,7 +860,8 @@ class AutoApp : Application() {
         var rounds = queue.first().second
         var position = prefix
         val run = tracker?.run
-        val p = Player(requireNotNull(link.device),vision,store, onProgress = { round,step,name ->
+        lateinit var p: Player
+        p = Player(requireNotNull(link.device),vision,store, onProgress = { round,step,name ->
             tracker?.step(step)
             ui.launch {
                 val text = if (rounds>1 || run == null) "第 $round/$rounds 轮 · " else ""
@@ -878,7 +879,7 @@ class AutoApp : Application() {
                 if (scheduled && run != null) ledger.checkScheduledDay(run)
                 tracker?.mayBegin(i) != false
             },
-            onResult = { i,ok,reason,step,image,acted -> tracker?.end(i,ok,reason,step,image,acted) })
+            onResult = { i,ok,reason,step,image,acted -> tracker?.end(i,ok,reason,step,image,acted,p.skippedByRule) })
         queue.forEach { (script,_) ->
             val saved = repairs.baseline(script)
             if (script !== saved) p.learnForResume(script,saved)

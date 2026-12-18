@@ -322,6 +322,7 @@ class DailyLedger(private val root: File, private val clock: () -> Instant = { I
 
     @Synchronized fun mark(
         run: BatchRun, index: Int, state: TaskState, reason: String = "", step: Int = 0, failureImage: String = "",
+        lookupOnly: Boolean = false,
     ) {
         checkReadable()
         val now = clock().toEpochMilli()
@@ -344,7 +345,9 @@ class DailyLedger(private val root: File, private val clock: () -> Instant = { I
         val cutoff = run.date.minusDays(14).toString()
         val records = when {
             state == TaskState.SKIPPED && current?.state == TaskState.RUNNING ->
-                old.records.map { if (it == current) event.copy(state = TaskState.REVIEW) else it }
+                // The player may prove it only looked for an optional target. An interrupted
+                // attempt with unknown dispatch state still requires manual review.
+                old.records.map { if (it != current) it else if (lookupOnly) event else event.copy(state = TaskState.REVIEW) }
             state == TaskState.SKIPPED -> old.records
             else -> old.records.filter { it.date >= cutoff && !it.sameTask(event) } + event
         }

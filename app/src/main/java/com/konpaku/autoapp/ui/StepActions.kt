@@ -14,6 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.konpaku.autoapp.AutoApp
+import com.konpaku.autoapp.data.Kind
 import com.konpaku.autoapp.data.Revision
 import com.konpaku.autoapp.data.Script
 import com.konpaku.autoapp.data.Step
@@ -39,6 +40,7 @@ internal fun StepMenu(step: Step, index: Int, size: Int, enabled: Boolean, onCho
         DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
             val actions = buildList {
                 add("step" to "编辑步骤")
+                if (step.kind != Kind.STOP) add("timeout" to "超时处理")
                 add("bulk" to "从这里多选 / 粘贴")
                 if (step.enabled) {
                     add("until" to "运行到这里")
@@ -101,7 +103,7 @@ internal fun EditRange(host: AutoApp, script: Script, index: Int, condition: Boo
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (condition) {
-                    Text("仅匹配一个条件时执行对应步骤。两者都未找到时等待，超时按脚本策略处理。请核对游戏中的实际文字。")
+                    Text("仅匹配一个条件时执行对应步骤。两者都未找到时等待，保存后可单独设置此分支的超时处理。")
                     OutlinedTextField(yes, { yes = it.take(80) }, label = { Text("条件一 · 页面文字") }, singleLine = true)
                 } else {
                     Text("进入预览后到达原步骤的起始画面，再开始录制。结束录制后用新内容替换所选步骤。")

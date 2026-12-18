@@ -10,6 +10,7 @@ import com.konpaku.autoapp.data.Script
 import com.konpaku.autoapp.data.Step
 import com.konpaku.autoapp.data.Store
 import com.konpaku.autoapp.data.FailureMode
+import com.konpaku.autoapp.data.TimeoutAction
 import com.konpaku.autoapp.data.GameAssist
 import com.konpaku.autoapp.data.PopupKind
 import com.konpaku.autoapp.data.PopupRule
@@ -40,7 +41,13 @@ class Player(
     private val onResult: (segment: Int, verified: Boolean, failure: String, step: Int, file: String, acted: Boolean) -> Unit =
         { _, _, _, _, _, _ -> },
 ) {
-    private class Miss(message: String) : Exception(message)
+    private class Miss(message: String, val absent: Boolean = false) : Exception(message)
+    private class SkipSteps(val additional: Int) : Exception()
+    private class SkipScript(val reason: String, val viaHome: Boolean) : Exception()
+    internal var skippedByRule = false
+        private set
+    private var skippedSteps = 0
+    private var matchedAnyTarget = false
     private class Recover(val mode: FailureMode, val reason: String) : Exception()
     private lateinit var assist: GameAssist
     private lateinit var home: HomeGuard
@@ -171,6 +178,8 @@ class Player(
         }
         var failed = 0
         var blocked = 0
+        var skipped = 0
+        var skippedActions = 0
         gate.begin()
         try {
             queue.forEachIndexed { index, (script, rounds) ->
@@ -181,6 +190,9 @@ class Player(
                     return@forEachIndexed
                 }
                 trace.clear()
+                skippedByRule = false
+                skippedSteps = 0
+                matchedAnyTarget = false
                 lastFrame = null
                 lastFailure = ""
                 failureImage = ""
@@ -209,17 +221,25 @@ class Player(
                     debug?.let {
                         return@withContext if (it.skipped == 0) "调试结束" else "调试结束 · 已手动跳过 ${it.skipped} 步"
                     }
-                    if (!ok) failed++
+                    skippedActions += skippedSteps
+                    if (skippedByRule) skipped++ else if (!ok) failed++
                     onResult(index,ok && confirmed && !unverifiedAction,if(ok) "" else lastFailure,currentStep,failureImage,acted)
-                    record(script, if (ok) "已完成 $rounds 轮" else "已跳过 · $lastFailure")
+                    record(script, if (ok) "已完成 $rounds 轮" + skipSummary(skippedSteps) else "已跳过 · $lastFailure")
                 } catch (done: Finished) {
                     if (!debugging) record(script, done.status)
                     throw done
                 }
             }
-            if (blocked > 0) "已完成 ${queue.size-failed-blocked} 项 · 失败跳过 $failed 项 · 前置未通过 $blocked 项"
-            else if (failed > 0) "已完成 ${queue.size-failed} 项 · 失败跳过 $failed 项"
-            else if (onSegment == null) "已完成 ${queue.single().second} 轮" else "已完成 ${queue.size} 段"
+            val status = when {
+                skipped > 0 -> "已完成 ${queue.size-failed-blocked-skipped} 项 · 超时跳过 $skipped 项" +
+                    (if (failed > 0) " · 失败跳过 $failed 项" else "") +
+                    (if (blocked > 0) " · 前置未通过 $blocked 项" else "")
+                blocked > 0 -> "已完成 ${queue.size-failed-blocked} 项 · 失败跳过 $failed 项 · 前置未通过 $blocked 项"
+                failed > 0 -> "已完成 ${queue.size-failed} 项 · 失败跳过 $failed 项"
+                onSegment == null -> "已完成 ${queue.single().second} 轮"
+                else -> "已完成 ${queue.size} 段"
+            }
+            status + skipSummary(skippedActions)
         } catch (done: Finished) {
             done.status
         } finally {
@@ -231,6 +251,8 @@ class Player(
             vision.releaseWorkBuffers()
         }
     }
+
+    private fun skipSummary(count: Int) = if (count > 0) " · 超时跳过 $count 步" else ""
 
     private fun saveFailure(script: Script, reason: String, privateScreen: Boolean) {
         pausedPoint = null
@@ -249,11 +271,15 @@ class Player(
             confirmed = false
             while (true) {
                 try {
-                    script.steps.forEachIndexed { i, step ->
-                        if (i < (debug?.start ?: 0)) return@forEachIndexed
-                        execute(script,matcher,step,round,i+1,script.steps.getOrNull(i+1))
-                    }
+                    executeSteps(script,matcher,script.steps,round)
                     break
+                } catch (skip: SkipScript) {
+                    checkRunningOrPause()
+                    if (skip.viaHome) restoreHome(script,matcher)
+                    skippedByRule = true
+                    confirmed = false
+                    lastFailure = skip.reason
+                    return false
                 } catch (e: Recover) {
                     checkRunningOrPause()
                     if (e.mode == FailureMode.RESTART) {
@@ -275,6 +301,11 @@ class Player(
             allVerified = allVerified && confirmed
         }
         confirmed = allVerified
+        if (!matchedAnyTarget && skippedSteps > 0) {
+            skippedByRule = true
+            lastFailure = "仅有可选目标，均未出现"
+            return false
+        }
         return true
     }
 
@@ -390,6 +421,32 @@ class Player(
         runCatching { store.saveTrace(script, trace.toList()) }
     }
 
+    /** Every loop iteration or branch owns its cursor. A skip cannot consume a parent step. */
+    private suspend fun executeSteps(
+        script: Script, matcher: FrameMatcher, items: List<Step>, round: Int, parent: Int? = null
+    ) {
+        var i = if (parent == null) debug?.start ?: 0 else 0
+        while (i < items.size) {
+            val index = parent ?: (i + 1)
+            try {
+                execute(script, matcher, items[i], round, index, items.getOrNull(i+1), nested = parent != null)
+                i++
+            } catch (skip: SkipSteps) {
+                val count = minOf(skip.additional + 1, items.size - i)
+                skippedSteps += count
+                confirmed = false
+                reportSkip("目标未出现，跳过 $count 步")
+                i += count
+            }
+        }
+    }
+
+    private fun reportSkip(reason: String) {
+        if (trace.size >= 160) trace.removeFirst()
+        trace.addLast("${System.currentTimeMillis()}\t$currentRound\t$currentStep\tSKIP\t$reason")
+        onProgress(currentRound,currentStep,reason)
+    }
+
     private suspend fun execute(
         script: Script, matcher: FrameMatcher, step: Step, round: Int, index: Int, next: Step?, nested: Boolean = false
     ) {
@@ -434,13 +491,14 @@ class Player(
         when (step.kind) {
             Kind.STOP -> throw Finished("脚本已结束")
             Kind.LOOP -> repeat(step.count) {
-                step.yes.forEachIndexed { i, item -> execute(script, matcher, item, round, index, step.yes.getOrNull(i + 1),nested=true) }
+                executeSteps(script, matcher, step.yes, round, index)
             }
             Kind.IF -> {
                 val hit = perform(script, matcher, step, next = null, inject = false) {}
+                if (!auxiliary) matchedAnyTarget = true
                 val branch = if (hit.positive) step.yes else step.no
                 if (!auxiliary && branch.none { it.enabled }) confirmed = true
-                branch.forEachIndexed { i, item -> execute(script, matcher, item, round, index, branch.getOrNull(i + 1),nested=true) }
+                executeSteps(script, matcher, branch, round, index)
             }
             else -> {
                 val hit = perform(script, matcher, step, next, step.kind != Kind.WAIT_IMAGE && step.kind != Kind.WAIT_TEXT) { phase ->
@@ -448,8 +506,11 @@ class Player(
                     if (trace.size >= 160) trace.removeFirst()
                     trace.addLast("${System.currentTimeMillis()}\t$round\t$index\tRESULT\t$phase")
                 }
-                if (!auxiliary) confirmed = !hit.positive || step.kind == Kind.WAIT_TEXT ||
-                    step.kind == Kind.WAIT_IMAGE || (step.verifyResult && step.resultMarker(next) != null)
+                if (!auxiliary) {
+                    matchedAnyTarget = true
+                    confirmed = !hit.positive || step.kind == Kind.WAIT_TEXT ||
+                        step.kind == Kind.WAIT_IMAGE || (step.verifyResult && step.resultMarker(next) != null)
+                }
             }
         }
     }
@@ -516,12 +577,36 @@ class Player(
                     sent?.watch?.suspendRetries()
                     release()
                     if (auxiliary) throw e
-                    val reason = "${step.name} · ${e.message ?: "服务已断开"}"
+                    var reason = "${step.name} · ${e.message ?: "服务已断开"}"
+                    val targetMiss = !trialRun && e is Miss && sent == null && gate.state == State.RUNNING
+                    if (targetMiss && step.onTimeout.skips) {
+                        // A transition, a late match, and an unconfirmed dispatch are not absence.
+                        val viaHome = step.onTimeout == TimeoutAction.HOME_SKIP
+                        val skipScript = viaHome || step.onTimeout == TimeoutAction.SKIP_SCRIPT
+                        when {
+                            !e.absent -> reason += "，加载中或目标尚未稳定，未自动跳过"
+                            skipScript && unverifiedAction -> reason += "，上次操作待核实，未跳过脚本"
+                            viaHome && !assist.ready -> reason += "，请先在预览中设为主页"
+                            viaHome && risky && !confirmed -> reason += "，未确认前一步结果，无法自动返回主页"
+                            else -> {
+                                pausedPoint = null
+                                failureImage = ""
+                                lastFailure = ""
+                                lines.clear()
+                                if (skipScript) {
+                                    reportSkip(step.onTimeout.title)
+                                    throw SkipScript(reason,viaHome)
+                                }
+                                throw SkipSteps(if (step.onTimeout == TimeoutAction.SKIP_NEXT) step.skipCount else 0)
+                            }
+                        }
+                    }
                     saveFailure(script,reason,e is ManualScreen)
                     if (skipMaintenance && e is ManualScreen && e.maintenance && !acted && sent == null)
                         throw Finished("维护跳过 · $reason")
                     val policy = script.recovery
-                    if (!trialRun && e is Miss && sent == null && gate.state == State.RUNNING) {
+                    if (targetMiss && step.onTimeout == TimeoutAction.STOP) throw Finished("已停止 · $reason")
+                    if (targetMiss && step.onTimeout == TimeoutAction.INHERIT) {
                         if (policy.mode == FailureMode.STOP) throw Finished("已停止 · $reason")
                         if (policy.mode == FailureMode.HOME_SKIP && assist.ready && !unverifiedAction && (!risky || confirmed))
                             throw Recover(policy.mode,reason)
@@ -560,8 +645,11 @@ class Player(
         val deadline = SystemClock.uptimeMillis() + step.timeoutMs
         var loadingUntil = 0L
         val stableObservation = if (!inject && step.stableObservation) StableObservation() else null
+        var absent = false
+        var sawTarget = false
         while (SystemClock.uptimeMillis() < deadline) {
             checkRunning()
+            absent = false
             verify(script)
             val bitmap = capture()
             try {
@@ -581,12 +669,14 @@ class Player(
                 }
                 val now = SystemClock.uptimeMillis()
                 // Manual observations can still explicitly wait for Loading.
-                if ((inject || stableObservation != null) && labels.loading()) {
+                if ((inject || stableObservation != null || step.onTimeout.skips) && labels.loading()) {
                     stableObservation?.observe(null)
                     if (loadingUntil == 0L) progress("等待加载结束")
                     loadingUntil = now + 500
                 } else if (now >= loadingUntil) {
                     val candidate = matched
+                    if (candidate != null) sawTarget = true
+                    absent = !sawTarget && !labels.loading()
                     val hit = if (stableObservation?.observe(candidate?.positive) == false) null else candidate
                     checkRunning()
                     if (SystemClock.uptimeMillis() >= deadline) break
@@ -621,7 +711,9 @@ class Player(
             } finally { bitmap.recycle() }
             pollDelay(cadence,loadingUntil,deadline,verifying = false)
         }
-        throw Miss("等待目标超时")
+        checkRunning()
+        verify(script)
+        throw Miss("等待目标超时",absent)
     }
 
     private fun List<Label>.loading() = any { it.score >= .70f && isLoadingLabel(it.text) }

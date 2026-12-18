@@ -29,6 +29,39 @@ class BatchProgressTest {
         assertThrows(IllegalStateException::class.java) { ledger.forPlan(plan,listOf(script)) }
     }
 
+    @Test fun lookupSkipBlocksOnlyDependentTasksAndRemainsRetryable() {
+        val ledger=DailyLedger(root.root)
+        val parts=plan.parts.toMutableList()
+        parts[1]=parts[1].copy(requiresId=parts[0].id)
+        val flow=plan.copy(parts=parts)
+        val run=ledger.forPlan(flow,listOf(script))
+        ledger.beginBatch(listOf(run))
+        val progress=BatchProgress(ledger,run)
+        progress.begin(0,script,1)
+        progress.end(0,false,"入口未出现",1,"",false,skippedByRule=true)
+        assertFalse(progress.mayBegin(1))
+        assertTrue(progress.mayBegin(2))
+        assertEquals(1,progress.skipped)
+        assertEquals(1,progress.blocked)
+        assertEquals(0,progress.failed)
+        val reopened=DailyLedger(root.root)
+        val saved=reopened.snapshot.value.record(flow,run.date,parts[0])
+        assertEquals(TaskState.SKIPPED,saved?.state)
+        assertEquals("入口未出现",saved?.reason)
+        assertTrue(reopened.forPlan(flow,listOf(script)).items.any { it.part?.id==parts[0].id })
+    }
+
+    @Test fun skipAfterRealActionStillRequiresReview() {
+        val ledger=DailyLedger(root.root)
+        val run=ledger.forPlan(plan,listOf(script))
+        val progress=BatchProgress(ledger,run)
+        progress.begin(0,script,1)
+        progress.end(0,false,"活动入口未出现",2,"",true,skippedByRule=true)
+        assertEquals(TaskState.REVIEW,ledger.snapshot.value.records.single().state)
+        assertEquals(1,progress.review)
+        assertEquals(0,progress.verified)
+    }
+
     @Test fun interruptedObservationCannotRepeatUntilManuallyResolved() {
         val ledger=DailyLedger(root.root)
         val run=ledger.forPlan(plan,listOf(script))

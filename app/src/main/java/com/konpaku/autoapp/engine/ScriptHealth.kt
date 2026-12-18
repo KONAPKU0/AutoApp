@@ -88,6 +88,7 @@ internal fun Script.audit(exists: (String) -> Boolean): ScriptAudit {
     val last = steps.indexOfLast { it.enabled }
     fun hasProof(items:List<Step>):Boolean {
         val end = items.lastOrNull { it.enabled } ?: return false
+        if (end.onTimeout.skips) return false
         return when (end.kind) {
             Kind.WAIT_TEXT, Kind.WAIT_IMAGE -> true
             Kind.IF -> hasProof(end.yes) && hasProof(end.no)

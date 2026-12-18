@@ -13,6 +13,8 @@ internal class BatchProgress(val ledger: DailyLedger, val run: BatchRun) {
         private set
     var blocked = 0
         private set
+    var skipped = 0
+        private set
     private val parts = run.plan.parts.associateBy { it.id }
     private val scheduled = run.items.mapNotNull { it.part?.id }.toSet()
 
@@ -48,12 +50,17 @@ internal class BatchProgress(val ledger: DailyLedger, val run: BatchRun) {
     fun step(number: Int) {
         if (open) ledger.updateStep(run,current,number)
     }
-    fun end(index: Int, confirmed: Boolean, failure: String, step: Int, image: String, acted: Boolean) {
+    fun end(index: Int, confirmed: Boolean, failure: String, step: Int, image: String, acted: Boolean,
+            skippedByRule: Boolean = false) {
         check(current == index && open)
         when {
             confirmed && failure.isBlank() -> {
                 ledger.finish(run,index,true,step=step)
                 verified++
+            }
+            skippedByRule && !acted -> {
+                ledger.mark(run,index,TaskState.SKIPPED,failure,step,image,lookupOnly=true)
+                skipped++
             }
             failure.isNotEmpty() && !acted -> {
                 ledger.mark(run,index,TaskState.FAILED,failure,step,image)
@@ -70,6 +77,7 @@ internal class BatchProgress(val ledger: DailyLedger, val run: BatchRun) {
         if (open) end(current,false,reason,0,image,!safeFailure)
     }
     fun summary(): String = listOfNotNull("已验证 $verified 项",
+        if (skipped>0) "超时跳过 $skipped 项" else null,
         if (blocked>0) "前置未通过 $blocked 项" else null,
         if (failed>0) "失败 $failed 项" else null,
         if (review>0) "待核实 $review 项" else null).joinToString(" · ")

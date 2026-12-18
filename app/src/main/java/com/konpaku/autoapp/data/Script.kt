@@ -26,6 +26,20 @@ data class Script(
 @Serializable
 enum class Kind { TAP, LONG_PRESS, SWIPE, TRACE, WAIT_IMAGE, TAP_IMAGE, WAIT_TEXT, TAP_TEXT, IF, LOOP, STOP }
 
+/** Only applies to looking up a target before dispatch. A pending action must be verified. */
+@Serializable
+enum class TimeoutAction(val title: String) {
+    INHERIT("遵循脚本设置"),
+    PAUSE("暂停等待处理"),
+    SKIP_STEP("跳过当前步骤"),
+    SKIP_NEXT("跳过当前及后续 N 步"),
+    SKIP_SCRIPT("跳过当前脚本"),
+    HOME_SKIP("返回主页后跳过当前脚本"),
+    STOP("停止整个流程");
+
+    val skips: Boolean get() = this == SKIP_STEP || this == SKIP_NEXT || this == SKIP_SCRIPT || this == HOME_SKIP
+}
+
 /** Relative time since the first DOWN in this gesture. Actions use Android DOWN/UP/MOVE. */
 @Serializable
 data class Point(val action: Int, val x: Int, val y: Int, val contact: Int, val atMs: Long)
@@ -93,4 +107,7 @@ data class Step(
     val manual: Boolean = false,
     val frames: List<String> = emptyList(),
     val enhance: Enhancement = Enhancement(),
+    val onTimeout: TimeoutAction = TimeoutAction.INHERIT,
+    // Number of additional sibling positions, including disabled ones, never outside this block.
+    val skipCount: Int = 1,
 )

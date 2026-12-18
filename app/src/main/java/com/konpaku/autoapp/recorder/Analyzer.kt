@@ -7,6 +7,7 @@ import com.konpaku.autoapp.data.Kind
 import com.konpaku.autoapp.data.Region
 import com.konpaku.autoapp.data.Script
 import com.konpaku.autoapp.data.Step
+import com.konpaku.autoapp.data.TimeoutAction
 import com.konpaku.autoapp.data.Store
 import com.konpaku.autoapp.engine.isTap
 import com.konpaku.autoapp.engine.resultMarker
@@ -38,7 +39,8 @@ class Analyzer(private val vision: Vision, private val store: Store) {
         raw.copy(steps = raw.steps.mapIndexed { index, step ->
             ensureActive()
             if (!step.enabled) return@mapIndexed step
-            val needsTarget = optimizeTargets && !step.manual && step.kind == Kind.TAP
+            val canOptimize = optimizeTargets && !step.manual && step.onTimeout == TimeoutAction.INHERIT
+            val needsTarget = canOptimize && step.kind == Kind.TAP
             val infer = step.kind.isTap() && step.verifyResult &&
                 step.resultMarker(raw.steps.getOrNull(index + 1)) == null
             if (step.before.isBlank() || (!needsTarget && !infer)) return@mapIndexed step
@@ -53,7 +55,7 @@ class Analyzer(private val vision: Vision, private val store: Store) {
                 // A slow response is reflected by the gap *after* this tap, before the next one.
                 // Only raise timeouts when generating a script, never while filling an edited one.
                 val gap = raw.steps.getOrNull(index + 1)
-                    ?.takeIf { optimizeTargets && !step.manual && OutcomeExtractor.follows(step, it) }?.delayMs ?: 0L
+                    ?.takeIf { canOptimize && OutcomeExtractor.follows(step, it) }?.delayMs ?: 0L
                 target.copy(outcome = result, timeoutMs = maxOf(target.timeoutMs, gap.coerceIn(0L, 1_800_000L) * 2))
             } finally {
                 frame.recycle()
