@@ -5,6 +5,7 @@ import android.os.SystemClock
 import com.konpaku.autoapp.ai.AssistOptions
 import com.konpaku.autoapp.vision.Vision
 import com.konpaku.autoapp.data.Game
+import com.konpaku.autoapp.data.ReviewSource
 import com.konpaku.autoapp.data.Script
 import com.konpaku.autoapp.data.Step
 import com.konpaku.autoapp.data.Store
@@ -128,7 +129,7 @@ class Recorder(
     fun pause() {
         accepting = false
         epoch++
-        advisor?.clear()
+        advisor?.clear(ReviewSource.PAUSE)
         prior = null
         beforePrior = null
         completeAfter()

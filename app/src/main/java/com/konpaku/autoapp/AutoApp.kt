@@ -178,7 +178,7 @@ class AutoApp : Application() {
         if (recorder == null) addRecordingAsLaunch = null
     }
     fun save(s: Script) { store.save(s); refresh(); editing = s }
-    fun saveEdit(s: Script,history: Int = 0) {
+    fun saveEdit(s: Script,history: Int = 0, onSaved: (() -> Unit)? = null) {
         if (active) return
         task("保存脚本") {
             val old = editing?.takeIf { it.id == s.id }
@@ -189,7 +189,10 @@ class AutoApp : Application() {
             withContext(Dispatchers.IO) { store.save(s) }
             if (old != null) edits.record(old,s,history)
             refresh()
-            if (editing?.id == s.id) editing = s
+            if (editing?.id == s.id) {
+                editing = s
+                onSaved?.invoke()
+            }
         }
     }
     internal fun bulk(script: Script, selected: Set<Int>, command: String, at: Int, name: String,
@@ -537,8 +540,10 @@ class AutoApp : Application() {
                     else draft.copy(parts = draft.parts + FlowPart(raw.id))
                 screen = "编排流程"
                 notice = "「${raw.name}」已独立保存，请保存流程以保留新顺序"
-                try { analyzeRaw(raw) } finally { editing = null }
-                renameRecorded = raw.id
+                try { analyzeRaw(raw) } finally {
+                    editing = null
+                    renameRecorded = raw.id
+                }
             } else {
                 recentRecordingId = raw.id
                 openEditor(raw)

@@ -123,6 +123,35 @@ class StepTimeoutPlaybackTest {
         assertEquals(0, screen.downs)
     }
 
+    @Test fun jumpSurvivesAnInsertedStepAndReportsTheActualDestination() = playback {
+        val gate = missing(TimeoutAction.JUMP).copy(jumpBy = 2)
+        val revised = script(gate, forbidden, home).insertSteps(1, 0, listOf(button))
+        store.save(revised)
+        player().play(store.scripts().single())
+        assertReachedHome()
+        assertTrue(visits.toString(), visits.any { "跳转至本层第 4 步" in it })
+        assertEquals(0, screen.downs)
+    }
+
+    @Test fun jumpsStayWithinTheCurrentBranchOnEveryIteration() = playback {
+        val gate = missing(TimeoutAction.JUMP).copy(jumpBy = 2)
+        val checkpoint = home.copy(name = "分支结束")
+        val branch = Step("判断", Kind.IF, text = "HOME", otherwiseText = "CLOSED",
+            yes = listOf(gate, forbidden, checkpoint), no = listOf(forbidden))
+        player().play(script(Step("循环", Kind.LOOP, count = 2, yes = listOf(branch)), home))
+        assertReachedHome()
+        assertEquals(2, visits.count { it == checkpoint.name })
+    }
+
+    @Test fun deletingTheDestinationPausesOnTimeoutWithoutExecutingTheReplacement() = playback {
+        val gate = missing(TimeoutAction.JUMP).copy(jumpBy = 2)
+        val revised = script(gate, forbidden, home, button).changeSelected(setOf(2)) { null }
+        player().play(revised)
+        assertTrue(pauses.toString(), pauses.single().contains("跳转目标已失效"))
+        assertEquals(0, screen.downs)
+        assertTrue(forbidden.name !in visits)
+    }
+
     @Test fun skipInBranchCannotEscapeToTheParentLoopOrNextIteration() = playback {
         val optional = missing(TimeoutAction.SKIP_NEXT).copy(skipCount = 999)
         val condition = Step("判断主页", Kind.IF, text = "HOME", otherwiseText = "CLOSED",

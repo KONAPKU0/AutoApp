@@ -7,6 +7,7 @@ import com.konpaku.autoapp.recorder.*
 import com.konpaku.autoapp.vision.Label
 import com.konpaku.autoapp.vision.LineCache
 import com.konpaku.autoapp.vision.Vision
+import java.security.MessageDigest
 import kotlinx.coroutines.*
 
 /** A local, read-only test of recorded evidence, independent of the player and device. */
@@ -14,12 +15,75 @@ internal class OfflineReview(
     private val script: Script,
     private val store: Store,
     vision: Vision,
+    private val cache: Cache? = null,
 ) {
     private val matcher = FrameMatcher(script, store, vision, LineCache())
     private val extractor = OutcomeExtractor(script, store, vision)
 
+    /** Owned by one review screen. Keep raw inspection results only, never bitmaps or an applicable plan. */
+    class Cache {
+        private data class Inputs(
+            val id: String, val game: Game, val previous: Step?, val step: Step, val next: Step?,
+            val proposal: RecordingProposal?, val suggest: Boolean, val assets: Map<String, List<Byte>>,
+        )
+        private val rows = mutableMapOf<Int, Pair<Inputs, ReviewItem>>()
+        private var generation = 0L
+
+        internal inner class Pass(private val script: Script, private val store: Store) {
+            private val token = synchronized(this@Cache) { ++generation }
+            private val hashes = mutableMapOf<String, List<Byte>>()
+            private val buffer = ByteArray(32 * 1024)
+
+            // A saved edit can replace a template under exactly the same filename. Hash once per pass.
+            private fun fingerprint(name: String) = hashes.getOrPut(name) {
+                runCatching {
+                    val digest = MessageDigest.getInstance("SHA-256")
+                    store.file(script, name).inputStream().use { input ->
+                        while (true) {
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            digest.update(buffer, 0, n)
+                        }
+                    }
+                    digest.digest().toList()
+                }.getOrDefault(emptyList())
+            }
+
+            suspend fun check(
+                index: Int, proposal: RecordingProposal?, suggest: Boolean, inspect: suspend () -> ReviewItem,
+            ): ReviewItem {
+                // A wait can borrow the previous result. A tap can borrow the next frame or wait marker.
+                val previous = script.steps.getOrNull(index - 1)
+                val step = script.steps[index]
+                val next = script.steps.getOrNull(index + 1)
+                val assets = mutableMapOf<String, List<Byte>>()
+                fun collect(item: Step) {
+                    val result = item.outcome
+                    val names = listOfNotNull(item.before, item.after, item.image, item.otherwiseImage,
+                        item.alternate?.image, result?.image, result?.alternate?.image) + item.frames +
+                        (item.variants + result?.variants.orEmpty()).map { it.image } +
+                        item.reviewHint?.choices.orEmpty().map { it.image }
+                    for (name in names) if (name.isNotBlank()) assets[name] = fingerprint(name)
+                    item.yes.forEach(::collect)
+                    item.no.forEach(::collect)
+                }
+                listOfNotNull(previous, step, next).forEach(::collect)
+                if (assets.values.any { it.isEmpty() }) return inspect()
+                val inputs = Inputs(script.id, script.game, previous, step, next, proposal, suggest, assets)
+                synchronized(this@Cache) { rows[index] }?.let { if (it.first == inputs) return it.second }
+                val row = inspect()
+                currentCoroutineContext().ensureActive()
+                synchronized(this@Cache) {
+                    if (token == generation) rows[index] = inputs to row
+                }
+                return row
+            }
+        }
+    }
+
     suspend fun run(report: suspend (ReviewItem) -> Unit): RecordingPlan = withContext(Dispatchers.Default) {
         fun exists(name: String) = runCatching { store.file(script, name).length() > 0L }.getOrDefault(false)
+        val pass = cache?.Pass(script, store)
         val audit = script.audit(::exists)
         val original = script.recordingPlan(store.raw(script), ::exists)
         val proposals = original.proposals.associateBy { it.index }
@@ -28,7 +92,10 @@ internal class OfflineReview(
         for ((index, step) in script.steps.withIndex()) {
             ensureActive()
             val issues = audit.issues.filter { it.index == index }
-            val row = inspect(script, index, proposals[index], !blocked && step.enabled && !step.manual)
+            val suggest = !blocked && step.enabled && !step.manual && step.reviewHint == null
+            val proposal = proposals[index]?.takeIf { suggest }
+            suspend fun scan() = inspect(script, index, proposal, suggest)
+            val row = pass?.check(index, proposal, suggest, ::scan) ?: scan()
             val checked = if (issues.isEmpty() || !step.enabled) row else row.copy(
                 detail = (listOf(row.detail) + issues.map { it.reason }).distinct().joinToString("\n"),
                 status = if (issues.any { it.blocking }) ReviewStatus.PROBLEM else maxOf(ReviewStatus.INCOMPLETE, row.status),
@@ -40,6 +107,18 @@ internal class OfflineReview(
         }
         ensureActive()
         script.reviewPlan(rows, original)
+    }
+
+    /** Test only the selected positions, preserving their real siblings and recorded evidence.
+     * Never infer or apply a new rule during an explicit test of the current rules. */
+    suspend fun testSelection(indices: Set<Int>, report: suspend (ReviewItem) -> Unit) = withContext(Dispatchers.Default) {
+        require(indices.isNotEmpty() && indices.all { it in script.steps.indices }) { "请重新选择要试识别的步骤" }
+        for (i in indices.sorted()) {
+            ensureActive()
+            val row = inspect(script, i)
+            ensureActive()
+            report(row)
+        }
     }
 
     private suspend fun inspect(
@@ -67,16 +146,17 @@ internal class OfflineReview(
             ReviewItem(i, ReviewStatus.PROBLEM, e.message ?: "图片检查失败")
         }.copy(before = before, after = after)
         if (step.kind != Kind.LOOP && step.kind != Kind.IF) return own
-        val children = mutableListOf<ReviewItem>()
-        for (items in listOf(step.yes, step.no)) {
+        val children = mutableListOf<ChildReview>()
+        for (positive in listOf(true, false)) {
+            val items = if (positive) step.yes else step.no
             val nested = group.copy(steps = items)
-            for (j in items.indices) children += inspect(nested, j)
+            for (j in items.indices) children += ChildReview(positive, inspect(nested, j))
         }
-        val flagged = children.filter { it.status >= ReviewStatus.INCOMPLETE }
+        val flagged = children.filter { it.item.status >= ReviewStatus.INCOMPLETE }
         val summary = if (flagged.isEmpty()) "子步骤检查完毕" else
-            "${flagged.size} 个子步骤待核对 · ${flagged.first().detail}"
-        return own.copy(detail = own.detail + "\n" + summary, status = maxOf(own.status,
-            children.maxOfOrNull { it.status } ?: ReviewStatus.SKIPPED))
+            "${flagged.size} 个子步骤待核对，展开可逐项编辑"
+        return own.copy(detail = own.detail + "\n" + summary, children = children, status = maxOf(own.status,
+            children.maxOfOrNull { it.item.status } ?: ReviewStatus.SKIPPED))
     }
 
     private suspend fun validate(

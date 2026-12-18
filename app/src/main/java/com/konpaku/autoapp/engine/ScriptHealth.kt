@@ -66,6 +66,7 @@ internal fun Script.audit(exists: (String) -> Boolean): ScriptAudit {
             if (!step.enabled) return@forEachIndexed
             val index = parent ?: i
             fun warn(text:String, bad:Boolean=false) { issues += HealthIssue(index,text,bad) }
+            if (step.lostJump) warn("「${step.name}」原跳转目标失效，超时将暂停，请重新设置")
             val result = step.resultMarker(items.getOrNull(i+1))
             val variants = step.variants + step.outcome?.variants.orEmpty()
             variants.forEach { states.putIfAbsent(it.image,index) }

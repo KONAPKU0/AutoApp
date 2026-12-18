@@ -96,8 +96,9 @@ internal class DebugRun(
             region=replacement.region,threshold=replacement.threshold,fuzzy=replacement.fuzzy,
             templateBox=replacement.templateBox,x=replacement.x,y=replacement.y,
             enhance=replacement.enhance,manual=true,allowRetry=old.allowRetry && replacement.allowRetry,
+            reviewHint=null,
             alternate=old.alternate.takeIf { replacement.kind==Kind.WAIT_IMAGE })
-        require(target == replacement.copy(manual=true)) { "调试中仅可修改目标和识别设置，其他改动请在停止后保存" }
+        require(target == replacement.copy(manual=true,reviewHint=null)) { "调试中仅可修改目标和识别设置，其他改动请在停止后保存" }
         return script.copy(steps=script.steps.toMutableList().apply { set(expected.index,target) })
             .also { checkScript(it,1,null) }
     }

@@ -33,11 +33,13 @@ enum class TimeoutAction(val title: String) {
     PAUSE("暂停等待处理"),
     SKIP_STEP("跳过当前步骤"),
     SKIP_NEXT("跳过当前及后续 N 步"),
+    JUMP("跳转至指定步骤"),
     SKIP_SCRIPT("跳过当前脚本"),
     HOME_SKIP("返回主页后跳过当前脚本"),
     STOP("停止整个流程");
 
-    val skips: Boolean get() = this == SKIP_STEP || this == SKIP_NEXT || this == SKIP_SCRIPT || this == HOME_SKIP
+    val skips: Boolean get() = this == SKIP_STEP || this == SKIP_NEXT || this == JUMP ||
+        this == SKIP_SCRIPT || this == HOME_SKIP
 }
 
 /** Relative time since the first DOWN in this gesture. Actions use Android DOWN/UP/MOVE. */
@@ -110,4 +112,10 @@ data class Step(
     val onTimeout: TimeoutAction = TimeoutAction.INHERIT,
     // Number of additional sibling positions, including disabled ones, never outside this block.
     val skipCount: Int = 1,
+    // Forward distance to a sibling. Structural edits remap the original destination.
+    val jumpBy: Int = 0,
+    val lostJump: Boolean = false,
+    // Review metadata never supplies playback actions.
+    val reviewHint: ReviewHint? = null,
+    val aiNote: AiNote? = null,
 )

@@ -37,6 +37,11 @@ import com.konpaku.autoapp.data.Step
 import com.konpaku.autoapp.data.TimeoutAction
 import com.konpaku.autoapp.data.move
 import com.konpaku.autoapp.data.changeSelected
+import com.konpaku.autoapp.data.deferredReviews
+import com.konpaku.autoapp.data.StepAddress
+import com.konpaku.autoapp.data.duplicateStep
+import com.konpaku.autoapp.data.nextAfter
+import com.konpaku.autoapp.data.replaceSibling
 import com.konpaku.autoapp.data.validPair
 import com.konpaku.autoapp.engine.isTap
 import com.konpaku.autoapp.engine.resultMarker
@@ -53,11 +58,25 @@ fun Editor(host: AutoApp, script: Script) {
     val ready = host.busy.isBlank() && !host.active
     val usedBy = host.flows.filter { it.uses(script.id) }
     var dialog by rememberSaveable(script.id) { mutableStateOf("") }
+    var reviewing by rememberSaveable(script.id) { mutableStateOf(false) }
+    var batch by rememberSaveable(script.id) { mutableStateOf<IntArray?>(null) }
+    var bulkSelection by rememberSaveable(script.id) { mutableStateOf<IntArray?>(null) }
+    var location by rememberSaveable(script.id) { mutableStateOf<StepAddress?>(null) }
+    var reidentify by rememberSaveable(script.id) { mutableStateOf(false) }
+    fun openAt(address: StepAddress, compare: Boolean) {
+        location = address
+        reidentify = compare
+        dialog = "detail"
+    }
+    val pending = remember(script) { script.deferredReviews() }
+    val selected = remember(batch) { batch?.toSet() }
+    val queue = remember(pending, selected) { pending.filter { selected == null || it.index in selected } }
+    val pendingIndices = remember(pending) { pending.mapTo(mutableSetOf()) { it.index } }
     var index by rememberSaveable(script.id) { mutableIntStateOf(-1) }
     LaunchedEffect(ready,script.id,host.reviewAfterRecording) {
         if (ready && host.reviewAfterRecording == script.id) {
             host.reviewAfterRecording = null
-            dialog = "review"
+            reviewing = true
         }
     }
     var rounds by rememberSaveable(script.id) { mutableIntStateOf(1) }
@@ -96,7 +115,7 @@ fun Editor(host: AutoApp, script: Script) {
     fun update(i: Int, step: Step) {
         val modified = script.steps.toMutableList().apply { this[i] = step }
         if (usedBy.isNotEmpty() && modified.none { it.enabled }) host.notice = "流程中的脚本至少启用一个步骤"
-        else host.saveEdit(script.copy(steps = modified))
+        else host.saveEdit(script.replaceSibling(i, step))
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -148,7 +167,7 @@ fun Editor(host: AutoApp, script: Script) {
                             }
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            TextButton({ index = -1; dialog = "bulk" }, enabled = ready) { Text("多选与粘贴") }
+                            TextButton({ index = -1; bulkSelection = null; dialog = "bulk" }, enabled = ready) { Text("多选与粘贴") }
                             val undo = host.edits.undo(script)
                             val redo = host.edits.redo(script)
                             TextButton({ if (undo != null) host.saveEdit(undo,-1) else dialog = "undo" },
@@ -156,7 +175,9 @@ fun Editor(host: AutoApp, script: Script) {
                             TextButton({ redo?.let { host.saveEdit(it,1) } }, enabled = ready && redo != null) { Text("重做") }
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            FilledTonalButton(onClick = { dialog = "review" }, enabled = ready) { Text("集中检查") }
+                            FilledTonalButton(onClick = { reviewing = true }, enabled = ready) {
+                                Text(if (pending.isEmpty()) "集中检查" else "集中检查 · 待办 ${pending.size}")
+                            }
                             FilledTonalButton(onClick = { dialog = "debug" }, enabled = ready) { Text("断点调试") }
                         }
                         TextButton(modifier = Modifier.fillMaxWidth(), onClick = { tools = !tools }) {
@@ -216,13 +237,15 @@ fun Editor(host: AutoApp, script: Script) {
                         Column(Modifier.weight(1f).alpha(if (step.enabled) 1f else .6f)) {
                             Text((if (step.enabled) "" else "已停用 · ") + step.name, maxLines = 2, overflow = TextOverflow.Ellipsis,
                                 style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            if (i in pendingIndices) Text("稍后处理 · 见集中检查",
+                                style = MaterialTheme.typography.labelMedium, color = colors.tertiary)
                             Spacer(Modifier.height(5.dp))
                             Text("${step.kind.caption()}  ·  延时 ${step.delayMs} ms" +
                                 if (step.stableObservation) "  ·  连续核对" else "",
                                 style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                             if (step.kind.canTimeOut && step.onTimeout != TimeoutAction.INHERIT) {
-                                Text(step.timeoutSummary(), style = MaterialTheme.typography.labelMedium,
-                                    color = colors.primary)
+                                Text(step.timeoutSummary(script.steps, i), style = MaterialTheme.typography.labelMedium,
+                                    color = if (step.lostJump) colors.error else colors.primary)
                             }
                             if (step.kind.isTap()) {
                                 val marker = markers[i]
@@ -245,9 +268,8 @@ fun Editor(host: AutoApp, script: Script) {
                             index = i
                             when (command) {
                                 "toggle" -> update(i, step.copy(enabled = !step.enabled))
-                                "copy" -> host.saveEdit(script.copy(steps = script.steps.toMutableList().apply {
-                                    add(i + 1, step.copy(name = step.name + " 副本", enabled = false))
-                                }))
+                                "copy" -> host.saveEdit(script.duplicateStep(i))
+                                "bulk" -> { bulkSelection = null; dialog = command }
                                 "insert" -> host.recordEdit(script, i, 0)
                                 "up" -> host.saveEdit(script.move(i, i - 1))
                                 "down" -> host.saveEdit(script.move(i, i + 1))
@@ -255,6 +277,9 @@ fun Editor(host: AutoApp, script: Script) {
                             }
                         }
                     }
+                }
+                if (step.kind == Kind.IF || step.kind == Kind.LOOP) {
+                    ChildSteps(host, script, StepAddress(i), ready, edit = ::openAt)
                 }
             }
         }
@@ -272,6 +297,18 @@ fun Editor(host: AutoApp, script: Script) {
             }
         }
     }
+    // Keep the review underneath the step dialog, including while the edit is being saved.
+    if (reviewing) RecordingReview(host, script, queue, selected, close = {
+        reviewing = false
+        if (batch != null) {
+            bulkSelection = batch
+            batch = null
+            dialog = "bulk"
+        } else if (host.draftFlow?.uses(script.id) == true) {
+            host.editing = null
+            host.screen = "编排流程"
+        }
+    }, edit = ::openAt, update = ::update)
     if (!ready) return
     val dismiss = { dialog = "" }
     when (dialog) {
@@ -279,8 +316,11 @@ fun Editor(host: AutoApp, script: Script) {
             dismiss()
             host.debug(script,stops,start)
         }
-        "review" -> RecordingReview(host,script,dismiss) { i -> index = i; dialog = "step" }
-        "bulk" -> BulkEdit(host,script,index,dismiss)
+        "bulk" -> BulkEdit(host, script, index, bulkSelection, dismiss) { indices ->
+            batch = indices.sorted().toIntArray()
+            dialog = ""
+            reviewing = true
+        }
         "until", "extend" -> {
             val extend = dialog == "extend"
             AlertDialog(onDismissRequest = dismiss, title = { Text(if (extend) "运行到这里并续录" else "运行到这里") },
@@ -307,15 +347,47 @@ fun Editor(host: AutoApp, script: Script) {
                 dismissButton = { TextButton(onClick = dismiss) { Text("取消") } })
         }
         "timeout" -> script.steps.getOrNull(index)?.let { step ->
-            TimeoutDialog(step, "第 ${index + 1} 步", script.recovery.mode, script.steps.lastIndex - index, dismiss) {
+            TimeoutDialog(step, "第 ${index + 1} 步", script.recovery.mode, script.steps, index, dismiss) {
                 if (it != step) update(index, it)
             }
         }
-        "step" -> script.steps.getOrNull(index)?.let { step ->
-            EditAction(host, script, markers[index], index, dismiss, onDelete = { dialog = "drop" }) { updated ->
-                update(index, updated)
+        "step", "detail" -> {
+            val address = if (dialog == "step") StepAddress(index) else location ?: return
+            val block = address.block(script)
+            val row = address.index
+            val current = block.steps.getOrNull(row) ?: return
+            val marker = current.resultMarker(block.steps.getOrNull(row + 1)?.takeIf { it.enabled })
+            val follow = queue.nextAfter(address)
+            val process: ((Step) -> Unit)? = if (!reviewing || current.reviewHint == null) null else { edited ->
+                val saved = address.replace(script, edited.copy(reviewHint = null))
                 dismiss()
+                host.saveEdit(saved) {
+                    if (follow != null && reviewing) openAt(follow, false)
+                }
             }
+            val remove: (() -> Unit)? = when {
+                address.parent != null -> if (block.steps.size > 1) ({ dialog = "removeChild" }) else null
+                batch != null -> null
+                else -> ({ index = row; dialog = "drop" })
+            }
+            key(address) {
+                EditAction(host, block, marker, row, dismiss, remove, address.label(script),
+                    dialog == "detail" && reidentify, process, follow != null) { updated ->
+                    if (address.parent == null) update(row, updated)
+                    else host.saveEdit(address.replace(script, updated))
+                    dismiss()
+                }
+            }
+        }
+        "removeChild" -> location?.let { address ->
+            AlertDialog(onDismissRequest = dismiss,
+                title = { Text("删除子步骤") },
+                text = { Text("${address.label(script)} · ${address.step(script).name}") },
+                dismissButton = { TextButton(onClick = dismiss) { Text("取消") } },
+                confirmButton = { TextButton(onClick = {
+                    host.saveEdit(address.removeChild(script))
+                    dismiss()
+                }) { Text("删除") } })
         }
         "history", "undo" -> Versions(host, script, dialog == "undo", dismiss)
         "replace", "condition" -> EditRange(host, script, index, dialog == "condition", dismiss)
@@ -378,7 +450,7 @@ private fun StepImage(host: AutoApp, script: Script, step: Step, index: Int) {
     }
 }
 
-private fun Kind.caption() = when (this) {
+internal fun Kind.caption() = when (this) {
     Kind.TAP -> "点击"
     Kind.LONG_PRESS -> "长按"
     Kind.SWIPE -> "滑动"
@@ -394,10 +466,12 @@ private fun Kind.caption() = when (this) {
 
 @Composable
 private fun EditAction(host: AutoApp, script: Script, originalMarker: Outcome?, index: Int, dismiss: () -> Unit,
-                       onDelete: () -> Unit, onSave: (Step) -> Unit) {
+                       onDelete: (() -> Unit)?, position: String, reidentify: Boolean, process: ((Step) -> Unit)?,
+                       hasNext: Boolean, onSave: (Step) -> Unit) {
     val step = script.steps[index]
     if (step.kind.isTap() || step.kind == Kind.WAIT_IMAGE || step.kind == Kind.WAIT_TEXT) {
-        RecognitionEditor(host, script, index, originalMarker, dismiss, onDelete, onSave)
+        RecognitionEditor(host, script, index, originalMarker, dismiss, onDelete, onSave,
+            position = position, reidentify = reidentify, process = process, hasNext = hasNext)
         return
     }
     var threshold by remember { mutableFloatStateOf(step.threshold) }
@@ -415,7 +489,7 @@ private fun EditAction(host: AutoApp, script: Script, originalMarker: Outcome?, 
     val validNumbers = name.isNotBlank() && (delay.toLongOrNull() ?: -1L) in 0..3_600_000L &&
         (count.toIntOrNull() ?: 0) in 1..999
     AlertDialog(onDismissRequest = dismiss,
-        title = { Text("第 ${index + 1} 步 · ${step.kind.caption()}") },
+        title = { Text("$position · ${step.kind.caption()}") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 StepImages(host, script, index, originalMarker) { _, _ -> }
@@ -424,7 +498,7 @@ private fun EditAction(host: AutoApp, script: Script, originalMarker: Outcome?, 
                 if (step.kind == Kind.LOOP) {
                     NumberField("重复次数", count) { count = it }
                 } else if (step.kind.canTimeOut) {
-                    TimeoutControls(timeout, script.recovery.mode, script.steps.lastIndex - index) { timeout = it }
+                    TimeoutControls(timeout, script.recovery.mode, script.steps, index) { timeout = it }
                 }
                 if (!validNumbers) Text("名称不能为空。延时可为 0，不超过一小时。循环最多 999 次。", color = MaterialTheme.colorScheme.error)
 
@@ -449,7 +523,7 @@ private fun EditAction(host: AutoApp, script: Script, originalMarker: Outcome?, 
                     TextButton(onClick = { advanced = !advanced }) { Text("进阶识别设置") }
                     if (advanced) Threshold("目标图片相似度", threshold) { threshold = it }
                 }
-                TextButton(onClick = onDelete) {
+                if (onDelete != null) TextButton(onClick = onDelete) {
                     Icon(Icons.Default.Delete, null, tint = MaterialTheme.colorScheme.error)
                     Spacer(Modifier.width(6.dp))
                     Text("删除步骤", color = MaterialTheme.colorScheme.error)

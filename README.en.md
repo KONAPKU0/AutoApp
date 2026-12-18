@@ -6,11 +6,25 @@ AutoApp records and replays Android game routines on a virtual display. Record s
 
 **Android 10+ · ARM64 · Requires [Shizuku](https://shizuku.rikka.app/) · Simplified Chinese interface**
 
-## 2.1 · Optional steps and timeout actions
+## 2.2 · Review and editing
+
+Tap **稍后处理** (Review later) while recording. The hint, text candidates and image templates stay with the step. Open **集中检查 → 稍后处理** to choose a candidate directly or edit the step. Saving or canceling an edit returns to Review. **保存并处理下一项** marks the current item resolved even if the target is unchanged, then opens the next one. For recordings made inside a flow, closing the review returns to the flow draft. Hints already discarded by older versions cannot be recovered.
+
+| Goal | Where to go |
+| --- | --- |
+| Catch missed hints | In Settings, enable live analysis and **自动收集未处理的低可信度提示**. This optional setting is off by default. Collected hints show why they were saved. Explicitly ignored hints stay dismissed. |
+| Recheck a target | Choose **重新识别此步** in a tap or wait step. Compare the current rule with matching text, enhanced OCR and image candidates on the same frame. You can also choose a screenshot with the same resolution. Selecting a candidate updates the draft until you save. |
+| Fix a nested action | Expand **展开子步骤** in the editor or review and choose **编辑子步骤** at the correct branch or loop path. |
+| Test several edits | Select steps under **多选与粘贴** and choose **批量试识别**. The test checks recorded frames in their original context, including nested steps, without touching the game. |
+| Revisit AI guidance | Saved notes stay with each step across restarts, renames and reordering. Changes to a target or result mark its note as outdated. Notes are included in script backups and can be read offline. |
+
+## Optional steps and timeout actions
 
 For an occasional announcement, record the close button as a step. Choose **⋮ → 超时处理 → 可选步骤** (Optional step), select **3 秒** and save. AutoApp clicks the button when present and moves on when the lookup times out. Check for the home screen in the following step. The same controls appear in step settings and in **子步骤超时处理** for actions inside branches and loops.
 
-Each lookup can inherit the script policy (the default for existing 2.0 scripts), pause, skip the current step, skip it plus the next N positions, skip the remaining script and rounds, verify home before skipping the script, or stop the whole run. N includes disabled positions and stops at the current block boundary. Direct script skips leave the game on its current page, so check where the next script starts.
+Each lookup can inherit the script policy, pause, skip the current step, skip it plus the next N positions, jump to a specific step, skip the remaining script and rounds, verify home before skipping the script, or stop the whole run. N includes disabled positions and stops at the current block boundary. Direct script skips leave the game on its current page, so check where the next script starts.
+
+**跳转至指定步骤** selects an enabled step later in the same block. The editor shows the destination and adjusts jumps and skip counts when you insert or reorder steps or apply review suggestions. If the target is removed, disabled, moved ahead of the source or moved outside the block, the timeout action changes to pause with a warning. Select a new destination or confirm the pause.
 
 Automatic skips apply only to missing targets. Loading, login checks, and uncertain results after a tap still require attention. Single-step tests and debugging pause for inspection. A wait with its own policy runs independently of the preceding tap. Set an explicit result marker on that tap if necessary. A skipped script cannot satisfy a dependency.
 

@@ -20,11 +20,14 @@ import kotlinx.coroutines.*
 @Composable
 internal fun RecognitionEditor(
     host: AutoApp, script: Script, index: Int, marker: Outcome?, dismiss: () -> Unit,
-    onDelete: () -> Unit, onSave: (Step) -> Unit, repair: (suspend (Step) -> Unit)? = null
+    onDelete: (() -> Unit)?, onSave: (Step) -> Unit, repair: (suspend (Step) -> Unit)? = null,
+    position: String = "第 ${index + 1} 步", reidentify: Boolean = false,
+    process: ((Step) -> Unit)? = null, hasNext: Boolean = false
 ) {
     val step = script.steps[index]
     val tap = step.kind.isTap()
-    var target by remember(step) { mutableStateOf(RecognitionRule.target(step)) }
+    val originalTarget = remember(step) { RecognitionRule.target(step) }
+    var target by remember(step) { mutableStateOf(originalTarget) }
     var newAfter by remember(step) { mutableStateOf<SampleSource?>(null) }
     val initial = remember(marker) { RecognitionRule.result(marker) }
     var result by remember(initial) { mutableStateOf(initial) }
@@ -42,12 +45,16 @@ internal fun RecognitionEditor(
     val canRetry = tap && verify && targetStep.navigationTarget() && expected != null
     val validRules = target.error(false) == null && (repair == null || target.mode != MatchMode.ORIGINAL) && (repair != null || !verify || !tap || result.error(true) == null)
     val capture = newAfter
+    val reviewed = target != originalTarget ||
+        (step.reviewHint?.choices?.isEmpty() == true && (capture != null || (verify && result != initial)))
     val draft = targetStep.copy(verifyResult = verify, outcome = expected,
         after = capture?.path ?: step.after,
         frames = if (capture == null) step.frames else (step.frames + step.after)
             .filter(String::isNotBlank).distinct().takeLast(4))
-    fun save() {
+    val canSave = !saving && valid && validRules && timeout.valid
+    fun save(advance: Boolean = false) {
         val modified = timeout.applyTo(draft).copy(name = name.trim(), delayMs = delay.toLong(),
+            reviewHint = step.reviewHint.takeUnless { reviewed },
             outcome = if (verify && result != initial) expected else step.outcome,
             allowRetry = if (tap) canRetry && retry else step.allowRetry, manual = true)
         saving = true
@@ -60,7 +67,11 @@ internal fun RecognitionEditor(
                             host.store.snapshot(script, it.name, it.bytes)
                     }
                 }
-                if (repair != null) repair(modified) else onSave(modified)
+                when {
+                    repair != null -> repair(modified)
+                    advance && process != null -> process(modified)
+                    else -> onSave(modified)
+                }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { problem = e.message ?: "无法保存本步素材" }
             finally { saving = false }
@@ -69,8 +80,12 @@ internal fun RecognitionEditor(
     FullEditorDialog(close = { if (!saving) dismiss() }) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             TextButton(enabled = !saving, onClick = dismiss) { Text("取消") }
-            Text("编辑第 ${index + 1} 步", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-            Button(enabled = !saving && valid && validRules && timeout.valid, onClick = ::save) { Text(if (saving) "保存中" else if (repair == null) "保存" else "保存并继续") }
+            Text("编辑$position", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+            Button(enabled = canSave, onClick = { save() }) { Text(if (saving) "保存中" else if (repair == null) "保存" else "保存并继续") }
+        }
+        if (process != null) FilledTonalButton(onClick = { save(true) }, enabled = canSave,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp)) {
+            Text(if (hasNext) "保存并处理下一项" else "保存并完成此项")
         }
         if (problem.isNotEmpty()) Text(problem, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error)
         HorizontalDivider()
@@ -79,6 +94,18 @@ internal fun RecognitionEditor(
             if (repair != null) Text("仅替换当前识别目标。保存后将重新识别并继续执行。")
             else OutlinedTextField(name, { name = it.take(80) }, singleLine = true,
                 label = { Text("步骤名称") }, modifier = Modifier.fillMaxWidth())
+            if (step.reviewHint != null) Text(
+                if (reviewed) "保存识别修改后，将移除此步的待办提示。"
+                else "${step.reviewHint.source.label} · ${step.reviewHint.detail}",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
+            if (repair == null) {
+                val advice = remember(step) { host.assistant.adviceFor(step) }
+                if (advice.isNotBlank()) Text("AI 提示 · $advice", style = MaterialTheme.typography.bodySmall)
+                ReidentifyButton(host, script, index, target, initiallyOpen = reidentify) {
+                    target = it
+                    retry = false
+                }
+            }
             RulePanel(host, script, index, draft, target, result = false, enabled = true, capture = capture,
                 title = if (tap) "点击目标" else "等待目标", onChange = { target = it; retry = false })
             if (repair != null) return@Column
@@ -94,9 +121,9 @@ internal fun RecognitionEditor(
             Text("执行设置", style = MaterialTheme.typography.titleMedium)
             NumberField("执行前延时 (ms)", delay) { delay = it }
             if (!valid) Text("名称不能为空，延时不得超过一小时。", color = MaterialTheme.colorScheme.error)
-            TimeoutControls(timeout, script.recovery.mode, script.steps.lastIndex - index) { timeout = it }
+            TimeoutControls(timeout, script.recovery.mode, script.steps, index) { timeout = it }
             if (canRetry) ToggleLine("原页面无响应时最多重试 2 次", retry) { retry = it }
-            TextButton(onClick = onDelete, enabled = !saving) { Text("删除步骤", color = MaterialTheme.colorScheme.error) }
+            if (onDelete != null) TextButton(onClick = onDelete, enabled = !saving) { Text("删除步骤", color = MaterialTheme.colorScheme.error) }
         }
     }
 }

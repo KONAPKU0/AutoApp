@@ -21,13 +21,15 @@ internal data class FrameInspection(
 /** This path has no player, touch dispatcher or cloud access. */
 internal suspend fun inspectFrame(
     host: AutoApp, script: Script, step: Step, frame: Bitmap,
-    result: Boolean, drafts: Map<String,ByteArray> = emptyMap()
+    result: Boolean, drafts: Map<String,ByteArray> = emptyMap(),
+    // For side-by-side tests on the very same bitmap, reuse only FrameMatcher.read's checked labels.
+    checkedLabels: List<Label>? = null,
 ): FrameInspection = withContext(Dispatchers.Default) {
     val start = SystemClock.elapsedRealtime()
     val matcher = FrameMatcher(script, host.store, host.vision, drafts = drafts)
     var words = emptyList<Label>()
     try {
-        words = matcher.read(frame)
+        words = checkedLabels ?: matcher.read(frame)
         if (words.any { isLoadingLabel(it.text) }) return@withContext FrameInspection(false, "画面仍在加载", labels=words)
         val hit = if (result) null else matcher.find(step,frame,words)
         val ok = if (result) {

@@ -19,6 +19,7 @@ internal data class AssistOptions(
     val words: Boolean = true,
     val crops: Boolean = true,
     val full: Boolean = false,
+    val collectMissed: Boolean = false,
 ) {
     val allowPost get() = cloud && (words || crops || full) && (titles || translation || matching || (results && words))
     val allowDiagnosis get() = diagnose && words

@@ -21,6 +21,8 @@ internal class LiveHint(
     val index: Int,
     val detail: String,
     val choices: List<LiveChoice> = emptyList(),
+    // Only low confidence or a loading screen warrants an unattended reminder.
+    val needsReview: Boolean = false,
 )
 
 internal fun compactLabel(raw: String): String? {

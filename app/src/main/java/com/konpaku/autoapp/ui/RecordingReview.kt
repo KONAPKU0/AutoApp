@@ -7,10 +7,12 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -18,36 +20,57 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.konpaku.autoapp.AutoApp
+import com.konpaku.autoapp.data.DeferredReview
+import com.konpaku.autoapp.data.ReviewChoice
 import com.konpaku.autoapp.data.Script
+import com.konpaku.autoapp.data.Step
+import com.konpaku.autoapp.data.StepAddress
+import com.konpaku.autoapp.data.ReviewSource
 import com.konpaku.autoapp.engine.OfflineReview
 import com.konpaku.autoapp.engine.ReviewItem
 import com.konpaku.autoapp.engine.ReviewStatus
 import com.konpaku.autoapp.recorder.RecordingPlan
 import kotlinx.coroutines.*
 
-private enum class ReviewFilter { ALL, ISSUES, CHANGES }
+private enum class ReviewFilter { DEFERRED, ALL, ISSUES, CHANGES }
 
 @Composable
-internal fun RecordingReview(host: AutoApp, script: Script, close: () -> Unit, edit: (Int) -> Unit) {
-    val rows = remember(script) { mutableStateListOf<ReviewItem>() }
-    var plan by remember(script) { mutableStateOf<RecordingPlan?>(null) }
-    var scan by remember(script) { mutableStateOf<Job?>(null) }
-    var notice by remember(script) { mutableStateOf("") }
-    var round by remember(script) { mutableIntStateOf(0) }
-    var filter by remember(script) { mutableStateOf(ReviewFilter.ALL) }
-    var omitted by remember(script) { mutableStateOf(emptySet<Int>()) }
+internal fun RecordingReview(host: AutoApp, script: Script, pending: List<DeferredReview>,
+                             selected: Set<Int>?, close: () -> Unit, edit: (StepAddress, Boolean) -> Unit,
+                             update: (Int, Step) -> Unit) {
+    val batch = selected != null
+    val total = selected?.size ?: script.steps.size
+    var round by remember(script.id) { mutableIntStateOf(0) }
+    val cache = remember(script.id, round) { OfflineReview.Cache() }
+    val rows = remember(script, round) { mutableStateListOf<ReviewItem>() }
+    var plan by remember(script, round) { mutableStateOf<RecordingPlan?>(null) }
+    var scan by remember(script, round) { mutableStateOf<Job?>(null) }
+    var notice by remember(script, round) { mutableStateOf("") }
+    var filter by rememberSaveable(script.id) {
+        mutableStateOf(if (batch || pending.isEmpty()) ReviewFilter.ALL else ReviewFilter.DEFERRED)
+    }
+    val deferred = filter == ReviewFilter.DEFERRED
+    val pendingList = rememberLazyListState()
+    val listState = rememberLazyListState()
+    val scrollScope = rememberCoroutineScope()
+    fun select(next: ReviewFilter) {
+        if (filter != next && next != ReviewFilter.DEFERRED) scrollScope.launch { listState.scrollToItem(0) }
+        filter = next
+    }
+    var expanded by rememberSaveable(script.id) { mutableStateOf(false) }
+    var omitted by remember(script.id, script.steps.size) { mutableStateOf(emptySet<Int>()) }
+    // Don't lay out a truncated list underneath a scrolled viewport during a recheck.
+    var restoring by remember(script, round) { mutableStateOf(listState.canScrollBackward) }
     val ready = !host.active && host.busy.isBlank()
     LaunchedEffect(script, round) {
-        rows.clear()
-        plan = null
-        notice = ""
-        omitted = emptySet()
-        filter = ReviewFilter.ALL
         scan = currentCoroutineContext().job
         try {
-            plan = OfflineReview(script, host.store, host.vision).run { row ->
+            val review = OfflineReview(script, host.store, host.vision, cache)
+            suspend fun report(row: ReviewItem) {
                 withContext(Dispatchers.Main.immediate) { rows += row }
             }
+            if (selected != null) review.testSelection(selected, ::report)
+            else plan = review.run(::report)
         } catch (e: CancellationException) {
             notice = "已停止检查，未修改脚本"
             throw e
@@ -55,11 +78,12 @@ internal fun RecordingReview(host: AutoApp, script: Script, close: () -> Unit, e
             notice = e.message ?: "无法完成检查"
         } finally {
             scan = null
+            restoring = false
         }
     }
     val proposals = plan?.proposals.orEmpty()
     val selection = proposals.indices.filterTo(mutableSetOf()) { proposals[it].index !in omitted }
-    val revision = remember(plan, omitted) {
+    val revision = remember(script, plan, omitted) {
         if (selection.isEmpty()) null else runCatching { plan?.applyTo(script, selection) }.getOrNull()
     }
     val flagged = rows.count { it.status >= ReviewStatus.INCOMPLETE }
@@ -67,60 +91,93 @@ internal fun RecordingReview(host: AutoApp, script: Script, close: () -> Unit, e
     val typography = MaterialTheme.typography
     val list = rows.filter { row ->
         when (filter) {
+            ReviewFilter.DEFERRED -> false
             ReviewFilter.ALL -> true
             ReviewFilter.ISSUES -> row.status >= ReviewStatus.INCOMPLETE
             ReviewFilter.CHANGES -> proposals.any { it.index == row.index }
         }
     }
-    FullEditorDialog(close) {
+    FullEditorDialog({ if (ready) close() }) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("集中检查", Modifier.weight(1f), style = typography.titleLarge)
+            Text(if (batch) "批量试识别" else "集中检查", Modifier.weight(1f), style = typography.titleLarge)
             if (scan != null) TextButton(onClick = { scan?.cancel() }) { Text("停止检查") }
             else TextButton(enabled = ready, onClick = { round++ }) { Text("重新检查") }
-            TextButton(onClick = close) { Text("关闭") }
+            TextButton(enabled = ready, onClick = close) { Text("关闭") }
         }
         Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("${script.name} · ${rows.size} / ${script.steps.size} 步",
+            Text("${script.name} · ${rows.size} / $total 步",
                 maxLines = 1, overflow = TextOverflow.Ellipsis, style = typography.titleSmall)
             if (scan != null) LinearProgressIndicator(
-                progress = { rows.size.toFloat() / script.steps.size.coerceAtLeast(1) },
+                progress = { rows.size.toFloat() / total.coerceAtLeast(1) },
                 modifier = Modifier.fillMaxWidth())
-            Text("仅在本机比对录制截图，不操作游戏。加载时长和连续画面仍需实测。",
+            if (batch) Text("已匹配 ${rows.count { it.status == ReviewStatus.MATCHED }} · 需核对 $flagged · 略过 ${rows.count { it.status == ReviewStatus.SKIPPED }}",
+                style = typography.labelLarge, color = colors.primary)
+            Text(if (deferred) "选用候选会立即保存。编辑时可确认当前项并继续处理下一项。"
+                else if (batch) "按原步骤编号比对本地截图，不点击游戏、不改写规则。"
+                else "仅在本机比对录制截图，不操作游戏。加载时长和连续画面仍需实测。",
                 style = typography.bodySmall, color = colors.onSurfaceVariant)
             if (notice.isNotBlank()) Text(notice, color = colors.error, style = typography.bodySmall)
+            if (!ready) Text(host.busy, style = typography.bodySmall)
+            else if (host.notice.isNotBlank()) Text(host.notice, style = typography.bodySmall, color = colors.primary)
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(filter == ReviewFilter.ALL, { filter = ReviewFilter.ALL }, { Text("全部") })
-                FilterChip(filter == ReviewFilter.ISSUES, { filter = ReviewFilter.ISSUES }, { Text("需核对 $flagged") })
-                if (proposals.isNotEmpty()) FilterChip(filter == ReviewFilter.CHANGES,
-                    { filter = ReviewFilter.CHANGES }, { Text("建议 ${proposals.size}") })
+                if (pending.isNotEmpty() || deferred) FilterChip(deferred,
+                    { select(ReviewFilter.DEFERRED) }, { Text("稍后处理 ${pending.size}") })
+                FilterChip(filter == ReviewFilter.ALL, { select(ReviewFilter.ALL) }, { Text("全部") })
+                FilterChip(filter == ReviewFilter.ISSUES, { select(ReviewFilter.ISSUES) }, { Text("需核对 $flagged") })
+                if (proposals.isNotEmpty() || filter == ReviewFilter.CHANGES) FilterChip(filter == ReviewFilter.CHANGES,
+                    { select(ReviewFilter.CHANGES) }, { Text("建议 ${proposals.size}") })
             }
         }
-        LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(16.dp, 6.dp),
+        if (restoring && !deferred) {
+            Text("正在更新检查结果…", Modifier.weight(1f).padding(16.dp))
+            return@FullEditorDialog
+        }
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = if (deferred) pendingList else listState,
+            contentPadding = PaddingValues(16.dp, 6.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (deferred) {
+                if (pending.isEmpty()) item {
+                    Text("已处理全部待办")
+                    TextButton({ select(ReviewFilter.ALL) }) { Text("查看全部步骤") }
+                }
+                items(pending, key = { it.path }) { entry ->
+                    DeferredCard(host, script, entry, ready, edit) { choice ->
+                        runCatching {
+                            val image = choice?.image.orEmpty()
+                            require(image.isEmpty() || host.store.file(script, image).length() > 0L) {
+                                "原模板已缺失，请编辑此步重新选图"
+                            }
+                            update(entry.index, entry.resolve(choice))
+                        }.onFailure { notice = it.message ?: "无法应用录制建议" }
+                    }
+                }
+                return@LazyColumn
+            }
             plan?.let { result ->
                 item {
                     Text("完成标志 · ${result.finish}", style = typography.bodyMedium)
                     if (result.findings.isNotEmpty()) {
-                        var expand by remember(result) { mutableStateOf(false) }
-                        TextButton(onClick = { expand = !expand }) {
-                            Text(if (expand) "收起提示" else "查看全部录制提示 · ${result.findings.size}")
+                        TextButton(onClick = { expanded = !expanded }) {
+                            Text(if (expanded) "收起提示" else "查看全部录制提示 · ${result.findings.size}")
                         }
-                        if (expand) result.findings.forEach { Text("• $it", style = typography.bodySmall) }
+                        if (expanded) result.findings.forEach { Text("• $it", style = typography.bodySmall) }
                     }
                 }
             }
             if (list.isEmpty()) item {
                 Text(when {
                     scan != null -> "正在比对画面…"
-                    plan == null -> "可重新检查全部步骤"
+                    batch && rows.size < total -> "可重新检查所选步骤"
+                    !batch && plan == null -> "可重新检查全部步骤"
                     filter == ReviewFilter.ISSUES -> "已检查的截图中没有发现待核对项"
+                    filter == ReviewFilter.CHANGES -> "没有可应用的建议"
                     else -> "暂无可检查的步骤"
                 }, style = typography.bodyMedium)
             }
             items(list, key = { it.index }) { row ->
                 val index = row.index
                 val step = script.steps[index]
-                val advice = host.assistant.adviceFor(script, index)
+                val advice = remember(step) { host.assistant.adviceFor(step) }
                 val color = when (row.status) {
                     ReviewStatus.PROBLEM -> colors.error
                     ReviewStatus.INCOMPLETE -> colors.tertiary
@@ -133,12 +190,9 @@ internal fun RecordingReview(host: AutoApp, script: Script, close: () -> Unit, e
                             Text("${index + 1} · ${step.name}", Modifier.weight(1f), maxLines = 2,
                                 overflow = TextOverflow.Ellipsis, style = typography.titleSmall)
                             Text(row.status.label, style = typography.labelMedium, color = color)
-                            TextButton(enabled = ready, onClick = {
-                                scan?.cancel()
-                                close()
-                                edit(index)
-                            }) { Text("编辑") }
+                            TextButton(enabled = ready, onClick = { edit(StepAddress(index), false) }) { Text("编辑") }
                         }
+                        if (pending.any { it.index == index }) Text("有稍后处理的提示", color = colors.tertiary)
                         if (row.status >= ReviewStatus.INCOMPLETE) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             ReviewPreview(host, script, row.before, "目标画面")
                             ReviewPreview(host, script, row.after, "结果画面")
@@ -147,6 +201,11 @@ internal fun RecordingReview(host: AutoApp, script: Script, close: () -> Unit, e
                         if (step.manual) Text("已手动编辑，将保留设置", style = typography.bodySmall)
                         if (advice.isNotEmpty()) Text("AI 提示 · $advice", style = typography.bodySmall,
                             color = colors.primary)
+                        if (step.kind.canReidentify) {
+                            TextButton(enabled = ready, onClick = { edit(StepAddress(index), true) }) { Text("重新识别此步") }
+                        } else if (step.yes.isNotEmpty() || step.no.isNotEmpty()) {
+                            ChildSteps(host, script, StepAddress(index), ready, row, edit)
+                        }
                         proposals.firstOrNull { it.index == index }?.let { suggestion ->
                             val checked = index !in omitted
                             Row(Modifier.fillMaxWidth().toggleable(checked) {
@@ -164,15 +223,51 @@ internal fun RecordingReview(host: AutoApp, script: Script, close: () -> Unit, e
                 }
             }
         }
-        if (proposals.isNotEmpty()) Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+        if (!deferred && proposals.isNotEmpty()) Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+            if (revision != null && revision.steps.count { it.lostJump } > script.steps.count { it.lostJump })
+                Text("跳转目标将失效，相关超时会改为暂停。", color = colors.error, style = typography.bodySmall)
             Text(if (selection.isNotEmpty() && revision == null) "所选建议未通过校验，请调整选择"
                 else "仅补充已核对的等待或完成条件，可从脚本历史撤销。", style = typography.bodySmall)
             Button(enabled = ready && revision != null, onClick = {
                 revision?.let {
                     host.applyRecordingAdvice(script, it)
-                    close()
                 }
             }, modifier = Modifier.fillMaxWidth()) { Text("应用 ${selection.size} 项建议") }
+        }
+    }
+}
+
+@Composable
+private fun DeferredCard(host: AutoApp, script: Script, entry: DeferredReview, ready: Boolean,
+                         edit: (StepAddress, Boolean) -> Unit, resolve: (ReviewChoice?) -> Unit) {
+    val step = entry.step
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("${entry.path} · ${step.name}", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                TextButton({ edit(entry.address, false) }, enabled = ready) { Text("编辑") }
+            }
+            if (entry.hint.source != ReviewSource.MANUAL) Text(entry.hint.source.label,
+                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.tertiary)
+            Text(entry.hint.detail, style = MaterialTheme.typography.bodyMedium)
+            val advice = remember(step) { host.assistant.adviceFor(step) }
+            if (advice.isNotBlank()) Text("AI 提示 · $advice", style = MaterialTheme.typography.bodySmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ReviewPreview(host, script, step.before, "目标画面")
+                ReviewPreview(host, script, step.after, "结果画面")
+            }
+            Text("当前目标 · " + step.text.ifBlank { step.kind.caption() }, style = MaterialTheme.typography.bodySmall)
+            entry.hint.choices.forEach { choice ->
+                FilledTonalButton({ resolve(choice) }, enabled = ready, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (choice.text.isNotEmpty() && choice.text !in choice.caption)
+                        "${choice.caption} · ${choice.text}" else choice.caption)
+                }
+            }
+            OutlinedButton({ resolve(null) }, enabled = ready, modifier = Modifier.fillMaxWidth()) {
+                Text(if (entry.hint.choices.isEmpty()) "确认已检查" else "保留当前目标")
+            }
+            if (step.kind.canReidentify)
+                TextButton({ edit(entry.address, true) }, enabled = ready) { Text("重新识别此步") }
         }
     }
 }

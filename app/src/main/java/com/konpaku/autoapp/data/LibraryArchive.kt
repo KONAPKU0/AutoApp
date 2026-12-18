@@ -81,6 +81,7 @@ private fun LibraryIndex.assets(): Map<String,Game> {
             (listOf(s.before, s.after, s.image, s.otherwiseImage) + s.frames).forEach { add(script.id,game,it) }
             s.alternate?.let { add(script.id,game,it.image) }
             s.variants.forEach { add(script.id,game,it.image) }
+            s.reviewHint?.choices?.forEach { add(script.id,game,it.image) }
             s.outcome?.let { outcome(script.id,game,it) }
             s.yes.forEach(::visit)
             s.no.forEach(::visit)

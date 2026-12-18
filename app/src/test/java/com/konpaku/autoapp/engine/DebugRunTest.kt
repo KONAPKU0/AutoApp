@@ -101,6 +101,19 @@ class DebugRunTest {
         assertThrows(IllegalStateException::class.java) { run.dispatch() }
     }
 
+    @Test fun repairingATapOutsideTheOldReviewAreaDropsStaleChoices() {
+        val choice = ReviewChoice("用菜单", Region(80, 230, 150, 330), text = "菜单")
+        val pending = tap.copy(reviewHint = ReviewHint("原候选", listOf(choice)))
+        val run = DebugRun(script.copy(steps = listOf(pending, wait, stop)), emptySet(), 0)
+        run.enter(0, pending, wait, false)
+        val point = requireNotNull(run.point)
+        val repaired = run.validateEdit(point, pending.copy(x = 700, y = 450, text = "列表", reviewHint = null))
+        run.replace(point, repaired)
+        assertNull(repaired.steps[0].reviewHint)
+        assertEquals(700, repaired.steps[0].x)
+        assertEquals(listOf(wait, stop), repaired.steps.drop(1))
+    }
+
     @Test fun liveEditChangesOnlyTheCurrentTargetAndKeepsSubsequentEdits() {
         val run = DebugRun(script,emptySet(),0)
         run.enter(0,tap,wait,false)

@@ -5,13 +5,18 @@ import com.konpaku.autoapp.vision.Label
 import com.konpaku.autoapp.data.PopupKind
 import com.konpaku.autoapp.data.PopupRule
 import com.konpaku.autoapp.data.Script
+import com.konpaku.autoapp.data.Step
 import java.security.MessageDigest
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
+// Resolving an editor reminder alone does not change what runs.
+private fun Step.actionOnly(): Step = if (reviewHint == null && aiNote == null && yes.isEmpty() && no.isEmpty()) this
+    else copy(reviewHint = null, aiNote = null, yes = yes.map { it.actionOnly() }, no = no.map { it.actionOnly() })
+
 // Reconfirm changes to the actions (including targets and regions) even when the ID stayed the same.
 internal fun Script.popupDigest(): String = MessageDigest.getInstance("SHA-256")
-    .digest(Json.encodeToString(steps).toByteArray()).joinToString("") { "%02x".format(it) }
+    .digest(Json.encodeToString(steps.map { it.actionOnly() }).toByteArray()).joinToString("") { "%02x".format(it) }
 
 private const val retryButtons = "重试|重試|重连|重連|重新连接|重新連接|重新連線|再試行|再接続|リトライ|Retry|Reconnect|Try again"
 private val networkIssue = Regex(

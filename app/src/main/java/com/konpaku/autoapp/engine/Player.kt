@@ -435,7 +435,9 @@ class Player(
                 val count = minOf(skip.additional + 1, items.size - i)
                 skippedSteps += count
                 confirmed = false
-                reportSkip("目标未出现，跳过 $count 步")
+                val destination = if (items[i].onTimeout == TimeoutAction.JUMP)
+                    "，跳转至本层第 ${i + count + 1} 步「${items[i + count].name}」" else ""
+                reportSkip("目标未出现，跳过 $count 步$destination")
                 i += count
             }
         }
@@ -579,6 +581,7 @@ class Player(
                     if (auxiliary) throw e
                     var reason = "${step.name} · ${e.message ?: "服务已断开"}"
                     val targetMiss = !trialRun && e is Miss && sent == null && gate.state == State.RUNNING
+                    if (targetMiss && step.lostJump) reason += "，原跳转目标已失效，请重新设置超时处理"
                     if (targetMiss && step.onTimeout.skips) {
                         // A transition, a late match, and an unconfirmed dispatch are not absence.
                         val viaHome = step.onTimeout == TimeoutAction.HOME_SKIP
@@ -597,7 +600,11 @@ class Player(
                                     reportSkip(step.onTimeout.title)
                                     throw SkipScript(reason,viaHome)
                                 }
-                                throw SkipSteps(if (step.onTimeout == TimeoutAction.SKIP_NEXT) step.skipCount else 0)
+                                throw SkipSteps(when (step.onTimeout) {
+                                    TimeoutAction.SKIP_NEXT -> step.skipCount
+                                    TimeoutAction.JUMP -> step.jumpBy - 1
+                                    else -> 0
+                                })
                             }
                         }
                     }

@@ -93,7 +93,7 @@ internal object Suggestions {
         for (item in items) {
             require(item.id in ids && item.id in result.indices)
             val step = result[item.id]
-            if (step.manual || !step.enabled || step.onTimeout != TimeoutAction.INHERIT) continue
+            if (step.manual || step.reviewHint != null || !step.enabled || step.onTimeout != TimeoutAction.INHERIT) continue
             require(step.kind == Kind.TAP_TEXT || step.kind == Kind.TAP_IMAGE)
             val kind = when (item.mode) {
                 "keep" -> step.kind

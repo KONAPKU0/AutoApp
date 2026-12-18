@@ -16,6 +16,7 @@ private fun Step.mapAssets(rewrite: (String) -> String): Step {
     fun path(name: String) = if (name.isBlank()) "" else rewrite(name)
     return copy(
         image = path(image), otherwiseImage = path(otherwiseImage),
+        reviewHint = reviewHint?.copy(choices = reviewHint.choices.map { it.copy(image = path(it.image)) }),
         frames = frames.map(::path),
         alternate = alternate?.let { it.copy(image = path(it.image)) },
         variants = variants.map { it.copy(image = path(it.image)) },
@@ -23,7 +24,7 @@ private fun Step.mapAssets(rewrite: (String) -> String): Step {
             variants = outcome.variants.map { it.copy(image = path(it.image)) },
             alternate = outcome.alternate?.let { it.copy(image = path(it.image)) }),
         yes = yes.map { it.mapAssets(rewrite) }, no = no.map { it.mapAssets(rewrite) }
-    )
+    ).rebindCopiedAdvice(this)
 }
 
 /** Store writes via atomic replacement. Linking a snapshot keeps the old bytes without copying
@@ -67,6 +68,7 @@ internal class ScriptEdits(private val store: Store) {
     private fun Step.references(name: String): Boolean =
         image == name || otherwiseImage == name || before == name || after == name || name in frames || outcome?.image == name ||
             alternate?.image == name || outcome?.alternate?.image == name ||
+            reviewHint?.choices.orEmpty().any { it.image == name } ||
             variants.any { it.image == name } || outcome?.variants.orEmpty().any { it.image == name } ||
             yes.any { it.references(name) } || no.any { it.references(name) }
 
@@ -146,12 +148,14 @@ internal fun Script.guardRange(index: Int, count: Int, yesLabel: String, noLabel
     require(validPair(yesLabel, noLabel)) { "请输入两组不同的页面标志" }
     val selected = steps.subList(index, index + count)
     require(selected.any { it.enabled }) { "请先启用要执行的操作" }
+    fun branch(from: Int, length: Int) =
+        steps.protectTimeoutTargets(steps.subList(from, from + length), (from until from + length).toList())
     val gate = Step(
         name = "判断「${yesLabel.trim()}」", kind = Kind.IF, text = yesLabel.trim(),
-        otherwiseText = noLabel.trim(), timeoutMs = steps[index].timeoutMs, yes = selected,
-        no = steps.subList(index + count, index + count + alternateCount),
+        otherwiseText = noLabel.trim(), timeoutMs = steps[index].timeoutMs, yes = branch(index, count),
+        no = branch(index + count, alternateCount),
     )
-    return copy(steps = steps.take(index) + gate + steps.drop(index + count + alternateCount))
+    return insertSteps(index, count + alternateCount, listOf(gate))
 }
 
 internal fun validPair(first: String, second: String): Boolean {

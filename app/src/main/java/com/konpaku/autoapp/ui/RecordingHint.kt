@@ -1,5 +1,6 @@
 package com.konpaku.autoapp.ui
 
+import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Column
@@ -30,11 +31,11 @@ internal fun RecordingHint(host: AutoApp, modifier: Modifier = Modifier) {
     val hint = pending ?: return
     LaunchedEffect(hint) {
         delay(6_500)
-        advisor.choose(hint, null)
+        advisor.expire(hint)
     }
     Surface(
         modifier.widthIn(max = 440.dp).padding(horizontal = 12.dp, vertical = 6.dp)
-            .clickable { advisor.choose(hint, null) },
+            .clickable(onClickLabel = "忽略提示") { advisor.choose(hint, null) },
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         shadowElevation = 4.dp,
@@ -42,14 +43,23 @@ internal fun RecordingHint(host: AutoApp, modifier: Modifier = Modifier) {
         Column(Modifier.padding(horizontal = 12.dp)) {
             Text("第 ${hint.index + 1} 步 · ${hint.detail}", Modifier.padding(top = 10.dp),
                 style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Row(Modifier.horizontalScroll(rememberScrollState())) {
-                hint.choices.forEach { choice ->
-                    TextButton(onClick = { advisor.choose(hint, choice) }) {
-                        Text(choice.caption, Modifier.widthIn(max = 160.dp), maxLines = 1,
-                            overflow = TextOverflow.Ellipsis)
+            Row {
+                Row(Modifier.weight(1f, fill = false).horizontalScroll(rememberScrollState())) {
+                    hint.choices.forEach { choice ->
+                        TextButton(onClick = { advisor.choose(hint, choice) }) {
+                            Text(choice.caption, Modifier.widthIn(max = 160.dp), maxLines = 1,
+                                overflow = TextOverflow.Ellipsis)
+                        }
                     }
                 }
-                TextButton(onClick = { advisor.choose(hint, null) }) { Text("稍后处理") }
+                if (advisor.autoCollects(hint)) {
+                    TextButton(onClick = { advisor.choose(hint, null) }) { Text("忽略") }
+                }
+                TextButton(onClick = {
+                    if (advisor.defer(hint)) {
+                        Toast.makeText(host, "第 ${hint.index + 1} 步已加入录后检查", Toast.LENGTH_SHORT).show()
+                    }
+                }) { Text("稍后处理") }
             }
         }
     }

@@ -84,6 +84,11 @@ internal fun Settings(host:AutoApp,ask:()->Unit,portrait:Boolean,onPortrait:(Boo
             if (options.realtime) {
                 AssistSwitch("每次点击都提示",options.eachTap){ change(options.copy(eachTap=it)) }
                 if (!options.eachTap) Text("仅在发现可改进的步骤时提醒。",style=MaterialTheme.typography.bodySmall)
+                AssistSwitch("自动收集未处理的低可信度提示", options.collectMissed) {
+                    change(options.copy(collectMissed = it))
+                }
+                if (options.collectMissed) Text("文字识别不清或页面仍在加载时，未处理的提醒会自动加入「集中检查」。点「忽略」可跳过。",
+                    style = MaterialTheme.typography.bodySmall)
                 AssistSwitch("识别不清时尝试增强",options.enhance){ change(options.copy(enhance=it)) }
                 AssistSwitch("建议遮罩动态区域",options.mask){ change(options.copy(mask=it)) }
             }
@@ -91,6 +96,8 @@ internal fun Settings(host:AutoApp,ask:()->Unit,portrait:Boolean,onPortrait:(Boo
             HorizontalDivider()
             Text(if(enabled) "DeepSeek Flash · 已保存密钥" else "DeepSeek Flash · 未配置",color=MaterialTheme.colorScheme.primary)
             Text("录后分析可生成中文步骤名、推荐目标和结果，保留手动修改。云端调用可能产生费用，回放始终在本机完成。",fontSize=14.sp,lineHeight=22.sp)
+            Text("AI 提示随步骤保存在本机，导出脚本备份时一并包含。修改识别条件后，原提示将标记为已过期。",
+                style = MaterialTheme.typography.bodySmall)
             OutlinedTextField(key,{key=it},Modifier.fillMaxWidth(),singleLine=true,enabled=!saving && !testing,
                 label={ Text(if(enabled)"替换 API Key" else "API Key") }, visualTransformation=PasswordVisualTransformation())
             Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {

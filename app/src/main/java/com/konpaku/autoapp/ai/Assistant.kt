@@ -17,6 +17,8 @@ import com.konpaku.autoapp.data.Script
 import com.konpaku.autoapp.data.Step
 import com.konpaku.autoapp.data.TimeoutAction
 import com.konpaku.autoapp.data.Store
+import com.konpaku.autoapp.data.storedAdvice
+import com.konpaku.autoapp.data.withAdvice
 import com.konpaku.autoapp.vision.Vision
 import com.konpaku.autoapp.engine.isLoadingLabel
 import com.konpaku.autoapp.engine.normalized
@@ -44,18 +46,14 @@ class Assistant(context: Context) {
         Json.decodeFromString<AssistOptions>(settings.getString("options","{}") ?: "{}")
     }.getOrElse { AssistOptions() }
         private set
-    private data class Note(val scriptId: String, val step: Step, val text: String)
-    @Volatile private var lastNotes: Map<Int, Note> = emptyMap()
     val postEnabled get() = enabled && options.allowPost
     val diagnosticEnabled get() = enabled && options.allowDiagnosis
     internal fun updateOptions(value: AssistOptions) {
         settings.edit().putString("options", Json.encodeToString(value)).apply()
         options = value
-        lastNotes = emptyMap()
     }
-    fun adviceFor(script: Script, index: Int): String = lastNotes[index]?.takeIf {
-        it.scriptId == script.id && script.steps.getOrNull(index) == it.step
-    }?.text.orEmpty()
+    fun adviceFor(step: Step): String = step.storedAdvice()
+    fun adviceFor(script: Script, index: Int): String = script.steps.getOrNull(index)?.storedAdvice().orEmpty()
 
     internal fun diagnose(info: Diagnosis): Advice {
         require(diagnosticEnabled && info.canSend)
@@ -65,7 +63,6 @@ class Assistant(context: Context) {
     fun configure(key: String) {
         credential.save(key)
         if (key.isEmpty()) updateOptions(options.copy(cloud = false))
-        lastNotes = emptyMap()
         probe.reset()
     }
 
@@ -105,7 +102,6 @@ class Assistant(context: Context) {
     fun optimize(local: Script, store: Store, vision: Vision): Script {
         val config = options
         if (!enabled || !config.allowPost) return local
-        lastNotes = emptyMap()
         val notes = mutableMapOf<Int, String>()
         var output = local
         val batchSize = if (config.full) 2 else 6
@@ -114,7 +110,7 @@ class Assistant(context: Context) {
             if (!enabled || options != config) return local
             val buttons = indices.mapNotNull { i ->
                 val step = local.steps[i]
-                if (step.manual || step.onTimeout != TimeoutAction.INHERIT || !step.enabled ||
+                if (step.manual || step.reviewHint != null || step.onTimeout != TimeoutAction.INHERIT || !step.enabled ||
                     step.kind !in setOf(Kind.TAP_TEXT, Kind.TAP_IMAGE) ||
                     step.before.isBlank()) return@mapNotNull null
                 val frame = BitmapFactory.decodeFile(store.file(local, step.before).path)
@@ -138,8 +134,7 @@ class Assistant(context: Context) {
             }
         }
         if (options != config || !enabled) return local
-        lastNotes = notes.mapValues { (id, text) -> Note(output.id, output.steps[id], text) }
-        return output
+        return output.withAdvice(notes)
     }
 
     private fun suggest(local: Script, buttons: List<PostButton>, config: AssistOptions,

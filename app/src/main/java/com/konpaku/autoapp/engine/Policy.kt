@@ -4,6 +4,7 @@ import com.konpaku.autoapp.data.Game
 import com.konpaku.autoapp.data.Kind
 import com.konpaku.autoapp.data.Script
 import com.konpaku.autoapp.data.Step
+import com.konpaku.autoapp.data.TimeoutAction
 import java.text.Normalizer
 
 internal fun normalized(value: String): String =
@@ -109,10 +110,31 @@ internal fun checkScript(script: Script, rounds: Int, trial: Int?) {
     require(script.steps.any { it.enabled } && (trial == null || script.steps.getOrNull(trial)?.enabled == true)) { "没有可执行的步骤" }
     val game = script.game
     require(game.width > 0 && game.height > 0 && game.pkg.isNotBlank()) { "游戏配置无效" }
-    script.steps.forEach { checkStep(game, it, 0) }
+    checkSiblings(game, script.steps, 0)
+}
+
+private fun checkSiblings(game: Game, steps: List<Step>, depth: Int) {
+    steps.forEachIndexed { index, step ->
+        if (step.onTimeout == TimeoutAction.JUMP) {
+            require(step.kind != Kind.LOOP && step.kind != Kind.STOP &&
+                step.jumpBy in 1..(steps.lastIndex - index) && steps[index + step.jumpBy].enabled) {
+                "「${step.name}」超时跳转目标无效，请选择同层后续已启用步骤"
+            }
+        } else require(step.jumpBy == 0) { "无效的超时跳转距离" }
+        require(!step.lostJump || step.onTimeout == TimeoutAction.PAUSE) { "跳转目标失效时应暂停" }
+        checkStep(game, step, depth)
+    }
 }
 
 private fun checkStep(game: Game, step: Step, depth: Int) {
+    step.reviewHint?.let { hint ->
+        require(step.kind.isTap() && hint.detail.isNotBlank() && hint.detail.length <= 256 &&
+            hint.choices.size <= 3) { "无效的录制提示" }
+        hint.choices.forEach { choice ->
+            choice.validate(step)
+            require(choice.area.right <= game.width && choice.area.bottom <= game.height) { "录制建议区域超出画面" }
+        }
+    }
     require(step.skipCount in 1..999) { "超时后额外跳过的步数应为 1 到 999" }
     require(depth <= 8 && step.count in 1..999) { "循环或分支过深" }
     require(step.frames.size <= 4 && step.frames.all { it.matches(Regex("[A-Za-z0-9_-]{1,150}[.](png|jpg)")) }) { "关键帧数据无效" }
@@ -177,6 +199,6 @@ private fun checkStep(game: Game, step: Step, depth: Int) {
         }
         require(down.isEmpty()) { "轨迹未抬起" }
     }
-    step.yes.forEach { checkStep(game, it, depth + 1) }
-    step.no.forEach { checkStep(game, it, depth + 1) }
+    checkSiblings(game, step.yes, depth + 1)
+    checkSiblings(game, step.no, depth + 1)
 }

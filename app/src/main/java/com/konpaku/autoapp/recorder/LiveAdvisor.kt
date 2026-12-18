@@ -15,6 +15,7 @@ import com.konpaku.autoapp.vision.Vision
 import com.konpaku.autoapp.vision.recommendOcr
 import com.konpaku.autoapp.vision.suggestMask
 import java.io.ByteArrayOutputStream
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 import kotlinx.coroutines.*
@@ -33,6 +34,7 @@ internal class LiveAdvisor(
     private val requests = Channel<Check>(Channel.CONFLATED)
     private val generation = AtomicLong()
     private val answers = mutableMapOf<Int, LiveChoice>()
+    private val deferred = mutableMapOf<Int, Pair<LiveHint, ReviewSource>>()
     private val pending = MutableStateFlow<LiveHint?>(null)
     val prompt = pending.asStateFlow()
     private var awaiting = -1
@@ -60,9 +62,9 @@ internal class LiveAdvisor(
             pending.value = hint
     }
 
-    @Synchronized fun clear() {
+    @Synchronized fun clear(source: ReviewSource = ReviewSource.NEXT_ACTION) {
         generation.incrementAndGet()
-        pending.value = null
+        pending.value?.let { dismiss(it, source) }
         awaiting = -1
     }
 
@@ -86,14 +88,33 @@ internal class LiveAdvisor(
         answered = hint.index
     }
 
+    fun autoCollects(hint: LiveHint) = options.collectMissed && hint.needsReview
+
+    fun defer(hint: LiveHint) = dismiss(hint, ReviewSource.MANUAL)
+
+    fun expire(hint: LiveHint) = dismiss(hint, ReviewSource.TIMEOUT)
+
+    // Explicit choices, including "ignore", bypass this path. A late timer must never
+    // collect a prompt that has since been answered or replaced.
+    @Synchronized private fun dismiss(hint: LiveHint, source: ReviewSource): Boolean {
+        if (pending.value !== hint) return false
+        if (source == ReviewSource.MANUAL || autoCollects(hint))
+            deferred[hint.index] = hint to source
+        choose(hint, null)
+        return true
+    }
+
     fun stop() {
-        clear()
+        clear(ReviewSource.RECORDING_END)
         requests.cancel()
         worker.cancel()
     }
 
     /** Preserve the raw recording on disk. Apply explicit choices only to the working script. */
     fun selected(raw: Script, store: Store): Script = raw.copy(steps = raw.steps.mapIndexed { i, step ->
+        deferred[i]?.let { (hint, source) ->
+            return@mapIndexed step.copy(reviewHint = hint.persist(raw, store, source))
+        }
         val choice = answers[i] ?: return@mapIndexed step
         val image = choice.template?.let {
             val name = "chosen-$i.png"
@@ -121,7 +142,7 @@ internal class LiveAdvisor(
     private fun checkLoading(index: Int, frame: Bitmap): LiveHint? {
         val labels = vision.read(frame).map { it.text }
         return if (labels.any(::isLoadingLabel))
-            LiveHint(index, "仍在加载，建议等页面就绪再操作。录完可在检查页切换画面。")
+            LiveHint(index, "仍在加载，建议等页面就绪再操作。录完可在检查页切换画面。", needsReview = true)
         else null
     }
 
@@ -133,7 +154,7 @@ internal class LiveAdvisor(
         val labels = vision.read(frame)
         if (request.epoch != generation.get() || Suggestions.privateScreen(labels.map { it.text })) return null
         if (labels.any { isLoadingLabel(it.text) })
-            return LiveHint(request.index, "点击时页面仍在加载，请在录完后核对这一步的实际结果。")
+            return LiveHint(request.index, "点击时页面仍在加载，请在录完后核对这一步的实际结果。", needsReview = true)
         val area = Region(bounds.left,bounds.top,bounds.right,bounds.bottom)
         val focus = Rect(x-16,y-12,x+16,y+12)
         fun read(config: Enhancement) =
@@ -161,7 +182,8 @@ internal class LiveAdvisor(
         if (request.epoch != generation.get() || Suggestions.privateScreen(listOf(label)) ||
             Safety.blocked(label) || Safety.approval(label) || isLoadingLabel(label)) return null
         val words = Suggestions.gameLabel(label)
-        val compact = compactLabel(words)
+        val compact = compactLabel(words)?.takeUnless { isLoadingLabel(it) || Safety.approval(it) ||
+            Safety.screenWarning(listOf(it)) }
         val choices = mutableListOf<LiveChoice>()
         if (words.isNotEmpty() && (hit?.score ?: 0f) >= .70f) {
             if (compact != null) choices += LiveChoice("包含「$compact」",area,settings,text=compact,fuzzy=true)
@@ -179,7 +201,7 @@ internal class LiveAdvisor(
             options.eachTap -> "已读到「$words」"
             else -> return null
         }
-        return LiveHint(request.index, reason, choices)
+        return LiveHint(request.index, reason, choices, needsReview = uncertain)
     }
 
     private fun imageOption(request: Check, step: Step, frame: Bitmap): LiveChoice? {
@@ -212,6 +234,18 @@ internal class LiveAdvisor(
         } finally { icon.recycle() }
     }
 }
+
+/** Write PNGs only when finalizing, alongside the other working script assets. */
+internal fun LiveHint.persist(script: Script, store: Store, source: ReviewSource = ReviewSource.MANUAL): ReviewHint =
+    ReviewHint(detail, choices.map { choice ->
+        val image = choice.template?.let { bytes ->
+            "review-${UUID.randomUUID()}.png".also { store.snapshot(script, it, bytes) }
+        }
+        ReviewChoice(
+            caption = choice.caption, area = choice.area, enhance = choice.enhance, text = choice.text,
+            box = choice.box, image = image.orEmpty(), fuzzy = choice.fuzzy,
+        )
+    }, source)
 
 internal fun compatibleSamples(old: CapturedFrame, current: CapturedFrame): Boolean {
     if (current.time - old.time !in 80L..650L || old.pixels.size != current.pixels.size ||

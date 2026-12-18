@@ -57,7 +57,8 @@ class TimeoutDraftTest {
     @Test fun branchEditsPreserveChildrenAndAllStrategiesReopen() {
         val branch = Step("Check", Kind.IF, text = "Yes", otherwiseText = "No", yes = listOf(original))
         for (action in TimeoutAction.entries) {
-            val edited = TimeoutDraft(branch).select(action).applyTo(branch)
+            val draft = TimeoutDraft(branch).select(action)
+            val edited = (if (action == TimeoutAction.JUMP) draft.copy(jumpBy = 2) else draft).applyTo(branch)
             assertEquals(action, TimeoutDraft(edited).action)
             assertEquals(branch.yes, edited.yes)
             assertEquals(branch.no, edited.no)
@@ -66,5 +67,23 @@ class TimeoutDraftTest {
         assertTrue(Kind.LONG_PRESS.canTimeOut)
         assertFalse(Kind.STOP.canTimeOut)
         assertFalse(Kind.LOOP.canTimeOut)
+    }
+
+    @Test fun aJumpNeedsASelectedTargetAndReopensOnTheSameStep() {
+        val draft = TimeoutDraft(original).select(TimeoutAction.JUMP)
+        assertFalse(draft.valid)
+        val saved = draft.copy(jumpBy = 2).applyTo(original)
+        val siblings = listOf(saved, original.copy(name = "确认"), original.copy(name = "返回"))
+        assertEquals(2, TimeoutDraft(saved).jumpBy)
+        assertTrue(saved.timeoutSummary(siblings, 0).contains("第 3 步「返回」"))
+        assertSame(saved, TimeoutDraft(saved).optional(true).optional(false).applyTo(saved))
+        assertEquals(0, TimeoutDraft(saved).select(TimeoutAction.PAUSE).applyTo(saved).jumpBy)
+    }
+
+    @Test fun lostJumpWarningSurvivesTimingOnlyEditsUntilAcknowledged() {
+        val paused = original.copy(onTimeout = TimeoutAction.PAUSE, lostJump = true)
+        assertTrue(TimeoutDraft(paused).editTime("500").applyTo(paused).lostJump)
+        assertFalse(TimeoutDraft(paused).select(TimeoutAction.PAUSE).applyTo(paused).lostJump)
+        assertFalse(TimeoutDraft(paused).select(TimeoutAction.SKIP_STEP).applyTo(paused).lostJump)
     }
 }

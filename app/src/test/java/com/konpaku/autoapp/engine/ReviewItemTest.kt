@@ -31,7 +31,7 @@ class ReviewItemTest {
     }
 
     @Test fun leavesManualDisabledAndExplicitlyUnverifiedActionsUntouched() {
-        for (s in listOf(tap.copy(manual = true), tap.copy(enabled = false),
+        for (s in listOf(tap.copy(manual = true), tap.copy(enabled = false), tap.copy(reviewHint = ReviewHint("稍后处理")),
             tap.copy(verifyResult = false), tap.copy(breakAfter = true))) {
             val proposal = suggest(0, RecordingChange.FINISH, s.copy(outcome = result))
             assertTrue(script(s).plan(proposal).proposals.isEmpty())

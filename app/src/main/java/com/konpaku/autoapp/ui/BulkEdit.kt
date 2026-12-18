@@ -12,8 +12,10 @@ import com.konpaku.autoapp.AutoApp
 import com.konpaku.autoapp.data.*
 
 @Composable
-internal fun BulkEdit(host:AutoApp,script:Script,initial:Int,close:()->Unit) {
-    var selected by remember { mutableStateOf(if(initial in script.steps.indices) setOf(initial) else emptySet()) }
+internal fun BulkEdit(host:AutoApp,script:Script,initial:Int, previous: IntArray?, close:()->Unit,
+                      test: (Set<Int>) -> Unit) {
+    var selected by remember { mutableStateOf(previous?.toSet() ?:
+        if(initial in script.steps.indices) setOf(initial) else emptySet()) }
     var at by remember { mutableIntStateOf(if(initial in script.steps.indices) initial else script.steps.size) }
     var action by remember { mutableStateOf("") }
     var delay by remember { mutableStateOf("") }
@@ -30,6 +32,7 @@ internal fun BulkEdit(host:AutoApp,script:Script,initial:Int,close:()->Unit) {
     FullEditorDialog(close) {
         Row(Modifier.fillMaxWidth().padding(horizontal=14.dp),verticalAlignment=Alignment.CenterVertically) {
             Text("选中 ${selected.size} / ${script.steps.size}",Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)
+            TextButton({ test(selected) }, enabled = has) { Text("批量试识别") }
             TextButton({selected=if(selected.size==script.steps.size) emptySet() else script.steps.indices.toSet()}) {
                 Text(if(remains)"全选" else "清空")
             }

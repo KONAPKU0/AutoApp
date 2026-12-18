@@ -18,9 +18,9 @@ private fun Step.relink(old: Step?, new: Step?): Step {
     }
 }
 
-internal fun Script.reordered(order: List<Int>) = order.mapIndexed { index, i ->
+internal fun Script.reordered(order: List<Int>) = steps.protectTimeoutTargets(order.mapIndexed { index, i ->
     steps[i].relink(steps.getOrNull(i + 1), order.getOrNull(index + 1)?.let(steps::get))
-}
+}, order)
 
 internal fun Script.insertSteps(at: Int, replace: Int, inserted: List<Step>): Script {
     require(at in 0..steps.size && replace in 0..(steps.size - at) && inserted.isNotEmpty())
@@ -30,7 +30,17 @@ internal fun Script.insertSteps(at: Int, replace: Int, inserted: List<Step>): Sc
     result.addAll(inserted)
     result[result.lastIndex] = result.last().relink(null, tail.firstOrNull())
     result.addAll(tail)
-    return copy(steps = result)
+    val retained = result.indices.map { i ->
+        when {
+            i < at -> i
+            i < at + inserted.size -> null
+            else -> i - inserted.size + replace
+        }
+    }
+    val updated = steps.protectTimeoutTargets(result, retained)
+    // A count clipped by the old end of a pasted block must not skip unrelated following steps.
+    val pasted = result.indices.map { i -> (i - at).takeIf { it in inserted.indices } }
+    return copy(steps = inserted.protectTimeoutTargets(updated, pasted, end = at + inserted.size))
 }
 
 internal fun Script.selection(indices: Set<Int>): List<Step> {
@@ -49,7 +59,7 @@ internal fun Script.changeSelected(indices: Set<Int>, transform: (Step) -> Step?
         val next = retained.getOrNull(i + 1)
         if (next?.first == original + 1) item else item.relink(steps.getOrNull(original + 1), next?.second)
     }
-    return copy(steps=revised)
+    return copy(steps = steps.protectTimeoutTargets(revised, retained.map { it.first }))
 }
 
 /** Private to the app. Keep an independent copy of all referenced nested assets. */

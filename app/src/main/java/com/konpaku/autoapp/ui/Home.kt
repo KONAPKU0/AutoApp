@@ -200,20 +200,29 @@ fun AppUi(host:AutoApp,askNotifications:()->Unit) {
     host.renameRecorded?.let { id ->
         host.scripts.find { it.id == id }?.let { script ->
             var name by remember(id) { mutableStateOf(script.name) }
-            AlertDialog(onDismissRequest={ host.renameRecorded=null },title={ Text("给新脚本起个名字") },
+            fun finish(recording: Script) {
+                host.renameRecorded = null
+                if (host.assistant.options.review) {
+                    host.reviewAfterRecording = recording.id
+                    host.openEditor(recording)
+                } else host.editing = null
+            }
+            AlertDialog(onDismissRequest={ finish(script) },title={ Text("给新脚本起个名字") },
                 text={
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text("脚本已独立保存。可在流程中调整顺序和日期，完成后记得保存流程。")
+                        val pending = remember(script) { script.deferredReviews().size }
+                        if (pending > 0) Text("有 $pending 条稍后处理的提示，已保存到集中检查。")
                         OutlinedTextField(name,{name=it.take(60)}, label={Text("脚本名称")},singleLine=true)
                         RecordingAdvice(host,script,!host.active && host.busy.isBlank())
                     }
                 },
                 confirmButton={ TextButton(enabled=name.isNotBlank(),onClick={
-                    host.save(script.copy(name=name.trim()))
-                    host.editing = null
-                    host.renameRecorded = null
+                    val renamed = script.copy(name = name.trim())
+                    host.save(renamed)
+                    finish(renamed)
                 }) { Text("确定") } },
-                dismissButton={ TextButton(onClick={host.renameRecorded=null}) { Text("保留原名") } })
+                dismissButton={ TextButton(onClick={ finish(script) }) { Text("保留原名") } })
         }
     }
 }
@@ -315,6 +324,9 @@ fun AppUi(host:AutoApp,askNotifications:()->Unit) {
         verticalAlignment=Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(s.name,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis)
+            val pending = remember(s) { s.deferredReviews().size }
+            if (pending > 0) Text("集中检查 · $pending 条待办", fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.tertiary)
             Text(("${s.steps.size} 步 · " + host.last[s.id].orEmpty().ifEmpty { "尚未执行" }),
                 fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=2)
         }

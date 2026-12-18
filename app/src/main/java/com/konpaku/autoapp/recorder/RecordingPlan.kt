@@ -19,16 +19,26 @@ internal class RecordingPlan(
         require(source == current) { "脚本已修改，请重新查看建议" }
         require(selection.isNotEmpty() && selection.all { it in proposals.indices })
         val result = mutableListOf<Step>()
+        val origins = mutableListOf<Int?>()
         var cursor = 0
         for ((i, change) in proposals.withIndex()) {
             if (i !in selection) continue
             require(cursor <= change.index)
             result += current.steps.subList(cursor,change.index)
+            origins.addAll(cursor until change.index)
             result += change.replacement
+            val originalPosition = when (change.kind) {
+                RecordingChange.WAIT -> change.replacement.lastIndex
+                RecordingChange.FINISH -> 0
+                RecordingChange.BRANCH, RecordingChange.LOOP -> -1
+            }
+            change.replacement.indices.forEach { pos -> origins.add(if (pos == originalPosition) change.index else null) }
             cursor = change.index + change.length
         }
         result += current.steps.drop(cursor)
-        return current.copy(steps=result).also { checkScript(it,1,null) }
+        origins.addAll(cursor until current.steps.size)
+        return current.copy(steps = current.steps.protectTimeoutTargets(result, origins))
+            .also { checkScript(it,1,null) }
     }
 }
 
@@ -49,7 +59,8 @@ private fun safeWord(label:String) = label.isNotBlank() && '|' !in label &&
     !Safety.blocked(label) && !Safety.approval(label) && !isLoadingLabel(label) &&
     !Safety.screenWarning(listOf(label))
 
-private fun Step.canChange() = enabled && !manual && onTimeout == TimeoutAction.INHERIT && kind in setOf(Kind.TAP_TEXT,Kind.TAP_IMAGE) &&
+private fun Step.canChange() = enabled && !manual && reviewHint == null &&
+    onTimeout == TimeoutAction.INHERIT && kind in setOf(Kind.TAP_TEXT,Kind.TAP_IMAGE) &&
     before.isNotBlank() && !breakAfter && verifyResult && otherwiseImage.isBlank() && otherwiseText.isBlank() &&
     !Safety.blocked(name) && !Safety.approval(name) && (text.isBlank() || safeWord(text))
 

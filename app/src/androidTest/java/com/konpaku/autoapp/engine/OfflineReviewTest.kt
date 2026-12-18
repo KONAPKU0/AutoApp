@@ -72,6 +72,25 @@ class OfflineReviewTest {
         assertEquals(script, store.scripts().single())
     }
 
+    @Test fun batchPreservesUnselectedNeighborsAndReportsEachNestedResult() = runBlocking {
+        val wait = Step("Check", Kind.WAIT_IMAGE, image = "on.png", region = area)
+        val group = Step("Loop", Kind.LOOP, yes = listOf(tap, tap.copy(after = "before.png")))
+        val script = Script(game, "Selected", listOf(tap, wait, tap, group, tap.copy(enabled = false)))
+        snapshots(script, false)
+        snapshots(script, true)
+        store.save(script)
+        val files = root.walkTopDown().filter { it.isFile }.toSet()
+        val rows = mutableListOf<ReviewItem>()
+        OfflineReview(script, store, vision).testSelection(setOf(4, 3, 1)) { rows += it }
+        assertEquals(listOf(1, 3, 4), rows.map { it.index })
+        assertEquals("after.png", rows.first().before)
+        assertEquals(listOf(ReviewStatus.MATCHED, ReviewStatus.PROBLEM, ReviewStatus.SKIPPED), rows.map { it.status })
+        assertEquals(listOf(ReviewStatus.MATCHED, ReviewStatus.PROBLEM), rows[1].children.map { it.item.status })
+        assertTrue(rows.all { it.proposal == null })
+        assertEquals(files, root.walkTopDown().filter { it.isFile }.toSet())
+        assertEquals(script, store.scripts().single())
+    }
+
     @Test fun cancellationStopsBeforeTheNextStepAndCannotProduceAnApplicablePlan() = runBlocking {
         val script = Script(game, "Stop", listOf(tap.copy(enabled = false), tap))
         val rows = mutableListOf<ReviewItem>()
@@ -87,5 +106,27 @@ class OfflineReviewTest {
         assertTrue(task.isCancelled)
         assertFalse(completed)
         assertEquals(listOf(0), rows.map { it.index })
+    }
+
+    @Test fun cachedInspectionRebuildsThePlanAndRespectsPendingHints() = runBlocking {
+        val script = Script(game, "Review", listOf(tap))
+        snapshots(script, false)
+        snapshots(script, true)
+        val cache = OfflineReview.Cache()
+        val rows = mutableListOf<ReviewItem>()
+        suspend fun review(current: Script) = OfflineReview(current, store, vision, cache).run { rows += it }
+        val first = review(script)
+        assertEquals(1, first.proposals.size)
+        val renamed = script.copy(name = "Renamed")
+        val current = review(renamed)
+        assertSame(rows[0], rows[1])
+        assertTrue(runCatching { first.applyTo(renamed, setOf(0)) }.isFailure)
+        assertEquals(2, current.applyTo(renamed, setOf(0)).steps.size)
+        val deferred = renamed.copy(steps = listOf(tap.copy(reviewHint = ReviewHint("核对目标"))))
+        assertTrue(review(deferred).proposals.isEmpty())
+        assertNull(rows.last().proposal)
+        store.file(script, "before.png").writeBytes(store.file(script, "after.png").readBytes())
+        assertTrue(review(deferred).proposals.isEmpty())
+        assertEquals(ReviewStatus.PROBLEM, rows.last().status)
     }
 }
