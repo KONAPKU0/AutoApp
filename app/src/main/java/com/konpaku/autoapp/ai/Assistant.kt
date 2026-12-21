@@ -67,9 +67,9 @@ class Assistant(context: Context) {
     fun adviceFor(step: Step): String = step.storedAdvice()
     fun adviceFor(script: Script, index: Int): String = script.steps.getOrNull(index)?.storedAdvice().orEmpty()
 
-    internal fun diagnose(info: Diagnosis): Advice {
+    internal fun diagnose(info: Diagnosis, pattern: FailurePattern? = null): Advice {
         require(diagnosticEnabled && info.canSend)
-        return info.parse(send(info.payload(), credential.load()))
+        return info.parse(send(info.payload(pattern), credential.load()))
     }
 
     fun configure(key: String) {

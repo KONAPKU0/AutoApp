@@ -101,7 +101,6 @@ private fun FailureAnalysis(
     var waiting by remember { mutableStateOf(false) }
     var advice by remember { mutableStateOf<Advice?>(null) }
     var error by remember { mutableStateOf("") }
-    var confirm by remember { mutableStateOf(false) }
     var offerRecording by remember { mutableStateOf(false) }
     val ready = !host.active && host.busy.isBlank() && !waiting
     if (inspection.stale) {
@@ -126,27 +125,43 @@ private fun FailureAnalysis(
             if (report.changedPage) add("与录制时的菜单文字不一致")
         }.joinToString("\n"), style = MaterialTheme.typography.bodyMedium)
     }
+    val local = inspection.local
+    if (local == null) SuggestionPanel("本地判断", report.local)
+    else {
+        Surface(color = colors.primaryContainer,shape = RoundedCornerShape(16.dp)) {
+            Column(Modifier.fillMaxWidth().padding(14.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                Text("本地判断 · ${local.pattern.title}",fontWeight=FontWeight.SemiBold)
+                Text(if (local.pattern == FailurePattern.POPUP) report.local.explanation else local.pattern.guidance,
+                    style=MaterialTheme.typography.bodyMedium)
+                if (local.lines.isNotEmpty()) {
+                    HorizontalDivider()
+                    Text("本机证据",fontWeight=FontWeight.SemiBold)
+                    local.lines.forEach { Text(it,style=MaterialTheme.typography.bodySmall) }
+                }
+                if (inspection.fix == null && !report.pending && report.timeout && !host.active)
+                    Text("没有通过本地核验的修改方案，请在编辑器中检查。",style=MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
     TemplateRepairPanel(host, script, record, inspection, close)
-    SuggestionPanel("本地判断", report.local)
     ResumePanel(host,script,record,inspection,close)
     LearnVariant(host,script,record,inspection,close)
     if (host.player?.templateIncident?.matches(script, record) != true)
-        inspection.repair?.let { TargetRepair(host,script,record,report,it,ready,close) }
+        TargetRepair(host,script,record,inspection,ready,close)
     val ai = advice
     if (ai != null) {
-        if (ai == report.local) Text("DeepSeek 与本地建议一致", color = colors.primary)
-        else SuggestionPanel("DeepSeek 建议", ai)
+        SuggestionPanel("DeepSeek 参考意见", ai)
     } else if (report.canSend) {
         if (host.assistant.diagnosticEnabled) {
             Text(if (report.dialog != null) "仅发送弹窗类别、匹配状态和建议选项，不上传弹窗文字或图片。消耗少量 API 额度。"
-                else "点击后会向 DeepSeek 发送匹配状态和白名单菜单文字，消耗少量 API 额度。图片、原始日志、脚本和游戏名称仅留在手机。",
+                else "点击后会向 DeepSeek 发送本地判断类别、匹配状态和白名单菜单文字，消耗少量 API 额度。图片、原始日志、脚本和游戏名称仅留在手机。",
                 style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             OutlinedButton(enabled = !waiting && host.busy.isBlank() && (!host.active || host.paused), onClick = {
                 waiting = true
                 error = ""
                 scope.launch {
                     try {
-                        advice = withContext(Dispatchers.IO) { host.assistant.diagnose(report) }
+                        advice = withContext(Dispatchers.IO) { host.assistant.diagnose(report,local?.pattern) }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
@@ -180,37 +195,6 @@ private fun FailureAnalysis(
                     }) { Text("进入预览") }
                 },
                 dismissButton = { TextButton(onClick = { offerRecording = false }) { Text("取消") } }
-            )
-        }
-    }
-    val next = report.proposedTimeout()
-    if (next != null && (ai == Advice.WAIT || report.local == Advice.WAIT)) {
-        val original = requireNotNull(report.step)
-        Button(enabled = ready, onClick = { confirm = true }) { Text("预览超时调整") }
-        if (confirm) {
-            AlertDialog(
-                properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
-                onDismissRequest = { confirm = false },
-                title = { Text("调整第 ${record.step} 步") },
-                text = {
-                    Text("「${original.name}」识别超时\n${original.timeoutMs} ms → $next ms\n\n只修改这一项。保存后从下次运行生效，不会立即操作游戏。")
-                },
-                confirmButton = {
-                    TextButton(enabled = ready, onClick = {
-                        confirm = false
-                        val current = host.scripts.singleOrNull { it.id == script.id }
-                        val change = runCatching {
-                            check(current == script && !inspection.stale)
-                            report.applyConfirmedTimeout(script, record.step - 1)
-                        }.getOrNull()
-                        if (change == null) error = "脚本已变更，请重新检查。"
-                        else {
-                            close()
-                            host.saveEdit(change)
-                        }
-                    }) { Text("确认保存") }
-                },
-                dismissButton = { TextButton(onClick = { confirm = false }) { Text("取消") } }
             )
         }
     }

@@ -37,7 +37,7 @@ internal class SimulationHistory(
         val group = address.block(script)
         val index = address.index
         val step = group.steps[index]
-        val previous = group.steps.getOrNull(index-1)
+        val previous = group.steps.getOrNull(index-1).takeUnless { address.parent?.step(script)?.pageRoutes?.isNotEmpty() == true }
         // Playback logs only identify a top-level index. Never assign an outer failure to its children.
         if (address.parent == null) {
             val names = mutableSetOf<String>()

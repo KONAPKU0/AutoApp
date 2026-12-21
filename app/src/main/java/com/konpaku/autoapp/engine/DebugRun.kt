@@ -98,6 +98,7 @@ internal class DebugRun(
             enhance=replacement.enhance,manual=true,allowRetry=old.allowRetry && replacement.allowRetry,
             reviewHint=null,
             alternate=old.alternate.takeIf { replacement.kind==Kind.WAIT_IMAGE })
+        require(!old.modeChange() || target.modeChange()) { "保留模式开关保护，请停止后同步调整目标与完成区域" }
         require(target == replacement.copy(manual=true,reviewHint=null)) { "调试中仅可修改目标和识别设置，其他改动请在停止后保存" }
         return script.copy(steps=script.steps.toMutableList().apply { set(expected.index,target) })
             .also { checkScript(it,1,null) }

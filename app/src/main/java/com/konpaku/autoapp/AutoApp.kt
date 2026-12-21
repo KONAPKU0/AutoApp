@@ -5,7 +5,7 @@ import android.content.Intent
 import android.view.Surface
 import androidx.compose.runtime.*
 import com.konpaku.autoapp.ai.Assistant
-import com.konpaku.autoapp.ai.confirmRepair
+import com.konpaku.autoapp.ai.confirmDiagnosticFix
 import com.konpaku.autoapp.data.*
 import com.konpaku.autoapp.engine.Player
 import com.konpaku.autoapp.engine.DebugPoint
@@ -365,11 +365,11 @@ class AutoApp : Application() {
         }
     }
 
-    internal fun saveRepair(script:Script, record:TaskRecord, info:com.konpaku.autoapp.ai.Diagnosis,
-                            repair:com.konpaku.autoapp.ai.Repair) {
+    internal fun saveDiagnosticFix(script: Script, record: TaskRecord, fix: com.konpaku.autoapp.ai.CheckedFix) {
         if(active || busy.isNotBlank()) return
-        task("更新识别目标") {
-            val revised=withContext(Dispatchers.IO) { store.confirmRepair(script,record,info,repair) }
+        task("重新核验异常现场") {
+            val revised=withContext(Dispatchers.IO) { store.confirmDiagnosticFix(script,record,vision,fix) }
+            if (editing == script) edits.record(script,revised)
             refresh()
             if(editing?.id==script.id) editing=revised
             notice="已更新第 ${record.step} 步，下次运行生效。可从历史版本撤销"

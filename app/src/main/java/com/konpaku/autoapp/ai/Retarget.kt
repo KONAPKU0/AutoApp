@@ -53,26 +53,32 @@ internal fun Store.confirmRepair(script:Script,record:TaskRecord,info:Diagnosis,
         file(script,"script.json").lastModified()<=record.startedAt) { "脚本已修改，请重新诊断" }
     val frame=file(script,name).readBytes()
     require(repair.fingerprint.contentEquals(frame.fingerprint())) { "异常现场已改变，请重新检查" }
-    val box=repair.anchor.box
-    val base="repair-"+UUID.randomUUID()
-    val viaText=repair.anchor.label.isNotEmpty()
-    val click=s.kind.isTap()
-    val adjusted=s.copy(
-        templateBox=null, imageGroup=null, manual=true, enhance=com.konpaku.autoapp.data.Enhancement(),
-        x=if(click) (box.left+box.right)/2 else s.x,
-        y=if(click) (box.top+box.bottom)/2 else s.y,
-        region=box.padded(script.game),
-        kind=if (!viaText) s.kind else if(click) Kind.TAP_TEXT else Kind.WAIT_TEXT,
-        text=if (viaText) repair.anchor.label else s.text,
-        image=if (viaText) "" else "$base.png",
-        before=if(s.before.isNotBlank()) "$base.jpg" else "",
-        threshold=if(viaText) s.threshold else maxOf(.92f,s.threshold),
-        allowRetry=if(click) false else s.allowRetry
-    )
+    val adjusted=s.retargeted(script.game,repair,"repair-"+UUID.randomUUID())
     val change=script.copy(steps=script.steps.toMutableList().apply { this[index]=adjusted })
     checkScript(change,1,null)
-    if(!viaText) snapshot(script,adjusted.image,repair.bytes)
+    if(adjusted.image.isNotBlank()) snapshot(script,adjusted.image,repair.bytes)
     if(adjusted.before.isNotBlank()) snapshot(script,adjusted.before,frame)
     save(change)
     change
+}
+
+/** Identical geometry for the offline replay and for the saved step. */
+internal fun Step.retargeted(game: Game, repair: Repair, base: String): Step {
+    val box = repair.anchor.box
+    val viaText = repair.anchor.label.isNotEmpty()
+    val click = kind.isTap()
+    val oldBox = if (viaText) textAnchor ?: templateBox.takeIf { image.isEmpty() } else templateBox
+    val offset = if (click && oldBox != null) copy(textAnchor = oldBox).recordedTextHit(box) else null
+    return copy(
+        templateBox = box.takeIf { offset != null }, textAnchor = null, imageGroup = null, manual = true,
+        enhance = Enhancement(), x = if (click) offset?.x ?: (box.left+box.right)/2 else x,
+        y = if (click) offset?.y ?: (box.top+box.bottom)/2 else y,
+        region = box.padded(game),
+        kind = if (!viaText) kind else if (click) Kind.TAP_TEXT else Kind.WAIT_TEXT,
+        text = if (viaText) repair.anchor.label else text,
+        image = if (viaText) "" else "$base.png",
+        before = if (before.isNotBlank()) "$base.jpg" else "",
+        threshold = if (viaText) threshold else maxOf(.92f,threshold),
+        allowRetry = if (click) false else allowRetry
+    )
 }

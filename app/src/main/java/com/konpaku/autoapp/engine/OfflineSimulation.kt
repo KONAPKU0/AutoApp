@@ -92,7 +92,7 @@ internal class OfflineSimulation(
                     val image = data?.let { seen += fingerprint(it); decode(it) }
                     if (image == null) failed("结果画面损坏、过大或分辨率不符")
                     else try {
-                        val result = probe(image) { lines -> checkResult(marker,image,lines) }
+                        val result = probe(image) { lines -> checkResult(step,marker,image,lines) }
                         result.copy(detail = after.second + " · " + result.detail)
                     } finally { image.recycle() }
                 }
@@ -107,7 +107,7 @@ internal class OfflineSimulation(
                     if (!seen.add(fingerprint(data))) continue
                     val image = decode(data) ?: continue
                     try {
-                        val check = probe(image) { lines -> checkResult(marker,image,lines) }
+                        val check = probe(image) { lines -> checkResult(step,marker,image,lines) }
                         if (check.status == SimulationStatus.MATCH) {
                             notes += "「$label」能命中完成条件，可在步骤编辑中核对这张画面"
                             break
@@ -133,7 +133,7 @@ internal class OfflineSimulation(
                     val trial = probe(image) { lines ->
                         when (sample.kind) {
                             SampleKind.INCIDENT -> checkIncident(step,marker,image,lines)
-                            SampleKind.RESULT -> checkResult(requireNotNull(marker),image,lines)
+                            SampleKind.RESULT -> checkResult(step,requireNotNull(marker),image,lines)
                             SampleKind.TARGET -> {
                                 val observation = checkTarget(step,marker,image,lines)
                                 if (step.kind == Kind.IF && observation.side != null && observation.side != target.side)
@@ -195,8 +195,9 @@ internal class OfflineSimulation(
         return SimulationProbe(SimulationStatus.MATCH,"目标命中$evidence")
     }
 
-    private fun checkResult(marker: Outcome, image: Bitmap, lines: List<Label>): SimulationProbe {
-        val arrived = matcher.arrived(marker,image,lines)
+    private fun checkResult(step: Step, marker: Outcome, image: Bitmap, lines: List<Label>): SimulationProbe {
+        val arrived = if (step.modeChange()) matcher.find(step,image,lines)?.positive == false
+            else matcher.arrived(marker,image,lines)
         return when {
             arrived -> SimulationProbe(SimulationStatus.MATCH,"完成条件命中" + confidence())
             matcher.vetoed -> failed("完成条件存在视觉冲突")
@@ -206,7 +207,7 @@ internal class OfflineSimulation(
 
     private fun checkIncident(step: Step, marker: Outcome?, image: Bitmap, lines: List<Label>): SimulationProbe {
         val hit = matcher.find(step,image,lines)
-        val arrived = marker != null && matcher.arrived(marker,image,lines)
+        val arrived = if (step.modeChange()) hit?.positive == false else marker != null && matcher.arrived(marker,image,lines)
         return review(when {
             hit?.positive == true && arrived -> "目标和完成条件同时命中，请排查误判"
             hit?.positive == true -> "当前规则能找到目标，仍需确认当时操作阶段"

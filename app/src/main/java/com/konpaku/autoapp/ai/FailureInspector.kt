@@ -7,6 +7,7 @@ import com.konpaku.autoapp.data.*
 import com.konpaku.autoapp.engine.*
 import com.konpaku.autoapp.vision.Label
 import com.konpaku.autoapp.vision.Vision
+import kotlinx.coroutines.CancellationException
 
 internal class Inspection(
     val diagnosis: Diagnosis,
@@ -15,6 +16,8 @@ internal class Inspection(
     val stale: Boolean = false,
     val templateOnly: Boolean = false,
     val repair: Repair? = null,
+    val local: LocalDiagnosis? = null,
+    val fix: CheckedFix? = null,
 )
 
 /** Device-local comparison. Bitmaps and arbitrary OCR lines are never passed to the network. */
@@ -65,11 +68,16 @@ internal class FailureInspector(private val store: Store, private val vision: Vi
             popup = "弹窗" in reason || "确认框" in reason,
         )
         if (blocked) return Inspection(base, stale = stale)
-        val frame = read(script, Reports.image(store, script, record))
+        val photo = Reports.image(store,script,record)
+        val bytes = photo.takeIf { it.isNotBlank() }?.let { store.file(script,it).readBytes() }
+        val frame = bytes?.let { BitmapFactory.decodeByteArray(it,0,it.size) }
         val source = step?.let { read(script, it.before) }
         val templateOnly = source == null
         val reference = source ?: step?.let { read(script, it.image) }
-        if (frame == null) return Inspection(base, reference, stale = stale, templateOnly = templateOnly)
+        if (frame == null) {
+            val local = step?.let { LocalDiagnosis(base,observations=Stability(store,script,0L).track(it).samples) }
+            return Inspection(base,reference,stale=stale,templateOnly=templateOnly,local=local)
+        }
         val found = vision.read(frame)
         val old = source?.let(vision::read).orEmpty()
         val observed = found.map { it.text }
@@ -96,7 +104,33 @@ internal class FailureInspector(private val store: Store, private val vision: Vi
             before = before.map(Suggestions::label).filter(String::isNotEmpty),
             observed = observed.map(Suggestions::label).filter(String::isNotEmpty)
         )
-        val repair = if (stale) null else findRepair(script,record,store,vision,diagnosis,frame,found)
-        return Inspection(diagnosis.copy(uniqueCandidate=repair!=null), reference, frame, stale, templateOnly,repair)
+        if (step == null || stale) return Inspection(diagnosis,reference,frame,stale,templateOnly)
+        val replay = DiagnosticReplay(script,record,store,vision,frame,found,source,old)
+        val facts = replay.analyze(diagnosis)
+        // Preserve the full-frame relocation hint only if the production matcher actually missed.
+        val actual = diagnosis.copy(
+            target = when {
+                facts.target.count > 1 -> Finding.MULTIPLE
+                facts.target.matched -> Finding.PRESENT
+                facts.target.veto -> Finding.MISSING
+                else -> diagnosis.target
+            },
+            result = when {
+                facts.result.count > 1 -> Finding.MULTIPLE
+                facts.result.matched && !facts.result.veto -> Finding.PRESENT
+                facts.result.veto -> Finding.UNKNOWN
+                else -> diagnosis.result
+            })
+        fun <T> optional(work: () -> T): T? = try { work() }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { null }
+        val repair = if (!facts.permitsEdit(record)) null else optional {
+            findRepair(script,record,store,vision,actual,frame,found)
+        }
+        val report = actual.copy(uniqueCandidate=repair!=null)
+        val local = LocalDiagnosis(report,facts.target,facts.result,facts.beforeResult,facts.recent.samples,
+            facts.preconditionFailed)
+        val fix = optional { replay.preview(local,repair,requireNotNull(bytes).fingerprint().toList()) }
+        return Inspection(report,reference,frame,stale,templateOnly,repair,local,fix)
     }
 }
