@@ -13,6 +13,7 @@ import kotlin.math.abs
 internal fun ImageGroup.locate(
     main: String, frame: Bitmap, labels: List<Label>, region: Rect?, settings: Enhancement,
     threshold: Float, vision: Vision, load: (String) -> Bitmap,
+    onRejected: () -> Unit = {},
 ): Label? {
     val width = box.right - box.left
     val height = box.bottom - box.top
@@ -37,7 +38,10 @@ internal fun ImageGroup.locate(
                 val hit = vision.matchEnhanced(frame,template,area,settings,threshold) ?: continue
                 if (!hit.score.isFinite()) continue
                 if (hit.score >= threshold) {
-                    if (negative.isNotEmpty() && !vision.acceptAppearance(frame,hit.box,template,negative,load)) return null
+                    if (negative.isNotEmpty() && !vision.acceptAppearance(frame,hit.box,template,negative,load)) {
+                        onRejected()
+                        return null
+                    }
                     val first = accepted
                     check(first == null || abs(first.left - hit.box.left) <= 3 &&
                         abs(first.top - hit.box.top) <= 3) { "多处图标同时命中，请缩小范围或更换定位文字" }

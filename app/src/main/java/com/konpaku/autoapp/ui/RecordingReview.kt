@@ -32,7 +32,7 @@ import com.konpaku.autoapp.engine.ReviewStatus
 import com.konpaku.autoapp.recorder.RecordingPlan
 import kotlinx.coroutines.*
 
-private enum class ReviewFilter { DEFERRED, ALL, ISSUES, CHANGES }
+private enum class ReviewFilter { DEFERRED, ALL, ISSUES, CHANGES, NOTICES }
 
 @Composable
 internal fun RecordingReview(host: AutoApp, script: Script, pending: List<DeferredReview>,
@@ -87,6 +87,8 @@ internal fun RecordingReview(host: AutoApp, script: Script, pending: List<Deferr
         if (selection.isEmpty()) null else runCatching { plan?.applyTo(script, selection) }.getOrNull()
     }
     val flagged = rows.count { it.needsReview }
+    var ignored by remember(script, round) { mutableStateOf(emptySet<Int>()) }
+    val notices = rows.count { it.notice != null && it.index !in ignored }
     val colors = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
     val list = rows.filter { row ->
@@ -94,6 +96,7 @@ internal fun RecordingReview(host: AutoApp, script: Script, pending: List<Deferr
             ReviewFilter.DEFERRED -> false
             ReviewFilter.ALL -> true
             ReviewFilter.ISSUES -> row.needsReview
+            ReviewFilter.NOTICES -> row.notice != null && row.index !in ignored
             ReviewFilter.CHANGES -> proposals.any { it.index == row.index }
         }
     }
@@ -123,6 +126,8 @@ internal fun RecordingReview(host: AutoApp, script: Script, pending: List<Deferr
                 if (pending.isNotEmpty() || deferred) FilterChip(deferred,
                     { select(ReviewFilter.DEFERRED) }, { Text("稍后处理 ${pending.size}") })
                 FilterChip(filter == ReviewFilter.ALL, { select(ReviewFilter.ALL) }, { Text("全部") })
+                if (notices > 0 || filter == ReviewFilter.NOTICES) FilterChip(filter == ReviewFilter.NOTICES,
+                    { select(ReviewFilter.NOTICES) }, { Text("疑似公告 $notices") })
                 FilterChip(filter == ReviewFilter.ISSUES, { select(ReviewFilter.ISSUES) }, { Text("需核对 $flagged") })
                 if (proposals.isNotEmpty() || filter == ReviewFilter.CHANGES) FilterChip(filter == ReviewFilter.CHANGES,
                     { select(ReviewFilter.CHANGES) }, { Text("建议 ${proposals.size}") })
@@ -172,6 +177,7 @@ internal fun RecordingReview(host: AutoApp, script: Script, pending: List<Deferr
                     !batch && plan == null -> "可重新检查全部步骤"
                     filter == ReviewFilter.ISSUES -> "已检查的截图中没有发现待核对项"
                     filter == ReviewFilter.CHANGES -> "没有可应用的建议"
+                    filter == ReviewFilter.NOTICES -> "没有待确认的公告"
                     else -> "暂无可检查的步骤"
                 }, style = typography.bodyMedium)
             }
@@ -195,11 +201,17 @@ internal fun RecordingReview(host: AutoApp, script: Script, pending: List<Deferr
                             TextButton(enabled = ready, onClick = { edit(StepAddress(index), false) }) { Text("编辑") }
                         }
                         if (pending.any { it.index == index }) Text("有稍后处理的提示", color = colors.tertiary)
-                        if (row.status >= ReviewStatus.INCOMPLETE) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (row.status >= ReviewStatus.INCOMPLETE || row.notice != null && index !in ignored)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             ReviewPreview(host, script, row.before, "目标画面")
                             ReviewPreview(host, script, row.after, "结果画面")
                         }
                         Text(row.detail, style = typography.bodyMedium)
+                        if (index !in ignored) row.notice?.let { sample ->
+                            NoticeChoice(sample,ready && scan == null, { ignored = ignored + index }) { global ->
+                                host.acceptNotice(script,index,sample,global) { round++ }
+                            }
+                        }
                         row.repeat?.let { Text(it.text, style = typography.bodySmall, color = color) }
                         if (step.manual) Text("已手动编辑，将保留设置", style = typography.bodySmall)
                         if (advice.isNotEmpty()) Text("AI 提示 · $advice", style = typography.bodySmall,

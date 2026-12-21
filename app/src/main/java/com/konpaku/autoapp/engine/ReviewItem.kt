@@ -34,6 +34,7 @@ internal data class ReviewItem(
     val proposal: RecordingProposal? = null,
     val children: List<ChildReview> = emptyList(),
     val repeat: RepeatEvidence? = null,
+    val notice: NoticeSample? = null,
 ) {
     val needsReview: Boolean get() = status >= ReviewStatus.INCOMPLETE || repeat?.reliable == false ||
         children.any { it.item.needsReview }

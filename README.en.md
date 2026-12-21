@@ -6,6 +6,12 @@ AutoApp records and replays Android game routines on a virtual display. Record s
 
 **Android 10+ · ARM64 · Requires [Shizuku](https://shizuku.rikka.app/) · Simplified Chinese interface**
 
+## 2.11 · Page library and notice handling
+
+Name a page in the preview. Two frames must reproduce a local crop and its position relative to a separate text landmark. The editor can insert a wait for that page or use it as a tap result. Each step keeps its own copy.
+
+Recording review can suggest remembering a notice dismissal for this game, making it optional, or ignoring the suggestion. Reuse requires explicit approval. Playback checks the title, close control and return state. Unknown dialogs, confirmations and payments require manual review.
+
 ## 2.10 · On-device icon verification
 
 Local vision is on by default. Test an image step to compare its crop with positive and negative samples. Playback checks only candidates scoring below 94% or with explicit negatives. Reference vectors are cached. The model can veto a match but cannot initiate a tap. Regular image checks remain active if the model is disabled or unavailable.

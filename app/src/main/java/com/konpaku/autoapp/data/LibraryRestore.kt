@@ -87,7 +87,8 @@ internal fun importLibrary(store: Store, ledger: DailyLedger, incoming: Incoming
             index.profiles.forEach { (game,config) ->
                 if (profileAssets(game).id !in skipProfiles) {
                     staging.saveAssist(game,config.copy(returnId=ref(config.returnId),
-                        popups=config.popups.map { it.copy(scriptId=ref(it.scriptId)) }))
+                        popups=config.popups.map { it.copy(scriptId=ref(it.scriptId),
+                            learnedFrom=scripts[it.learnedFrom] ?: it.learnedFrom) }))
                 }
             }
             incoming.media.forEach { (key, source) ->

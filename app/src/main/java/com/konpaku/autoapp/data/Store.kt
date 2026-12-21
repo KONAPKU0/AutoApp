@@ -171,12 +171,16 @@ class Store(internal val root: File) {
 
     fun assist(game: Game): GameAssist {
         val f = file(profileAssets(game), "assist.json")
-        return if (f.exists()) json.decodeFromString<GameAssist>(f.readText()).also { it.validate() }
+        return if (f.exists()) json.decodeFromString<GameAssist>(f.readText()).also { cfg ->
+            cfg.validate()
+            cfg.pages.forEach { it.checkPage(game) }
+        }
             else GameAssist()
     }
 
     fun saveAssist(game: Game, value: GameAssist) {
         value.validate()
+        value.pages.forEach { it.checkPage(game) }
         encode(file(profileAssets(game), "assist.json"), value)
     }
 

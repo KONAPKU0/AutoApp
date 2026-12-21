@@ -47,6 +47,22 @@ class ImageGroupDeviceTest {
         } finally { tile.recycle() }
     }
 
+    @Test fun disputedMatchCannotPassThroughAlternateOrAuthorizeRetry() {
+        val frame = scene(true,false)
+        try {
+            val sample = crop(frame,80)
+            val matcher = FrameMatcher(script,app.store,app.vision,
+                drafts=mapOf("day.png" to sample, "no.png" to sample, "another.png" to sample))
+            val wait = tap.copy(kind=Kind.WAIT_IMAGE, imageGroup=ImageGroup(group.box,negative=listOf("no.png")),
+                variants=listOf(ImageMarker("another.png",Region(0,0,160,160))))
+            assertNull(matcher.find(wait,frame,emptyList()))
+            assertTrue(matcher.vetoed)
+            val goal = requireNotNull(tap.resultMarker(wait))
+            assertFalse(matcher.arrived(goal,frame,emptyList()))
+            assertTrue(matcher.arrived(goal,frame,emptyList(),beforeTap=true))
+        } finally { frame.recycle() }
+    }
+
     @Test fun uniqueAdditionalAppearanceMovesOffsetAndAnchorResolvesTwoLocations() {
         val both = scene(true,true)
         val night = scene(false,true)

@@ -75,12 +75,13 @@ internal class FrameMatcher(
                 return yes ?: no?.copy(positive = false)
             }
             Kind.WAIT_IMAGE -> findTarget(step, "", step.image, bitmap, labels, region)
-                ?: if (step.imageGroup?.anchor != null) null else
+                ?: if (vetoed || step.imageGroup?.requiresPrimary() == true) null else
                     step.alternate?.let { matchAlternate(it, bitmap) }
                         ?: step.variants.firstNotNullOfOrNull { matchAlternate(it, bitmap) }
             Kind.TAP_IMAGE -> findTarget(step, "", step.image, bitmap, labels, region)
             Kind.WAIT_TEXT -> findTarget(step, step.text, step.image, bitmap, labels, region)
-                ?: step.variants.firstNotNullOfOrNull { matchAlternate(it, bitmap) }
+                ?: if (vetoed || step.imageGroup?.requiresPrimary() == true) null else
+                    step.variants.firstNotNullOfOrNull { matchAlternate(it, bitmap) }
             Kind.TAP_TEXT -> findTarget(step, step.text, step.image, bitmap, labels, region)
             else -> {
                 // Coordinate gestures are valid only in the same context in which they were recorded.
@@ -162,10 +163,14 @@ internal class FrameMatcher(
         }
         if (result.image.isNotBlank() && matchImage(result.image, result.threshold, bitmap, region,
                 result.enhance, result.imageGroup, labels) != null) return true
-        if (result.imageGroup?.anchor != null) return false
+        // A disputed match cannot confirm success or prove that it is safe to tap again.
+        if (vetoed) return beforeTap
+        if (result.imageGroup?.requiresPrimary() == true) return false
         return result.alternate?.let { matchAlternate(it, bitmap) } != null ||
-            result.variants.any { matchAlternate(it, bitmap) != null }
+            result.variants.any { matchAlternate(it, bitmap) != null } || (beforeTap && vetoed)
     }
+
+    private fun ImageGroup.requiresPrimary() = anchor != null || negative.isNotEmpty()
 
     private fun matchAlternate(marker: ImageMarker, bitmap: Bitmap): Hit? {
         val bounds = with(marker.region) { Rect(left, top, right, bottom) }
@@ -185,12 +190,13 @@ internal class FrameMatcher(
                 return true
             val result = visual.check(bitmap,hit.box,image,group,ref,::loadImage) ?: return true
             similarity = result
-            vetoed = result.reject || (result.ambiguous && result.negative != null && result.negative >= result.positive) ||
+            vetoed = vetoed || result.reject || (result.ambiguous && result.negative != null && result.negative >= result.positive) ||
                 (hit.score < .94f && result.positive < .25f)
             return !vetoed
         }
         if (group != null) {
-            val best = group.locate(image, bitmap, labels, region, enhance, threshold, vision, ::loadImage)
+            val best = group.locate(image, bitmap, labels, region, enhance, threshold, vision, ::loadImage,
+                onRejected = { vetoed = true })
             testedImage = best
             return best?.takeIf { accepted(it) }?.also { evidence = it }?.box
         }

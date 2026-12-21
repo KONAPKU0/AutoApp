@@ -100,6 +100,10 @@ private fun LibraryIndex.assets(): Map<String,Game> {
         game.checkGame()
         require(game.pkg in gameIds) { "主页配置缺少游戏" }
         config.validate()
+        config.pages.forEach {
+            it.checkPage(game)
+            add(profileAssets(game).id, game, it.image)
+        }
         (listOf(config.returnId) + config.popups.map { it.scriptId }).filter(String::isNotEmpty).forEach {
             val s = byId[it]
             require(s != null && s.game.compatibleWith(game) && s.canAssist()) { "主页或弹窗脚本已失效" }

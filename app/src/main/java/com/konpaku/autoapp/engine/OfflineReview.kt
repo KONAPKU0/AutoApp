@@ -177,6 +177,7 @@ internal class OfflineReview(
             !Safety.approval(step.name) && !Safety.approval(step.text)
         var addition: RecordingProposal? = null
         var recommendation = proposal?.takeIf { canSuggest && it.kind in setOf(RecordingChange.WAIT, RecordingChange.FINISH) }
+        var notice: NoticeSample? = null
         val target = frame(before) { image, labels ->
             val hit = matcher.find(step, image, labels)
                 ?: return ReviewItem(i, ReviewStatus.PROBLEM, "录制画面未命中目标，请核对文字或模板")
@@ -198,6 +199,9 @@ internal class OfflineReview(
                 return ReviewItem(i, ReviewStatus.PROBLEM, "$title · 操作前已出现结果，请换一个完成标志")
             if (recommendation?.kind == RecordingChange.WAIT &&
                 !verifies(recommendation?.replacement?.first(), image, labels)) recommendation = null
+            if (group === script && canSuggest && marker != null && !hit.approval && i > 0 &&
+                !step.manual && noticeHeading(labels,script.game) != null)
+                notice = NoticeLearning(script,store,vision).suggest(i,image,labels)
             title
         }
         return frame(after) { image, labels ->
@@ -210,7 +214,8 @@ internal class OfflineReview(
                 "$target · 发现操作后新增的文字「${result.text}」", proposal = addition)
             if (recommendation?.kind == RecordingChange.FINISH &&
                 !verifies(recommendation?.replacement?.last(), image, labels)) recommendation = null
-            ReviewItem(i, ReviewStatus.MATCHED, "$target · 完成标志已匹配", proposal = recommendation)
+            ReviewItem(i, ReviewStatus.MATCHED, "$target · 完成标志已匹配",
+                proposal = recommendation.takeIf { notice == null }, notice = notice)
         }
     }
 

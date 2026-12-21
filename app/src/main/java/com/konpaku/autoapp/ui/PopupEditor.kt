@@ -22,6 +22,13 @@ internal fun PopupEditor(
     close: () -> Unit, update: (GameAssist) -> Unit,
 ) {
     val old = cfg.popups.getOrNull(index)
+    if (old != null && old.learnedFrom.isNotEmpty()) {
+        AlertDialog(onDismissRequest = close, title = { Text("已记住「${old.title}」") },
+            text = { Text("仅在同游戏同规格的其他脚本中按标题、位置及关闭图案响应。每份脚本最多一次。移除规则后，响应脚本仍保留，可单独删除。") },
+            confirmButton = { TextButton({ update(cfg.copy(popups = cfg.popups - old)) }) { Text("移除规则") } },
+            dismissButton = { TextButton(close) { Text("返回") } })
+        return
+    }
     var title by remember { mutableStateOf(old?.title.orEmpty()) }
     var kind by remember { mutableStateOf(old?.kind ?: PopupKind.NOTICE) }
     var id by remember { mutableStateOf(old?.scriptId.orEmpty()) }

@@ -243,6 +243,44 @@ class AutoApp : Application() {
         launchQueue(listOf(prefix to 1),null,emptyList(),false,script,null,append=append)
     }
 
+    internal fun acceptNotice(script: Script, index: Int, sample: com.konpaku.autoapp.engine.NoticeSample,
+                              global: Boolean, done: () -> Unit) {
+        if (active || editing != script) return
+        task("复核公告响应") {
+            val revised = withContext(Dispatchers.IO) {
+                com.konpaku.autoapp.engine.NoticeLearning(script,store,vision).accept(index,sample,global)
+            }
+            if (revised != script) edits.record(script,revised)
+            refresh()
+            if (editing?.id == script.id) editing = revised
+            notice = if (global) "已添加公告响应，可在「主页与弹窗」管理" else "已将关闭公告设为可选步骤"
+            done()
+        }
+    }
+
+    internal fun rememberPage(name: String) {
+        val g = game ?: return
+        val remote = link.device ?: return
+        if (active) return
+        task("核对页面标志") {
+            val page = withContext(Dispatchers.IO) {
+                com.konpaku.autoapp.engine.learnPage(g,name.trim(),store,vision,remote)
+            }
+            notice = "已记住「${page.name}」的「${page.title}」和「${page.word.text}」"
+        }
+    }
+
+    internal fun usePage(script: Script, page: SavedPage, index: Int, finish: Boolean) {
+        if (active || editing != script) return
+        task("应用页面标志") {
+            val revised = withContext(Dispatchers.IO) { store.applyPage(script,page,index,finish) }
+            edits.record(script,revised)
+            refresh()
+            if (editing?.id == script.id) editing = revised
+            notice = "已应用「${page.name}」，可在历史版本中撤销"
+        }
+    }
+
     fun learnHome() {
         val g = game ?: return
         if (active) return

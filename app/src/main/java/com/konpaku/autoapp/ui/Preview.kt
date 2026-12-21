@@ -5,6 +5,8 @@ import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
@@ -74,6 +76,8 @@ fun Preview(host:AutoApp, g:Game, onRotate:(Boolean)->Unit) {
 
 @Composable
 private fun PreviewControls(host: AutoApp, onRotate:(Boolean)->Unit) {
+    var pages by remember { mutableStateOf(false) }
+    if (pages && !host.active) host.game?.let { PageLibrary(host,it,null) { pages = false } }
     var review by remember(host.paused) { mutableStateOf(false) }
     val debugPlayer = host.player?.takeIf { it.debugging && host.paused }
     val point = debugPlayer?.debugPoint
@@ -135,7 +139,7 @@ private fun PreviewControls(host: AutoApp, onRotate:(Boolean)->Unit) {
                 }
             }
         } else {
-            val narrow = maxWidth < 680.dp
+            val narrow = maxWidth < (if (host.active) 680.dp else 760.dp)
             val actions: @Composable () -> Unit = {
                 if(host.active) {
                     if (point != null) Control("调试",{debugOpen=true})
@@ -145,6 +149,7 @@ private fun PreviewControls(host: AutoApp, onRotate:(Boolean)->Unit) {
                     Control(if(recording) "结束录制" else "停止",host::stopAction,true)
                 } else {
                     Control("设为主页",host::learnHome)
+                    Control("页面库",{ pages = true })
                     Control("关闭游戏",host::closeGame)
                     Control("开始录制", {
                         if (host.needsRecordingGuide()) guide = true
@@ -174,7 +179,7 @@ private fun PreviewControls(host: AutoApp, onRotate:(Boolean)->Unit) {
                     Icon(Icons.Default.Close,"隐藏控制栏", tint=Color.White)
                 }
               }
-              if (narrow) Row(Modifier.fillMaxWidth().padding(bottom=10.dp),
+              if (narrow) Row(Modifier.fillMaxWidth().padding(bottom=10.dp).horizontalScroll(rememberScrollState()),
                   horizontalArrangement = Arrangement.Center) { actions() }
             }
         }

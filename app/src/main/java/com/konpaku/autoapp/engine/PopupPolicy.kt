@@ -1,6 +1,7 @@
 package com.konpaku.autoapp.engine
 
 import com.konpaku.autoapp.data.Kind
+import com.konpaku.autoapp.data.GameAssist
 import com.konpaku.autoapp.vision.Label
 import com.konpaku.autoapp.data.PopupKind
 import com.konpaku.autoapp.data.PopupRule
@@ -35,8 +36,19 @@ internal fun Script.supportsPopup(kind: PopupKind): Boolean {
     return !matchesText(tap.text, retryButtons)
 }
 
+/** The recorded route handles its own demonstration. Never dispatch a second close tap there. */
+internal fun GameAssist.forRoute(id: String) = copy(popups = popups.filterNot {
+    it.learnedFrom.isNotEmpty() && (it.learnedFrom == id || it.scriptId == id)
+})
+
 internal fun PopupRule.requireHelper(helper: Script?) {
     check(helper != null && helper.id == scriptId && helper.canAssist()) { "弹窗脚本不可用，请在「主页与弹窗」重新选择" }
+    if (learnedFrom.isNotEmpty()) {
+        val tap = helper.steps.singleOrNull()
+        check(kind == PopupKind.NOTICE && stepsDigest.isNotEmpty() && tap != null && tap.kind == Kind.TAP_IMAGE &&
+            tap.verifyResult && tap.outcome != null && !tap.allowRetry && tap.imageGroup?.anchor?.text == title &&
+            tap.templateBox != null && tap.threshold >= .94f) { "公告响应缺少标题、关闭图案或返回标志，请重新记录" }
+    }
     // Legacy rules without a fingerprint retain the original short-helper policy.
     if (stepsDigest.isNotEmpty() || kind != PopupKind.NOTICE) {
         check(helper.supportsPopup(kind) && helper.popupDigest() == stepsDigest) {
@@ -84,6 +96,9 @@ internal fun selectPopup(rules: List<PopupRule>, words: List<Pair<String,Float>>
     check(rule.kind != PopupKind.MANUAL) { "已按规则暂停 · ${rule.title}" }
     val title = words.singleOrNull { matchesText(it.first,rule.title) }
     check(title != null && title.second >= .86f) { "弹窗标题重复或识别不清，请手动处理" }
+    if (rule.learnedFrom.isNotEmpty()) check(text.none { consequential.containsMatchIn(normalized(it)) }) {
+        "公告可能包含奖励或兑换，请手动核对"
+    }
     check(!network || rule.kind == PopupKind.NETWORK) { "网络错误只允许使用单独登记的重试规则" }
     check(!Safety.screenWarning(text) && text.none { Safety.approval(it) || Safety.blocked(it) }) {
         "弹窗可能涉及敏感操作，请手动处理"

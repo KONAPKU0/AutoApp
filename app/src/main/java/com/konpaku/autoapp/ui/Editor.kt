@@ -188,6 +188,9 @@ fun Editor(host: AutoApp, script: Script) {
                             modifier = Modifier.fillMaxWidth(), enabled = ready) { Text("批量更新引用") }
                         if (tools) {
                             HorizontalDivider()
+                            TextButton(enabled = ready, onClick = { dialog = "pages" }, modifier = Modifier.fillMaxWidth()) {
+                                Text("页面库")
+                            }
                             OutlinedButton(enabled = ready, onClick = { dialog = "stability" }, modifier = Modifier.fillMaxWidth()) {
                                 Text("运行稳定性与更新检查")
                             }
@@ -321,6 +324,7 @@ fun Editor(host: AutoApp, script: Script) {
     val dismiss = { dialog = "" }
     when (dialog) {
         "groups" -> SharedGroupsDialog(host, script, dismiss)
+        "pages" -> PageLibrary(host,script.game,script,dismiss)
         "debug" -> DebugSetup(script,dismiss) { stops,start ->
             dismiss()
             host.debug(script,stops,start)

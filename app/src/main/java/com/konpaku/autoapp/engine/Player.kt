@@ -197,7 +197,8 @@ class Player(
         // Validate the entire selection before even the launch script can send a tap.
         require(queue.isNotEmpty()) { "没有可执行的分段" }
         val game = queue.first().first.game
-        assist = store.assist(game)
+        val profile = store.assist(game)
+        assist = profile
         home = HomeGuard(game,store,vision)
         trialRun = trial != null || debugging
         helpers = if (assist.returnId.isNotEmpty() || assist.popups.isNotEmpty())
@@ -224,6 +225,7 @@ class Player(
                     blocked++
                     return@forEachIndexed
                 }
+                assist = profile.forRoute(script.id)
                 trace.clear()
                 skippedByRule = false
                 skippedSteps = 0
@@ -785,7 +787,7 @@ class Player(
                         val fresh = capture()
                         var sample: ByteArray? = null
                         val stable = try {
-                            if (activePopup != null) guardPopupTap(matcher.read(fresh),hit)
+                            val popupLines = activePopup?.let { matcher.read(fresh).also { guardPopupTap(it,hit) } }
                             if (recordedReward != null) {
                                 val current = matcher.read(fresh)
                                 check(!current.loading() && identifyPopup(current) == recordedReward) {
@@ -793,7 +795,11 @@ class Player(
                                 }
                             }
                             val masked = chosen.enhance.weighted || chosen.enhance.mask.isNotEmpty() || chosen.imageGroup != null
-                            if (repair != null) {
+                            if (popupLines != null && activePopup?.learnedFrom?.isNotEmpty() == true) {
+                                imageHit && !hit.approval && result != null &&
+                                    matcher.find(chosen,fresh,popupLines) == hit &&
+                                    !matcher.arrived(result,fresh,popupLines,beforeTap = true)
+                            } else if (repair != null) {
                                 // The user may have navigated after diagnosis. Never use the incident as a tap.
                                 val live = matcher.read(fresh)
                                 imageHit && recordedReward == null && activePopup == null &&
@@ -812,6 +818,11 @@ class Player(
                                     (repaired == null || calibration?.confirms(fresh, hit, repaired.enhance) == true)
                                 if (safe && calibration != null) sample = lastFrame
                                 unchanged && (repaired == null || safe) && (masked || matcher.sameTarget(bitmap, fresh, hit))
+                            } else if (hit.approval) {
+                                val live = popupLines ?: matcher.read(fresh)
+                                !live.loading() && matcher.sameTarget(bitmap, fresh, hit) &&
+                                    matcher.find(chosen, fresh, live) == hit &&
+                                    (result == null || !matcher.arrived(result, fresh, live, beforeTap = true))
                             } else matcher.sameTarget(bitmap, fresh, hit)
                         } finally { fresh.recycle() }
                         if (stable) {
