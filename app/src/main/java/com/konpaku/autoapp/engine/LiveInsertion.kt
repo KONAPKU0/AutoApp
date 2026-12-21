@@ -44,9 +44,20 @@ internal class InsertionPoint private constructor(val script: Script, val index:
 }
 
 internal fun Step.safeDestination() = enabled && kind in setOf(Kind.TAP_TEXT,Kind.TAP_IMAGE,Kind.WAIT_TEXT,Kind.WAIT_IMAGE) &&
-    !lostJump && !Safety.blocked(name) && !Safety.approval(name) &&
+    !lostJump && !Safety.blockedDescription(name) && !Safety.approval(name) &&
     text.split('|').none { Safety.approval(it) || isLoadingLabel(it) || Safety.blocked(it) } &&
     !consequential.containsMatchIn(normalized(name + text))
+
+/** Reuse the debugger's strict edit contract. Neither an action nor an unverified
+ * screen transition may be introduced by the live editor. */
+internal fun InsertionPoint.retarget(replacement: Step): Script {
+    require(target.safeDestination() && replacement.safeDestination()) { "该操作需停止后编辑" }
+    require(!target.kind.isTap() || target.verifyResult &&
+        target.resultMarker(script.steps.getOrNull(index+1)) != null) { "点击步骤需要有效的完成检查" }
+    val guard = DebugRun(script, emptySet(), index)
+    guard.enter(index, target, script.steps.getOrNull(index+1), false)
+    return guard.validateEdit(checkNotNull(guard.point),replacement)
+}
 
 /** Never transplant a template file name between scripts without importing that asset. */
 internal fun Step.asMarker() = Outcome(if (kind == Kind.WAIT_TEXT || kind == Kind.TAP_TEXT) text else "",

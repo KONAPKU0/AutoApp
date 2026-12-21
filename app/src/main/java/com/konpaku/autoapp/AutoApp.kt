@@ -15,6 +15,8 @@ import com.konpaku.autoapp.engine.InsertionPoint
 import com.konpaku.autoapp.engine.ProgressJournal
 import com.konpaku.autoapp.engine.VerifiedProgress
 import com.konpaku.autoapp.engine.prepare
+import com.konpaku.autoapp.engine.retarget
+import com.konpaku.autoapp.engine.verifyNext
 import com.konpaku.autoapp.engine.startingAt
 import com.konpaku.autoapp.engine.learnState
 import com.konpaku.autoapp.recorder.Analyzer
@@ -1078,6 +1080,45 @@ class AutoApp : Application() {
         } finally {
             savingDebugEdit = false
             busy = ""
+        }
+        togglePause()
+    }
+
+    internal suspend fun repairPaused(point: InsertionPoint, step: Step, keep: Boolean) {
+        val p = checkNotNull(player)
+        val source = point.script
+        val session = repairs
+        val display = displayId
+        val remote = checkNotNull(link.device) { "连接已断开" }
+        fun current() = !cancelBatch && !switching && paused && p === player && p.insertionPoint === point &&
+            inProgress === source && session === repairs && remote === link.device && display > 0 && displayId == display
+        check(!savingDebugEdit && canInsert === point && current()) { "暂停位置已改变" }
+        val update = point.retarget(step)
+        savingDebugEdit = true
+        busy = "正在用两帧现场画面试识别"
+        try {
+            cancelTouch()
+            withContext(input) { /* Drain preview gestures before sampling. */ }
+            withContext(Dispatchers.IO) { verifyNext(update,point.index,remote,store,vision) }
+            check(current()) { "现场已变化，请重新核对" }
+            withContext(NonCancellable + Dispatchers.IO) {
+                synchronized(store) {
+                    check(store.scripts().singleOrNull { it.id==source.id } == source) { "原脚本已改变" }
+                    if (keep) store.save(update)
+                }
+            }
+            session.saved(source,if (keep) update else source)
+            if (keep) {
+                edits.record(source,update)
+                if (editing?.id == source.id) editing = update
+                refresh()
+            }
+            check(current()) { "暂停位置变化，已取消续跑" }
+            p.useRepairedTarget(point,update)
+            inProgress = update
+        } finally {
+            busy = ""
+            savingDebugEdit = false
         }
         togglePause()
     }

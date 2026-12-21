@@ -104,6 +104,27 @@ class LiveInsertionDeviceTest {
         }
     }
 
+    @Test fun temporaryRepairResumesCurrentLookupAndPreservesStoredVersion() = runBlocking {
+        withTimeout(25_000) {
+            val original = mail.copy(text="OLD",timeoutMs=2000)
+            val script = Script(game,"任务",listOf(wait,original))
+            store.save(script)
+            val paused=CompletableDeferred<String>()
+            val player=Player(screen,app.vision,store,onPause={ check(paused.complete(it)) { it } })
+            val run=async { player.play(script) }
+            val reason = paused.await()
+            val point = checkNotNull(player.insertionPoint) { reason }
+            val update = point.retarget(original.copy(text="MAIL"))
+            verifyNext(update,point.index,screen,store,app.vision)
+            player.useRepairedTarget(point,update)
+            assertTrue(runCatching { player.useRepairedTarget(point,update) }.isFailure)
+            player.resume()
+            assertEquals("已完成 1 轮",run.await())
+            assertEquals(script,store.scripts().single())
+            assertEquals(0,screen.down)
+        }
+    }
+
     @Test fun interruptionKeepsOnlyVerifiedProgressAndMixedFramesCannotResume() = runBlocking {
         withTimeout(30_000) {
             val script = Script(game,"恢复",listOf(wait,mail))

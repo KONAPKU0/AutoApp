@@ -94,7 +94,7 @@ internal class DebugRun(
         // No edits to the gesture, branches, result checks, delays or recovery behaviour.
         val target = old.copy(kind=replacement.kind,text=replacement.text,image=replacement.image,
             region=replacement.region,threshold=replacement.threshold,fuzzy=replacement.fuzzy,
-            templateBox=replacement.templateBox,x=replacement.x,y=replacement.y,imageGroup=replacement.imageGroup,
+            templateBox=replacement.templateBox,textAnchor=replacement.textAnchor,x=replacement.x,y=replacement.y,imageGroup=replacement.imageGroup,
             enhance=replacement.enhance,manual=true,allowRetry=old.allowRetry && replacement.allowRetry,
             reviewHint=null,
             alternate=old.alternate.takeIf { replacement.kind==Kind.WAIT_IMAGE })

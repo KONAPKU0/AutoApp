@@ -22,7 +22,8 @@ internal fun RecognitionEditor(
     host: AutoApp, script: Script, index: Int, marker: Outcome?, dismiss: () -> Unit,
     onDelete: (() -> Unit)?, onSave: (Step) -> Unit, repair: (suspend (Step) -> Unit)? = null,
     position: String = "第 ${index + 1} 步", reidentify: Boolean = false,
-    process: ((Step) -> Unit)? = null, hasNext: Boolean = false
+    process: ((Step) -> Unit)? = null, hasNext: Boolean = false,
+    keepRepair: Boolean = true, onKeepRepair: ((Boolean) -> Unit)? = null
 ) {
     val step = script.steps[index]
     val tap = step.kind.isTap()
@@ -84,7 +85,8 @@ internal fun RecognitionEditor(
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             TextButton(enabled = !saving, onClick = dismiss) { Text("取消") }
             Text("编辑$position", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-            Button(enabled = canSave, onClick = { save() }) { Text(if (saving) "保存中" else if (repair == null) "保存" else "保存并继续") }
+            Button(enabled = canSave, onClick = { save() }) { Text(if (saving) "处理中" else if (repair == null) "保存"
+                else if (!keepRepair) "本次使用并继续" else "保存并继续") }
         }
         if (process != null) FilledTonalButton(onClick = { save(true) }, enabled = canSave,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp)) {
@@ -94,7 +96,10 @@ internal fun RecognitionEditor(
         HorizontalDivider()
         Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            if (repair != null) Text("仅替换当前识别目标。保存后将重新识别并继续执行。")
+            if (onKeepRepair != null) {
+                ToggleLine("同时保存到原脚本",keepRepair,onKeepRepair)
+                Text("仅修改未点击的目标。连续两帧试识别通过后，从本步继续本次任务。")
+            } else if (repair != null) Text("仅替换当前识别目标。保存后将重新识别并继续执行。")
             else OutlinedTextField(name, { name = it.take(80) }, singleLine = true,
                 label = { Text("步骤名称") }, modifier = Modifier.fillMaxWidth())
             if (step.reviewHint != null) Text(

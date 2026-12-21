@@ -105,6 +105,16 @@ private fun PreviewControls(host: AutoApp, onRotate:(Boolean)->Unit) {
     val paused = host.paused
     val recording = host.recorder != null
     val insertion = host.canInsert
+    var liveEdit by remember(paused) { mutableStateOf<com.konpaku.autoapp.engine.InsertionPoint?>(null) }
+    var keepEdit by remember(paused) { mutableStateOf(false) }
+    val edit = liveEdit
+    if (paused && edit != null && host.inProgress === edit.script) {
+        RecognitionEditor(host,edit.script,edit.index,edit.target.outcome,
+            dismiss={liveEdit=null}, onDelete=null,onSave={},repair={ replacement ->
+                host.repairPaused(edit,replacement,keepEdit)
+                liveEdit=null
+            }, keepRepair=keepEdit,onKeepRepair={keepEdit=it})
+    }
     var finish by remember(host.inserting) { mutableStateOf(false) }
     if (finish && host.inserting) {
         var optional by remember { mutableStateOf(true) }
@@ -170,7 +180,10 @@ private fun PreviewControls(host: AutoApp, onRotate:(Boolean)->Unit) {
                     else if (debugPlayer == null && paused && !recording && host.player?.lastFailure?.isNotBlank()==true)
                         Control("诊断",{review=true})
                     Control(if(paused) "继续" else "暂停", { host.togglePause(); expanded = !paused })
-                    if (insertion != null) Control("补录",{ host.recordMissing(insertion); expanded=false })
+                    if (insertion != null) {
+                        Control("修复",{ liveEdit=insertion })
+                        Control("补录",{ host.recordMissing(insertion); expanded=false })
+                    }
                     if (host.inserting) Control("结束补录",{ finish = true },true)
                     else Control(if(recording) "结束录制" else "停止",host::stopAction,true)
                 } else {

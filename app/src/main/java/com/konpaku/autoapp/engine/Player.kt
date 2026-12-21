@@ -102,6 +102,15 @@ class Player(
     @Volatile private var insertion: InsertionPoint? = null
     @Volatile private var inserted: ResumeInsertion? = null
     internal val insertionPoint get() = insertion?.takeIf { gate.state == State.PAUSED && !debugging }
+    internal fun useRepairedTarget(point: InsertionPoint, update: Script) {
+        check(insertionPoint === point && !trialRun && !auxiliary && update == point.retarget(update.steps[point.index])) {
+            "目标位置或脚本已改变"
+        }
+        inserted = ResumeInsertion(update,point.index)
+        insertion = null
+        missedTemplate = null
+        pausedPoint = null
+    }
 
     private var claimQueuePoint: ((Script, VerifiedProgress) -> Unit)? = null
     internal fun trackProgress(day: (com.konpaku.autoapp.data.Game) -> String, boundary: VerifiedProgress? = null,
