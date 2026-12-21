@@ -22,6 +22,8 @@ import com.konpaku.autoapp.data.withAdvice
 import com.konpaku.autoapp.vision.Vision
 import com.konpaku.autoapp.engine.isLoadingLabel
 import com.konpaku.autoapp.engine.normalized
+import com.konpaku.autoapp.engine.LoopIntent
+import com.konpaku.autoapp.engine.RecordedSeries
 import com.konpaku.autoapp.recorder.OutcomeExtractor
 import com.konpaku.autoapp.recorder.resultFrames
 import kotlinx.serialization.encodeToString
@@ -48,6 +50,16 @@ class Assistant(context: Context) {
         private set
     val postEnabled get() = enabled && options.allowPost
     val diagnosticEnabled get() = enabled && options.allowDiagnosis
+    internal val canExplainLoop get() = enabled && options.cloud && options.words && options.matching
+
+    /** Triggered only from the preview's analysis button. Never called by the player. */
+    internal fun explainLoop(series: RecordedSeries): LoopIntent {
+        val config = options
+        check(canExplainLoop)
+        val content = send(loopPayload(series, config), credential.load())
+        check(config == options && canExplainLoop)
+        return parseLoopIntent(content)
+    }
     internal fun updateOptions(value: AssistOptions) {
         settings.edit().putString("options", Json.encodeToString(value)).apply()
         options = value

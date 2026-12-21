@@ -13,7 +13,7 @@ internal data class RecordingProposal(
 
 internal class RecordingPlan(
     private val source: Script, val proposals: List<RecordingProposal>,
-    val findings: List<String>, val finish: String
+    val findings: List<String>, val finish: String, val series: List<RecordedSeries> = emptyList()
 ) {
     fun applyTo(current: Script, selection: Set<Int>): Script {
         require(source == current) { "脚本已修改，请重新查看建议" }
@@ -121,7 +121,7 @@ private fun repeats(steps:List<Step>, notes:MutableList<String>):List<RecordingP
                 "原样保留第 ${i+1} 至 ${i+size} 步的操作与次数。每轮为 " + start.joinToString(" → ") { it.text },
                 listOf(Step("重复导航 $count 轮",Kind.LOOP,yes=start.toList(),count=count)),size)
         } else {
-            notes += "第 ${i+1} 至 ${i+size} 步有 $count 组相似导航。素材或参数不同，建议单独录为可复用脚本。"
+            notes += "第 ${i+1} 至 ${i+size} 步有 $count 组相似导航。素材或参数不同，请保留每轮各自的识别条件。"
         }
         i+=size
     }
@@ -191,5 +191,6 @@ internal fun Script.recordingPlan(raw:Script?, exists:(String)->Boolean = { true
                 "原点击验证通过后，再等 500 毫秒复查「$label」。避免把短暂出现的过渡页面算作完成。",listOf(s,wait))
         }
     }
-    return RecordingPlan(this,changes,notes.distinct(),end)
+    return RecordingPlan(this,changes,notes.distinct(),end,
+        if (blocked) emptyList() else recordedSeries().filterNot { it.start in loops })
 }

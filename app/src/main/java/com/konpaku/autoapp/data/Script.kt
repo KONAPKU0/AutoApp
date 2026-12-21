@@ -133,4 +133,6 @@ data class Step(
     val imageGroup: ImageGroup? = null,
     // A linked group plays its last published child steps, even while offline.
     val sharedGroup: SharedGroup? = null,
+    // Non-zero only on a recorded LOOP. Each round has its own children and is visited once.
+    val demonstratedWidth: Int = 0,
 )

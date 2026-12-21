@@ -6,6 +6,12 @@ AutoApp records and replays Android game routines on a virtual display. Record s
 
 **Android 10+ · ARM64 · Requires [Shizuku](https://shizuku.rikka.app/) · Simplified Chinese interface**
 
+## 2.12 · Recorded loops
+
+Open smart loops in the editor after demonstrating at least two rounds of two to six text actions. The app suggests matching navigation or claim-and-return patterns with verified outcomes. Set a cap within the recorded rounds. Each keeps its own position, delay and result. Missing exact text pauses the run. No retries or extra taps are added.
+
+Claim loops can exit early when two frames show a complete all-claimed or no-rewards message and no claim button. A single claimed row is insufficient. Optional DeepSeek classification runs only on request, sharing action categories, whether positions changed and the round count. Local checks also work offline.
+
 ## 2.11 · Page library and notice handling
 
 Name a page in the preview. Two frames must reproduce a local crop and its position relative to a separate text landmark. The editor can insert a wait for that page or use it as a tap result. Each step keeps its own copy.

@@ -38,6 +38,8 @@ internal fun ChildSteps(
             Text(title, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
             val results = report?.children?.filter { it.positive == positive }
             siblings.forEachIndexed { i, child ->
+                if (owner.demonstratedWidth > 0 && i % owner.demonstratedWidth == 0)
+                    Text("第 ${i / owner.demonstratedWidth + 1} 轮", style = MaterialTheme.typography.labelLarge)
                 val address = StepAddress(i, parent, positive)
                 val row = results?.getOrNull(i)?.item
                 val colors = MaterialTheme.colorScheme

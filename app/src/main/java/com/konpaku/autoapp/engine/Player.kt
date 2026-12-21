@@ -530,8 +530,26 @@ class Player(
         waitWhileRunning(step.delayMs)
         when (step.kind) {
             Kind.STOP -> throw Finished("脚本已结束")
-            Kind.LOOP -> repeat(step.count) {
+            Kind.LOOP -> if (step.demonstratedWidth == 0) repeat(step.count) {
                 executeSteps(script, matcher, step.yes, round, index)
+            } else {
+                val bodies = step.yes.chunked(step.demonstratedWidth)
+                for ((n, body) in bodies.withIndex()) {
+                    val title = "录制循环 · 第 ${n+1}/${bodies.size} 轮"
+                    onProgress(round, index, title)
+                    val guard = step.exitGuard(body.first())
+                    if (guard != null) {
+                        val hit = perform(script, matcher, guard, next = null, inject = false) {
+                            onProgress(round, index, "$title · 核对结束条件")
+                        }
+                        if (!hit.positive) {
+                            if (!auxiliary) { matchedAnyTarget = true; confirmed = true }
+                            reportSkip("已连续两次确认结束标志，跳过剩余 ${bodies.size-n} 轮")
+                            break
+                        }
+                    }
+                    executeSteps(script, matcher, body, round, index)
+                }
             }
             Kind.IF -> {
                 val hit = perform(script, matcher, step, next = null, inject = false) {}

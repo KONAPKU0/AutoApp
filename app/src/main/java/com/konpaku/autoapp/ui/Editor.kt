@@ -511,7 +511,10 @@ private fun EditAction(host: AutoApp, script: Script, originalMarker: Outcome?, 
                 OutlinedTextField(name, { name = it.take(80) }, singleLine = true, label = { Text("步骤名称") })
                 NumberField("执行前延时 (ms)", delay) { delay = it }
                 if (step.kind == Kind.LOOP) {
-                    NumberField("重复次数", count) { count = it }
+                    if (step.demonstratedWidth > 0) {
+                        Text("按录制顺序执行 ${step.yes.size/step.demonstratedWidth} 轮，每轮独立核对，不能增加轮次。")
+                        if (step.otherwiseText.isNotBlank()) Text("提前结束 · ${step.otherwiseText.replace("|"," / ")}")
+                    } else NumberField("重复次数", count) { count = it }
                 } else if (step.kind.canTimeOut) {
                     TimeoutControls(timeout, script.recovery.mode, script.steps, index) { timeout = it }
                 }

@@ -144,6 +144,7 @@ private fun ImageGroup.validate(game: Game, main: String, region: Region?) {
 }
 
 private fun checkStep(game: Game, step: Step, depth: Int) {
+    if (step.demonstratedWidth != 0) step.validateSeries()
     step.imageGroup?.let {
         require(step.kind == Kind.WAIT_IMAGE || (step.kind == Kind.TAP_IMAGE && step.templateBox == it.box)) {
             "附加模板与识别目标不一致"

@@ -30,6 +30,7 @@ internal fun RecordingAdvice(host: AutoApp, script: Script, ready: Boolean) {
         }
     }
     val advice = plan ?: return
+    if (ready && advice.series.isNotEmpty()) SeriesAdvice(host, script, advice.series)
     var open by remember(script) { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     OutlinedButton(onClick={open=true},enabled=ready,modifier=Modifier.fillMaxWidth()) {

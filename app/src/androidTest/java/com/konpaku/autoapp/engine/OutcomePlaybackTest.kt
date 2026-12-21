@@ -116,6 +116,49 @@ class OutcomePlaybackTest {
 
     @After fun cleanup() { root.deleteRecursively() }
 
+    private val seriesStart = scene("领取奖励",title="任务")
+    private val seriesPrize = scene("关闭",title="奖励")
+
+    private fun recordedRewards(timeout: Long = 8_000): Script {
+        fun tap(text: String, outcome: String, first: Boolean) = Step(text, Kind.TAP_TEXT,
+            x = 260, y = 162, text = text, region = Region(80,110,440,210),
+            before = if (first) "start.png" else "prize.png", after = if (first) "prize.png" else "start.png",
+            timeoutMs = timeout, outcome = Outcome(outcome))
+        val one = listOf(tap("领取奖励","关闭",true),tap("关闭","任务",false))
+        val source = Script(game,"录制循环", one + one.map { it.copy(delayMs=120) })
+        store.snapshot(source,"start.png",seriesStart)
+        store.snapshot(source,"prize.png",seriesPrize)
+        return source.recordedSeries().single().applyTo(source,2,ALL_CLAIMED).also { store.save(it) }
+    }
+
+    @Test fun recordedLoopOnlyStopsOnStableGlobalCompletion() = runBlocking {
+        withTimeout(22_000) {
+            val done = scene("已全部领取",title="任务")
+            device.nextFrame = {
+                when (device.taps.size) { 0 -> seriesStart; 1 -> seriesPrize; else -> done }
+            }
+            val player = Player(device, app.vision, store, onPause = { error(it) })
+            assertEquals("已完成 1 轮",player.play(recordedRewards()))
+            assertTrue(player.endpointVerified)
+            assertEquals(2,device.taps.size)
+        }
+    }
+
+    @Test fun recordedLoopPausesOnMissingButtonEvenIfOneRowIsClaimed() = runBlocking {
+        withTimeout(12_000) {
+            val row = scene("已领取",title="任务")
+            device.nextFrame = { row }
+            val paused = CompletableDeferred<String>()
+            val player = Player(device,app.vision,store,onPause = { paused.complete(it) })
+            val job = async { player.play(recordedRewards(2_500)) }
+            paused.await()
+            assertFalse(player.endpointVerified)
+            player.stop()
+            assertEquals("已停止",job.await())
+            assertTrue(device.taps.isEmpty())
+        }
+    }
+
     @Test fun japaneseMenuWithCommunicationHintAndDelayedResult() = runBlocking {
         withTimeout(20_000) {
             val loading = scene("ミッション", title = "通信中")
