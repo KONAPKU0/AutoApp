@@ -6,6 +6,12 @@ AutoApp records and replays Android game routines on a virtual display. Record s
 
 **Android 10+ · ARM64 · Requires [Shizuku](https://shizuku.rikka.app/) · Simplified Chinese interface**
 
+## 2.5 · Repair a missed image tap while paused
+
+Open **异常诊断 → 图标匹配诊断** to compare the original template, the failed crop and match scores. When **应用推荐并继续** is available, AutoApp verifies two live frames, saves a revision and resumes the queue. Stop and undo in the editor to restore the earlier version.
+
+Only a top-level image tap with a recorded crop and explicit result check qualifies. Already dispatched taps, pending actions, manual masks, dialogs, ambiguous icons and changed pages are excluded.
+
 ## 2.4 · Post-recording checks
 
 Open **集中检查** (Review) or leave automatic review on after recording. AutoApp checks the recorded action and result, then retests the target on up to two distinct screenshots of the same page. The pass rate excludes the source image. **需核对** flags insufficient evidence, shifted taps and misses. Temporary pre-touch samples stay in memory, capped at 8 MiB.

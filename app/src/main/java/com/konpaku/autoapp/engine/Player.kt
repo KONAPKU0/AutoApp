@@ -81,6 +81,18 @@ class Player(
     private val gate = PlaybackGate()
     @Volatile internal var pausedPoint: ResumePoint? = null
         private set
+    @Volatile private var missedTemplate: TemplateIncident? = null
+    @Volatile private var corrected: Map<Step, TemplateCorrection> = emptyMap()
+    internal val templateIncident get() = missedTemplate?.takeIf { !debugging && gate.state == State.PAUSED }
+    internal fun useCorrection(fix: TemplateCorrection) {
+        check(templateIncident === fix.incident) { "暂停位置已改变" }
+        val previous = corrected
+        corrected = java.util.IdentityHashMap<Step, TemplateCorrection>().apply {
+            putAll(previous)
+            put(fix.incident.step, fix)
+        }
+        missedTemplate = null
+    }
     @Volatile private var reached: ResumePoint? = null
     internal fun confirmPoint(point: ResumePoint) {
         check(!debugging && gate.state == State.PAUSED && pausedPoint === point) { "暂停位置已改变" }
@@ -259,6 +271,7 @@ class Player(
 
     private fun saveFailure(script: Script, reason: String, privateScreen: Boolean) {
         pausedPoint = null
+        missedTemplate = null
         lines.clear()
         lastFailure = reason
         if (privateScreen) lastFrame = null
@@ -546,6 +559,7 @@ class Player(
                     val arrival = reached
                     reached = null
                     pausedPoint = null
+                    missedTemplate = null
                     if (arrival != null) {
                         check(!auxiliary && sent == null && arrival == script.livePoint(currentStep-1,step,false))
                         arrival.verifyLive(script, device, store, vision)
@@ -646,6 +660,8 @@ class Player(
                     if (gate.acknowledged(State.RUNNING)) {
                         if (!trialRun && e !is ManualScreen && currentStep > 0)
                             pausedPoint = script.livePoint(currentStep-1,step,sent != null)
+                        if (targetMiss && !debugging && inject && corrected[step] == null)
+                            missedTemplate = TemplateIncident.at(script, currentStep-1, step, sent != null, failureImage, reason)
                         if (!debugging) runCatching { store.recordResult(script, "已暂停 · $reason") }
                         onPause(reason)
                     }
@@ -664,7 +680,8 @@ class Player(
         val deadline = SystemClock.uptimeMillis() + step.timeoutMs
         var loadingUntil = 0L
         val stableObservation = if (!inject && step.stableObservation) StableObservation() else null
-        val calibration = if (adaptIcons && inject && result != null && !auxiliary && !trialRun &&
+        val repair = corrected[step]?.takeIf { it.incident.script === script && inject && !auxiliary }
+        val calibration = if (repair == null && adaptIcons && inject && result != null && !auxiliary && !trialRun &&
             !debugging && step.canCalibrateIcon()) IconCalibration(script, step, store, vision) else null
         var absent = false
         var sawTarget = false
@@ -677,7 +694,8 @@ class Player(
                 val labels = matcher.read(bitmap)
                 checkRunning()
                 val matched by lazy(LazyThreadSafetyMode.NONE) {
-                    matcher.find(observation(step), bitmap, labels)
+                    if (repair == null) matcher.find(observation(step), bitmap, labels)
+                    else repair.find(matcher, bitmap, labels, store, vision)
                 }
                 var recordedReward: PopupRule? = null
                 if (popup(script,labels) { rule ->
@@ -709,7 +727,7 @@ class Player(
                             repaired = replacement
                         }
                     }
-                    val chosen = repaired ?: step
+                    val chosen = repair?.revised ?: repaired ?: step
                     val imageHit = candidate?.positive == true && matcher.evidence?.text?.isEmpty() == true
                     if (candidate != null) sawTarget = true
                     absent = !sawTarget && !labels.loading()
@@ -735,7 +753,12 @@ class Player(
                                 }
                             }
                             val masked = chosen.enhance.weighted || chosen.enhance.mask.isNotEmpty()
-                            if (imageHit && !hit.approval && recordedReward == null && activePopup == null &&
+                            if (repair != null) {
+                                // The user may have navigated after diagnosis. Never use the incident as a tap.
+                                val live = matcher.read(fresh)
+                                imageHit && recordedReward == null && activePopup == null &&
+                                    repair.find(matcher, fresh, live, store, vision) == hit
+                            } else if (imageHit && !hit.approval && recordedReward == null && activePopup == null &&
                                 (masked || calibration != null)) {
                                 // A moving background is expected. Re-match the actual foreground, with
                                 // the original anchor and the same policy checks, in a new capture.
@@ -756,7 +779,7 @@ class Player(
                             verify(script)
                             if (SystemClock.uptimeMillis() >= deadline) break
                             if (repaired != null) progress("已在新画面复核图标蒙版，等待点击结果")
-                            if (debugging || result == null || repaired != null || !matcher.navigationVisible(step, hit, labels))
+                            if (debugging || result == null || repaired != null || repair != null || !matcher.navigationVisible(step, hit, labels))
                                 return Target(hit, iconSample = sample, calibration = repaired?.enhance)
                             return Target(hit, bitmap.copy(Bitmap.Config.ARGB_8888, false), labels)
                         }

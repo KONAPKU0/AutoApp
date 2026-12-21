@@ -25,6 +25,9 @@ import com.konpaku.autoapp.ai.*
 import com.konpaku.autoapp.data.Script
 import com.konpaku.autoapp.data.TaskRecord
 import com.konpaku.autoapp.data.TaskState
+import com.konpaku.autoapp.engine.TemplateCorrection
+import com.konpaku.autoapp.engine.TemplateReport
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -123,10 +126,12 @@ private fun FailureAnalysis(
             if (report.changedPage) add("与录制时的菜单文字不一致")
         }.joinToString("\n"), style = MaterialTheme.typography.bodyMedium)
     }
+    TemplateRepairPanel(host, script, record, inspection, close)
     SuggestionPanel("本地判断", report.local)
     ResumePanel(host,script,record,inspection,close)
     LearnVariant(host,script,record,inspection,close)
-    inspection.repair?.let { TargetRepair(host,script,record,report,it,ready,close) }
+    if (host.player?.templateIncident?.matches(script, record) != true)
+        inspection.repair?.let { TargetRepair(host,script,record,report,it,ready,close) }
     val ai = advice
     if (ai != null) {
         if (ai == report.local) Text("DeepSeek 与本地建议一致", color = colors.primary)
@@ -207,6 +212,65 @@ private fun FailureAnalysis(
                 },
                 dismissButton = { TextButton(onClick = { confirm = false }) { Text("取消") } }
             )
+        }
+    }
+}
+
+@Composable
+private fun TemplateRepairPanel(
+    host: AutoApp, script: Script, record: TaskRecord, entry: Inspection, close: () -> Unit,
+) {
+    val incident = host.player?.templateIncident ?: return
+    val info = entry.diagnosis
+    if (!host.paused || host.inProgress !== script || !incident.matches(script, record) || entry.stale ||
+        entry.failure == null || info.sensitive || info.popup || info.pending || info.disconnected ||
+        info.changedPage || info.loading || info.result == Finding.PRESENT || info.result == Finding.MULTIPLE) return
+    val scope = rememberCoroutineScope()
+    var finished by remember(incident) { mutableStateOf(false) }
+    var message by remember(incident) { mutableStateOf("") }
+    val report by produceState<TemplateReport?>(null, incident) {
+        try {
+            value = withContext(Dispatchers.Default) { TemplateCorrection.inspect(incident, host.store, host.vision) }
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { message = "无法验证目标，请手动核对。" }
+        finally { finished = true }
+    }
+    fun percent(n: Float) = "${(n * 100).roundToInt()}%"
+    OutlinedCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("图标匹配诊断", style = MaterialTheme.typography.titleMedium)
+            val result = report
+            if (!finished) {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+                Text("正在对比图标与动态背景…")
+            } else if (result != null) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Picture(result.source, "原模板", Modifier.weight(1f))
+                    Picture(result.failure, "现场同位置", Modifier.weight(1f))
+                }
+                Text(result.message)
+                val prior = result.previous?.let(::percent) ?: "未唯一匹配"
+                Text("原规则 $prior  ·  要求 ${percent(incident.step.threshold)}")
+                val fix = result.correction
+                if (fix != null) {
+                    Text("${fix.method}  ${percent(fix.score)}  ·  要求 ${percent(fix.revised.threshold)}",
+                        color = MaterialTheme.colorScheme.primary)
+                    Text("将保存新蒙版、关闭本步自动重试，保留原点击偏移。实时复核通过后会实际点击并继续本轮。结束后可在脚本的「历史版本」中撤销。",
+                        style = MaterialTheme.typography.bodySmall)
+                    Button(enabled = host.busy.isBlank(), onClick = {
+                        message = ""
+                        scope.launch {
+                            try {
+                                host.applyTemplateCorrection(fix, record)
+                                close()
+                            } catch (e: CancellationException) { throw e }
+                            catch (e: IllegalStateException) { message = e.message?.take(90) ?: "复核失败，已保留暂停" }
+                            catch (_: Exception) { message = "无法应用修复，请检查设备和本地素材。" }
+                        }
+                    }) { Text(if (host.busy.isBlank()) "应用推荐并继续" else host.busy) }
+                }
+            } else if (message.isBlank()) Text("未找到安全的修复方案，请先人工核对。")
+            if (message.isNotBlank()) Text(message, color = MaterialTheme.colorScheme.error)
         }
     }
 }

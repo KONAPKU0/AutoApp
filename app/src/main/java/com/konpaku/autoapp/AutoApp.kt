@@ -10,6 +10,7 @@ import com.konpaku.autoapp.data.*
 import com.konpaku.autoapp.engine.Player
 import com.konpaku.autoapp.engine.DebugPoint
 import com.konpaku.autoapp.engine.RepairSession
+import com.konpaku.autoapp.engine.TemplateCorrection
 import com.konpaku.autoapp.engine.startingAt
 import com.konpaku.autoapp.engine.learnState
 import com.konpaku.autoapp.recorder.Analyzer
@@ -833,6 +834,42 @@ class AutoApp : Application() {
     }
 
     private var savingDebugEdit = false
+
+    internal suspend fun applyTemplateCorrection(fix: TemplateCorrection, record: TaskRecord) {
+        val p = checkNotNull(player) { "本轮已结束" }
+        val session = repairs
+        val remote = checkNotNull(link.device) { "连接已断开" }
+        val screenId = displayId
+        val original = fix.incident.script
+        fun current() = paused && !cancelBatch && !switching && player === p && repairs === session &&
+            p.templateIncident === fix.incident && inProgress === original && p.lastFailure == record.reason &&
+            p.failureImage == record.failureImage && game == original.game && link.device === remote &&
+            screenId > 0 && displayId == screenId
+        check(!savingDebugEdit && busy.isBlank() && current()) { "暂停位置已变，请重新诊断" }
+        val baseline = session.baseline(original)
+        savingDebugEdit = true
+        busy = "正在核对两张实时画面"
+        try {
+            cancelTouch()
+            withContext(input) { /* Drain manual touches before reading the first live frame. */ }
+            withContext(Dispatchers.IO) { fix.verify(remote, store, vision) }
+            check(current()) { "暂停位置已改变，未应用修复" }
+            withContext(NonCancellable) {
+                val saved = withContext(Dispatchers.IO) { fix.save(store, baseline, record) }
+                session.saved(baseline, saved)
+                if (editing?.id == saved.id) editing = saved
+                edits.record(baseline, saved)
+                refresh()
+                check(current()) { "修复已保存，暂停位置已改变，本轮未继续" }
+                p.useCorrection(fix)
+                notice = "已修复第 ${record.step} 步，结束后可在脚本历史版本中撤销"
+            }
+        } finally {
+            savingDebugEdit = false
+            busy = ""
+        }
+        togglePause()
+    }
 
     internal suspend fun repairDebug(point: DebugPoint, step: Step) {
         val p = requireNotNull(player) { "调试已结束" }

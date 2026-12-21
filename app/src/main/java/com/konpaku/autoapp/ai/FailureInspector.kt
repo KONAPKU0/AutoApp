@@ -28,7 +28,7 @@ internal class FailureInspector(private val store: Store, private val vision: Vi
 
     private fun evidence(
         model: Script, frame: Bitmap, labels: List<Label>, text: String, image: String,
-        region: Region?, threshold: Float,
+        region: Region?, threshold: Float, enhance: Enhancement,
     ): Finding {
         if (frame.width != model.game.width || frame.height != model.game.height) return Finding.SIZE
         val area = region?.let { Rect(it.left, it.top, it.right, it.bottom) }
@@ -39,8 +39,11 @@ internal class FailureInspector(private val store: Store, private val vision: Vi
         val template = read(model, image)
         if (template != null) {
             try {
-                if ((vision.match(frame, template, area)?.score ?: 0f) >= threshold) return Finding.PRESENT
-                if (area != null && (vision.match(frame, template)?.score ?: 0f) >= threshold) return Finding.MOVED
+                fun score(roi: Rect?) = if (enhance.imageActive)
+                    vision.matchEnhanced(frame, template, roi, enhance)?.score ?: 0f
+                    else vision.match(frame, template, roi)?.score ?: 0f
+                if (score(area) >= threshold) return Finding.PRESENT
+                if (area != null && score(null) >= threshold) return Finding.MOVED
             } finally { template.recycle() }
         }
         if (hit.isNotEmpty()) return Finding.MOVED
@@ -80,12 +83,12 @@ internal class FailureInspector(private val store: Store, private val vision: Vi
         val target = if (step != null) evidence(
             script, frame, found,
             if (step.kind == Kind.TAP_IMAGE || step.kind == Kind.WAIT_IMAGE) "" else step.text,
-            step.image, step.region, step.threshold
+            step.image, step.region, step.threshold, step.enhance
         ) else Finding.UNKNOWN
         val next = script.steps.getOrNull(index + 1)?.takeIf { it.enabled }
         val marker = step?.takeIf { it.verifyResult }?.resultMarker(next)
         val result = if (marker == null) Finding.UNKNOWN else
-            evidence(script, frame, found, marker.text, marker.image, marker.region, marker.threshold)
+            evidence(script, frame, found, marker.text, marker.image, marker.region, marker.threshold, marker.enhance)
         val diagnosis = base.copy(
             loading = observed.any(::isLoadingLabel),
             popup = dialog != null, dialog = dialog,

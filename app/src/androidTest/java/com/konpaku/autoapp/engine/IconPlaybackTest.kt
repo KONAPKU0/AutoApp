@@ -145,6 +145,61 @@ class IconPlaybackTest {
         assertEquals(actual,store.scripts().single())
     }
 
+    @Test fun pausedTemplateRepairChecksTwoLiveFramesResumesOnlyOnceAndIsUndoable() = fixture(0) { device, original ->
+        coroutineScope {
+            val actual = original.copy(steps = listOf(step.copy(timeoutMs = 3000)))
+            store.save(actual)
+            val paused = CompletableDeferred<Unit>()
+            val player = Player(device, vision, store, adaptIcons = false, onPause = {
+                if (!paused.complete(Unit)) error(it)
+            })
+            val run = async { player.play(actual) }
+            try {
+                paused.await()
+                val incident = requireNotNull(player.templateIncident)
+                val record = requireNotNull(Reports.latest(store,actual))
+                val report = requireNotNull(TemplateCorrection.inspect(incident,store,vision))
+                val repair = requireNotNull(report.correction) { report.message }
+                assertTrue(repair.score > (report.previous ?: 0f))
+                val seen = device.scans
+                repair.verify(device,store,vision)
+                assertEquals(seen + 2, device.scans)
+                assertTrue(device.touches.isEmpty())
+                val updated = repair.save(store,actual,record)
+                assertFalse(updated.steps.single().allowRetry)
+                assertTrue(updated.steps.single().enhance.weighted)
+                assertEquals(step.outcome, updated.steps.single().outcome)
+                player.useCorrection(repair)
+                assertTrue(runCatching { player.useCorrection(repair) }.isFailure)
+                player.resume()
+                assertEquals("已完成 1 轮", run.await())
+                assertEquals(listOf(151 to 137),device.touches)
+                val prior = store.restore(updated,store.revisions(updated).first()).steps.single()
+                assertEquals(step.enhance, prior.enhance)
+                assertEquals(step.allowRetry, prior.allowRetry)
+            } finally { player.stop() }
+        }
+    }
+
+    @Test fun duplicateOrChangedPageOrReplacedCaptureCannotAuthorizeRepair() = fixture(0) { device, actual ->
+        val reason = step.name + " · 等待目标超时"
+        val image = store.failure(actual,1,reason,device.frames.first())
+        val incident = requireNotNull(TemplateIncident.at(actual,0,step,false,image,reason))
+        val record = requireNotNull(Reports.latest(store,actual))
+        val fix = requireNotNull(TemplateCorrection.inspect(incident,store,vision)?.correction)
+        val duplicate = scene(Color.rgb(150,100,76), duplicate = true)
+        try {
+            for (frame in listOf(duplicate.png(),device.destination)) {
+                val interrupted = Device(listOf(device.frames.first(),frame), device.destination)
+                assertTrue(runCatching { fix.verify(interrupted,store,vision) }.isFailure)
+                assertTrue(interrupted.touches.isEmpty())
+            }
+            store.snapshot(actual,image,duplicate.png())
+            assertTrue(runCatching { fix.save(store,actual,record) }.isFailure)
+            assertEquals(actual,store.scripts().single())
+        } finally { duplicate.recycle() }
+    }
+
     @Test fun noCorrectionForOtherPageOrDuplicatedIcon() = fixture(0) { _, actual ->
         val different = scene(Color.WHITE).also { it.eraseColor(Color.BLACK) }
         val duplicate = scene(Color.BLACK,duplicate = true)
