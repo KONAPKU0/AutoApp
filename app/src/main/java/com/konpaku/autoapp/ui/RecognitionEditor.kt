@@ -14,6 +14,7 @@ import com.konpaku.autoapp.AutoApp
 import com.konpaku.autoapp.data.*
 import com.konpaku.autoapp.engine.isTap
 import com.konpaku.autoapp.engine.navigationTarget
+import com.konpaku.autoapp.engine.modeChange
 import kotlinx.coroutines.*
 
 @Composable
@@ -41,7 +42,8 @@ internal fun RecognitionEditor(
     val valid = name.isNotBlank() && (delay.toLongOrNull() ?: -1) in 0L..3_600_000L
     val targetStep = target.applyTarget(step)
     val expected = if (!tap) null else result.applyResult(marker)
-    val canRetry = tap && verify && targetStep.navigationTarget() && expected != null
+    val mode = targetStep.copy(verifyResult=verify,outcome=expected).modeChange()
+    val canRetry = tap && verify && (targetStep.navigationTarget() || mode) && expected != null
     val validRules = target.error(false) == null && (repair == null || target.mode != MatchMode.ORIGINAL) && (repair != null || !verify || !tap || result.error(true) == null)
     val capture = newAfter
     val reviewed = target != originalTarget ||
@@ -123,6 +125,7 @@ internal fun RecognitionEditor(
             NumberField("执行前延时 (ms)", delay) { delay = it }
             if (!valid) Text("名称不能为空，延时不得超过一小时。", color = MaterialTheme.colorScheme.error)
             TimeoutControls(timeout, script.recovery.mode, script.steps, index) { timeout = it }
+            if (mode) Text("连续两帧确认战斗模式。已是自动会跳过切换。")
             if (canRetry) ToggleLine("原页面无响应时最多重试 2 次", retry) { retry = it }
             if (onDelete != null) TextButton(onClick = onDelete, enabled = !saving) { Text("删除步骤", color = MaterialTheme.colorScheme.error) }
         }

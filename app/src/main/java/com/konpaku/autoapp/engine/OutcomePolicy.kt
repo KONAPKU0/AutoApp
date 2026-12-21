@@ -38,6 +38,18 @@ private val navigation = """
 internal fun Step.navigationTarget(): Boolean =
     (kind == Kind.TAP_TEXT || kind == Kind.TAP_IMAGE) && normalized(text) in navigation
 
+// A one-way mode change needs an explicit, local, textual witness at the same control.
+// This is deliberately separate from navigation, which also grants repair privileges.
+private val combatModes = mapOf("手动" to "自动", "手動" to "自動", "manual" to "auto", "手動操作" to "自動操作")
+internal fun Step.modeChange(marker: Outcome? = outcome): Boolean {
+    val scope = region ?: return false
+    return kind == Kind.TAP_TEXT && verifyResult && marker != null && region == marker.region &&
+        scope.right - scope.left in 12..320 && scope.bottom - scope.top in 8..150 &&
+        image.isEmpty() && marker.image.isEmpty() && marker.alternate == null && marker.variants.isEmpty() &&
+        otherwiseText.isEmpty() && otherwiseImage.isEmpty() && !enhance.filtersActive && !marker.enhance.filtersActive &&
+        combatModes[normalized(text)] == normalized(marker.text)
+}
+
 /** Monotonic time and frame evidence, independent of the device or inference latency. */
 internal class OutcomeWatch(start: Long, mayRetry: Boolean) {
     enum class Decision { WAIT, VERIFIED, RETRY }

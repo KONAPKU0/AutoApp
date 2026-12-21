@@ -116,6 +116,22 @@ class OutcomePlaybackTest {
 
     @After fun cleanup() { root.deleteRecursively() }
 
+    @Test fun modeChangeVerifiesTheSwitchAndSkipsItOnTheSecondRun() = runBlocking {
+        withTimeout(26_000) {
+            val area = Region(140,105,380,216)
+            val change = Step("切换并验证结果",Kind.TAP_TEXT,x=260,y=162,text="手动",
+                region=area,outcome=Outcome(text="自动", region=area),timeoutMs=16_000)
+            val manual = scene("手动")
+            val auto = scene("自动")
+            device.nextFrame = { if (device.taps.size<2) manual else auto }
+            val flow=Script(game,"模式",listOf(change,change))
+            store.save(flow)
+            val player=Player(device,app.vision,store,onPause={ error(it) })
+            assertEquals("已完成 1 轮",player.play(flow))
+            assertEquals(2,device.taps.size)
+        }
+    }
+
     private val seriesStart = scene("领取奖励",title="任务")
     private val seriesPrize = scene("关闭",title="奖励")
 

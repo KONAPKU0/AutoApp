@@ -17,7 +17,7 @@ internal data class DebugPoint(
     val canSkip: Boolean get() = !restricted && !dispatched && !nested &&
         step.kind !in setOf(Kind.IF,Kind.LOOP,Kind.STOP)
     val canEdit: Boolean get() = canSkip && (step.kind.isTap() || step.kind.isWait()) &&
-        !Safety.blocked(step.name) && !Safety.blocked(step.text)
+        !Safety.blockedDescription(step.name) && !Safety.blocked(step.text)
 }
 
 private fun Kind.isWait() = this == Kind.WAIT_IMAGE || this == Kind.WAIT_TEXT

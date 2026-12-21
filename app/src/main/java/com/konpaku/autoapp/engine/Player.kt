@@ -873,7 +873,7 @@ class Player(
         val cadence = pace(script,step,result = false)
         val deadline = SystemClock.uptimeMillis() + step.timeoutMs
         var loadingUntil = 0L
-        val stableObservation = if (!inject && step.stableObservation) StableObservation() else null
+        val stableObservation = if ((!inject && step.stableObservation) || step.modeChange()) StableObservation() else null
         val repair = corrected[step]?.takeIf { it.incident.script === script && inject && !auxiliary }
         val calibration = if (repair == null && adaptIcons && inject && result != null && !auxiliary && !trialRun &&
             !debugging && step.canCalibrateIcon()) IconCalibration(script, step, store, vision) else null
@@ -970,7 +970,7 @@ class Player(
                                     (repaired == null || calibration?.confirms(fresh, hit, repaired.enhance) == true)
                                 if (safe && calibration != null) sample = lastFrame
                                 unchanged && (repaired == null || safe) && (masked || matcher.sameTarget(bitmap, fresh, hit))
-                            } else if (hit.approval) {
+                            } else if (hit.approval || step.modeChange()) {
                                 val live = popupLines ?: matcher.read(fresh)
                                 !live.loading() && matcher.sameTarget(bitmap, fresh, hit) &&
                                     matcher.find(chosen, fresh, live) == hit &&
@@ -1043,7 +1043,10 @@ class Player(
             try {
                 val labels = matcher.read(bitmap)
                 checkRunning()
-                val reached by lazy(LazyThreadSafetyMode.NONE) { matcher.arrived(result, bitmap, labels) }
+                val reached by lazy(LazyThreadSafetyMode.NONE) {
+                    if (step.modeChange()) matcher.find(step,bitmap,labels)?.positive == false
+                    else matcher.arrived(result, bitmap, labels)
+                }
                 if (popup(script,labels,pending=true) { rule ->
                     rule.belongsToScript(inject = false, observed = { reached })
                 }) { watch.suspendRetries(); continue }
@@ -1091,7 +1094,8 @@ class Player(
             } finally { bitmap.recycle() }
             pollDelay(cadence,loadingUntil,deadline,verifying = true)
         }
-        throw Miss("等待点击结果超时，继续时只检查结果")
+        throw Miss(if (step.modeChange()) "未确认切到自动，请核对开关后继续，不会重复点击"
+            else "等待点击结果超时，继续时只检查结果")
     }
 
     private fun verify(script: Script) {

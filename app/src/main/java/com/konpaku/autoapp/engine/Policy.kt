@@ -79,6 +79,11 @@ internal object Safety {
 
     fun blocked(text: String): Boolean = blockedAction.containsMatchIn(normalized(text))
 
+    // A descriptive check of the destination is not an identity challenge. Never strip
+    // words from actual OCR labels, action targets, dialog contents or screen warnings.
+    fun blockedDescription(name: String): Boolean = blocked(normalized(name).replace(
+        Regex("(?:验证|驗證)(?=主页|主頁|首页|首頁|页面|頁面|结果|結果|菜单|選單|狀態|状态)"), "核对"))
+
     fun screenWarning(words: List<String>): Boolean {
         val text = normalized(words.joinToString(""))
         return blockedScreen.containsMatchIn(text) || sessionWarning.containsMatchIn(text) ||

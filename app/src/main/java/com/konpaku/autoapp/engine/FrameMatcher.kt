@@ -65,6 +65,17 @@ internal class FrameMatcher(
         resetEvidence()
         step.kind.guardObservation { labels.any { Safety.approval(it.text) } }
         val region = step.region?.let { Rect(it.left, it.top, it.right, it.bottom) }
+        if (step.modeChange()) {
+            val after = requireNotNull(step.outcome)
+            val both = labels.filter { region!!.contains(it.box.centerX(),it.box.centerY()) &&
+                (matchesText(it.text,step.text) || matchesText(it.text,after.text)) }
+            val mode = both.singleOrNull()?.takeIf { it.score >= .86f } ?: return null
+            check(labels.none { Safety.approval(it.text) }) { "出现了未录制的确认弹窗，请手动处理" }
+            if (matchesText(mode.text,after.text)) {
+                evidence = mode
+                return Hit(mode.box.centerX(),mode.box.centerY(),positive=false)
+            }
+        }
         val target = when (step.kind) {
             Kind.IF -> {
                 val yes = findTarget(step, step.text, step.image, bitmap, labels, region)
@@ -106,7 +117,7 @@ internal class FrameMatcher(
             return null
         }
         if (step.kind != Kind.WAIT_IMAGE && step.kind != Kind.WAIT_TEXT) {
-            check(!Safety.blocked(step.text) && !Safety.blocked(step.name)) { "受限操作，请手动处理" }
+            check(!Safety.blocked(step.text) && !Safety.blockedDescription(step.name)) { "受限操作，请手动处理" }
             val near = Rect(target.x - 48, target.y - 24, target.x + 48, target.y + 24)
             check(labels.none { Rect.intersects(it.box, near) && Safety.blocked(it.text) }) {
                 "目标附近检测到敏感操作，请手动处理"
@@ -215,7 +226,7 @@ internal class FrameMatcher(
         step: Step, text: String, image: String, bitmap: Bitmap, labels: List<Label>, region: Rect?,
     ): Hit? {
         if (text.isNotBlank()) {
-            val fuzzy = step.kind == Kind.TAP_TEXT && step.fuzzy && text == step.text
+            val fuzzy = step.kind == Kind.TAP_TEXT && step.fuzzy && text == step.text && !step.modeChange()
             val source = if (text == step.text && step.enhance.filtersActive)
                 vision.readEnhanced(bitmap,region,step.enhance) else labels
             val found = source.filter { label ->
@@ -259,7 +270,7 @@ internal class FrameMatcher(
     /** A repeat requires positive evidence of the same visible navigation label and page.
      * A different title, new popup or an image-only approximation invalidates that evidence. */
     fun navigationVisible(step: Step, hit: Hit, labels: List<Label>): Boolean {
-        if (!step.allowRetry || !step.navigationTarget() || hit.approval || !hit.positive) return false
+        if (!step.allowRetry || !(step.navigationTarget() || step.modeChange()) || hit.approval || !hit.positive) return false
         val label = labels.singleOrNull { matchesText(it.text, step.text) } ?: return false
         return label.score >= .80f && label.box.contains(hit.x, hit.y) &&
             labels.none { Safety.approval(it.text) } &&
