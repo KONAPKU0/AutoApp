@@ -131,7 +131,7 @@ fun RunReports(host: AutoApp) {
                 Modifier.padding(vertical = 20.dp))
         }
         items(filtered, key = { it.items.first().runId }) { run ->
-            RunCard(run, expandedInitially = run == filtered.first(), open = { selected = it })
+            RunCard(run,ledger.records,expandedInitially = run == filtered.first(), open = { selected = it })
         }
     }
     selected?.let { item ->
@@ -140,7 +140,7 @@ fun RunReports(host: AutoApp) {
 }
 
 @Composable
-private fun RunCard(run: RunReport, expandedInitially: Boolean, open: (TaskRecord) -> Unit) {
+private fun RunCard(run: RunReport, records: List<TaskRecord>, expandedInitially: Boolean, open: (TaskRecord) -> Unit) {
     val colors = MaterialTheme.colorScheme
     var expanded by rememberSaveable { mutableStateOf(expandedInitially) }
     Surface(color = colors.surface, shape = RoundedCornerShape(18.dp)) {
@@ -161,6 +161,8 @@ private fun RunCard(run: RunReport, expandedInitially: Boolean, open: (TaskRecor
             Text(run.breakdown.entries.joinToString("   ") { (state, count) -> "${state.description} $count" },
                 color = if (run.interrupted > 0) colors.error else colors.primary,
                 style = MaterialTheme.typography.labelLarge)
+            val summary = run.items.completionSummary()
+            if (summary.isNotBlank()) Text("日常 · $summary",style=MaterialTheme.typography.bodySmall)
             if (expanded) for (entry in run.items) {
                 HorizontalDivider(color = colors.outlineVariant)
                 Text("${entry.gameName} · ${entry.planName}", color = colors.onSurfaceVariant,
@@ -168,16 +170,24 @@ private fun RunCard(run: RunReport, expandedInitially: Boolean, open: (TaskRecor
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     val title = if (entry.isLaunch) "启动 · ${entry.scriptName}" else entry.scriptName
                     Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                    Text(entry.state.description, color = if (entry.needsAttention) colors.error else colors.primary,
+                    Text(entry.outcomeText(entry.state.description), color = if (entry.needsAttention) colors.error else colors.primary,
                         style = MaterialTheme.typography.labelLarge)
                 }
                 Text(buildList {
                     if (entry.planId.isNotEmpty()) add("游戏日 ${entry.date}")
                     if (entry.rounds > 1) add("计划 ${entry.rounds} 轮")
                     if (entry.step > 0) add("第 ${entry.step} 步")
+                    if (entry.optionalSteps > 0 && entry.state == TaskState.VERIFIED) add("可选跳过 ${entry.optionalSteps} 步")
                     if (entry.updatedAt > entry.startedAt) add(elapsed(entry.updatedAt - entry.startedAt))
                 }.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                 if (entry.reason.isNotBlank()) Text(entry.reason, style = MaterialTheme.typography.bodyMedium)
+                if (entry.state == TaskState.REVIEW) {
+                    val resolution = records.lastOrNull { it.runId == entry.runId && it.sameTask(entry) }
+                    if (resolution?.state == TaskState.VERIFIED && resolution.detail == TaskDetail.ASSISTED)
+                        Text("此后已由用户核实完成，保留原始异常记录。", style=MaterialTheme.typography.bodySmall)
+                    if (resolution?.state == TaskState.PENDING)
+                        Text("此后用户已允许重试。", style=MaterialTheme.typography.bodySmall)
+                }
                 if (entry.needsAttention) {
                     OutlinedButton(onClick = { open(entry) }) { Text("查看现场与诊断") }
                 }

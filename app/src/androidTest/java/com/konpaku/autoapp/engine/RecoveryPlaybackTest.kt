@@ -72,6 +72,39 @@ class RecoveryPlaybackTest {
 
     @After fun cleanup() { folder.deleteRecursively() }
 
+    @Test fun deferOnlyAtDoubleCheckedHomeAndNeverEnterTheNextSegment() = runBlocking {
+        withTimeout(25_000) {
+            guard.learn(screen)
+            val flow = listOf(miss.copy(recovery=Recovery()) to 1,next to 1)
+            val started = mutableListOf<Int>()
+            val player = Player(screen,app.vision,store,onPause={ error(it) })
+            player.batchGuard.managed = true
+            player.batchGuard.allowHomeMiss = true
+            val status = player.playQueue(flow) { i,_,_ -> started += i }
+            assertTrue(status,status.startsWith("本游戏暂缓"))
+            assertTrue(player.batchGuard.deferred)
+            assertEquals(listOf(0),started)
+            assertEquals(0,screen.taps)
+        }
+    }
+
+    @Test fun similarButUnverifiedHomeStillPausesWhenDeferralIsEnabled() = runBlocking {
+        withTimeout(25_000) {
+            guard.learn(screen)
+            screen.bytes = page("HOME","")
+            val paused = CompletableDeferred<String>()
+            val player = Player(screen,app.vision,store,onPause={ paused.complete(it) })
+            player.batchGuard.managed = true
+            player.batchGuard.allowHomeMiss = true
+            val job = async { player.playQueue(listOf(miss.copy(recovery=Recovery()) to 1,next to 1)) { _,_,_ -> } }
+            paused.await()
+            player.stop()
+            assertEquals("已停止",job.await())
+            assertFalse(player.batchGuard.deferred)
+            assertEquals(0,screen.taps)
+        }
+    }
+
     @Test fun skipFailedPartOnlyAfterSeeingLearnedHome() = runBlocking {
         withTimeout(20_000) {
             val learned = guard.learn(screen)

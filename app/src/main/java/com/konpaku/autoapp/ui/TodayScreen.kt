@@ -100,9 +100,9 @@ internal fun TodayScreen(host: AutoApp, check: (TaskRecord) -> Unit) {
                         Text("最近一次 · $end 结束" + (run.duration?.takeIf { it > 0 }?.let { " · 用时 ${durationLabel(it)}" } ?: ""),
                             style=MaterialTheme.typography.labelLarge,color=colors.onSurfaceVariant)
                         val tasks = run.items.filterNot { it.isLaunch }
-                        val passed = tasks.count { it.state == TaskState.VERIFIED }
+                        val summary = tasks.completionSummary().ifBlank { "已验证 0 项" }
                         val skipped = tasks.count { it.state == TaskState.SKIPPED }
-                        Text("已验证 $passed 项" + (if (skipped > 0) "  ·  跳过 $skipped 项" else "") +
+                        Text(summary + (if (skipped > 0) "  ·  跳过 $skipped 项" else "") +
                             if (run.interrupted > 0) "  ·  异常 ${run.interrupted} 项" else "",
                             style=MaterialTheme.typography.titleMedium)
                     }
@@ -186,10 +186,10 @@ private fun TodayHeader(board: TodayBoard, primary: String, enabled: Boolean, ac
 }
 
 private val TodayTask.caption: String get() = when (state) {
-    TaskState.VERIFIED -> "已验证"
+    TaskState.VERIFIED -> record?.outcomeText("已验证") ?: "已验证"
     TaskState.PENDING -> "待执行"
-    TaskState.SKIPPED -> "已跳过"
-    TaskState.FAILED -> "失败"
+    TaskState.SKIPPED -> record?.outcomeText("已跳过") ?: "已跳过"
+    TaskState.FAILED -> record?.outcomeText("失败") ?: "失败"
     TaskState.REVIEW -> "待核实"
     TaskState.RUNNING -> record?.step?.takeIf { it>0 }?.let { "第 $it 步" } ?: "执行中"
 }

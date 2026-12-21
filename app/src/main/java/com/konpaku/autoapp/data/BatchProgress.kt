@@ -15,6 +15,12 @@ internal class BatchProgress(val ledger: DailyLedger, val run: BatchRun) {
         private set
     var skipped = 0
         private set
+    var assisted = 0
+        private set
+    var satisfied = 0
+        private set
+    var deferred = false
+        private set
     private val parts = run.plan.parts.associateBy { it.id }
     private val scheduled = run.items.mapNotNull { it.part?.id }.toSet()
 
@@ -51,15 +57,24 @@ internal class BatchProgress(val ledger: DailyLedger, val run: BatchRun) {
         if (open) ledger.updateStep(run,current,number)
     }
     fun end(index: Int, confirmed: Boolean, failure: String, step: Int, image: String, acted: Boolean,
-            skippedByRule: Boolean = false) {
+            skippedByRule: Boolean = false, helped: Boolean = false, satisfiedByCondition: Boolean = false,
+            optionalSteps: Int = 0) {
         check(current == index && open)
         when {
             confirmed && failure.isBlank() -> {
-                ledger.finish(run,index,true,step=step)
+                val source = when {
+                    helped -> TaskDetail.ASSISTED
+                    satisfiedByCondition && !acted -> TaskDetail.CONDITION
+                    else -> TaskDetail.AUTOMATIC
+                }
+                ledger.mark(run,index,TaskState.VERIFIED,step=step,detail=source,optionalSteps=optionalSteps)
+                if (source == TaskDetail.ASSISTED) assisted++
+                if (source == TaskDetail.CONDITION) satisfied++
                 verified++
             }
             skippedByRule && !acted -> {
-                ledger.mark(run,index,TaskState.SKIPPED,failure,step,image,lookupOnly=true)
+                ledger.mark(run,index,TaskState.SKIPPED,failure,step,image,lookupOnly=true,
+                    detail=TaskDetail.OPTIONAL,optionalSteps=optionalSteps)
                 skipped++
             }
             failure.isNotEmpty() && !acted -> {
@@ -73,10 +88,18 @@ internal class BatchProgress(val ledger: DailyLedger, val run: BatchRun) {
         }
         open = false
     }
-    fun interrupted(reason: String, image: String, safeFailure: Boolean = false) {
-        if (open) end(current,false,reason,0,image,!safeFailure)
+    fun interrupted(reason: String, image: String, safeFailure: Boolean = false, homeMiss: Boolean = false) {
+        if (!open) return
+        if (homeMiss && safeFailure && run.deferFromHome) {
+            ledger.mark(run,current,TaskState.FAILED,reason,failureImage=image,detail=TaskDetail.HOME_MISS)
+            failed++
+            deferred = true
+            open = false
+        } else end(current,false,reason,0,image,!safeFailure)
     }
     fun summary(): String = listOfNotNull("已验证 $verified 项",
+        if (assisted>0) "人工协助 $assisted 项" else null,
+        if (satisfied>0) "条件已满足 $satisfied 项" else null,
         if (skipped>0) "超时跳过 $skipped 项" else null,
         if (blocked>0) "前置未通过 $blocked 项" else null,
         if (failed>0) "失败 $failed 项" else null,

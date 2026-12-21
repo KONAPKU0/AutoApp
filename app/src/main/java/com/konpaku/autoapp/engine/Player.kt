@@ -64,6 +64,12 @@ class Player(
     internal var skippedByRule = false
         private set
     private var skippedSteps = 0
+    internal val batchGuard = BatchGuard()
+    internal val optionalSteps get() = skippedSteps
+    internal fun manualTouch() {
+        batchGuard.assisted = true
+        batchGuard.manualInput = true
+    }
     private var matchedAnyTarget = false
     private class Recover(val mode: FailureMode, val reason: String) : Exception()
     private lateinit var assist: GameAssist
@@ -184,6 +190,7 @@ class Player(
     fun pause() = gate.pause()
     suspend fun awaitPaused() = gate.awaitPaused()
     @Synchronized fun resume() {
+        if (gate.state == State.PAUSED && lastFailure.isNotBlank()) batchGuard.assisted = true
         if (gate.state == State.PAUSED) debug?.resume()
         gate.resume()
     }
@@ -278,6 +285,7 @@ class Player(
                     return@forEachIndexed
                 }
                 assist = profile.forRoute(script.id)
+                batchGuard.reset()
                 trace.clear()
                 skippedByRule = false
                 skippedSteps = 0
@@ -315,7 +323,12 @@ class Player(
                     }
                     skippedActions += skippedSteps
                     if (skippedByRule) skipped++ else if (!ok) failed++
-                    onResult(index,ok && confirmed && !unverifiedAction,if(ok) "" else lastFailure,currentStep,failureImage,acted)
+                    val verified = ok && confirmed && !unverifiedAction
+                    val problem = if (ok) "" else lastFailure
+                    val touched = acted || batchGuard.manualInput || (!verified && batchGuard.attemptedInput)
+                    onResult(index,verified,problem,currentStep,failureImage,touched)
+                    if (batchGuard.requiresReview(verified,touched,skippedByRule,problem))
+                        throw Finished("已停止 · 结果未确认，请在托管页核实后继续")
                     record(script, if (ok) "已完成 $rounds 轮" + skipSummary(skippedSteps) else "已跳过 · $lastFailure")
                 } catch (done: Finished) {
                     if (!debugging) record(script, done.status)
@@ -628,7 +641,7 @@ class Player(
                             onProgress(round, index, "$title · 核对结束条件")
                         }
                         if (!hit.positive) {
-                            if (!auxiliary) { matchedAnyTarget = true; confirmed = true }
+                            if (!auxiliary) { matchedAnyTarget = true; confirmed = true; batchGuard.explicitCondition = true }
                             reportSkip("已连续两次确认结束标志，跳过剩余 ${bodies.size-n} 轮")
                             break
                         }
@@ -646,7 +659,10 @@ class Player(
                         (actions.singleOrNull()?.name ?: "按设置跳过"))
                     actions
                 } else if (hit.positive) step.yes else step.no
-                if (!auxiliary && branch.none { it.enabled }) confirmed = true
+                if (!auxiliary && branch.none { it.enabled }) {
+                    confirmed = true
+                    batchGuard.explicitCondition = true
+                }
                 executeSteps(script, matcher, branch, round, index)
             }
             else -> {
@@ -656,7 +672,10 @@ class Player(
                     trace.addLast("${System.currentTimeMillis()}\t$round\t$index\tRESULT\t$phase")
                 }
                 if (!auxiliary) {
-                    if (!hit.positive) journal?.invalidate()
+                    if (!hit.positive) {
+                        batchGuard.explicitCondition = true
+                        journal?.invalidate()
+                    }
                     matchedAnyTarget = true
                     confirmed = !hit.positive || step.kind == Kind.WAIT_TEXT ||
                         step.kind == Kind.WAIT_IMAGE || (step.verifyResult && step.resultMarker(next) != null)
@@ -813,6 +832,7 @@ class Player(
                     var reason = "${step.name} · ${e.message ?: "服务已断开"}"
                     val targetMiss = !trialRun && e is Miss && sent == null && gate.state == State.RUNNING
                     if (!attempted && sent == null && !trialRun && !unverifiedAction && recovering == null &&
+                        !batchGuard.manualInput &&
                         (e is GameLeftScreen || (targetMiss && risky && e.absent)) &&
                         gate.state == State.RUNNING && step.onTimeout == TimeoutAction.INHERIT &&
                         script.recovery.mode == FailureMode.RESTART && relaunch != null &&
@@ -854,13 +874,22 @@ class Player(
                     }
                     if (e is Miss) mark(if (sent == null) AttemptResult.TARGET_MISS else AttemptResult.RESULT_MISS)
                     saveFailure(script,reason,e is ManualScreen)
-                    if (skipMaintenance && e is ManualScreen && e.maintenance && !acted && sent == null)
+                    if (skipMaintenance && e is ManualScreen && e.maintenance && !acted && sent == null &&
+                        !batchGuard.manualInput && !batchGuard.attemptedInput)
                         throw Finished("维护跳过 · $reason")
+                    if (targetMiss && !attempted && !acted && !unverifiedAction && recovering == null &&
+                        queued && assist.ready && batchGuard.mayDefer(script,step,currentRound,e.absent) &&
+                        stillAtHome(script,matcher,step)) {
+                        batchGuard.deferred = true
+                        lastFailure = "已核对主页，入口未出现 · $reason"
+                        throw Finished("本游戏暂缓 · $lastFailure")
+                    }
                     val policy = script.recovery
                     if (targetMiss && step.onTimeout == TimeoutAction.STOP) throw Finished("已停止 · $reason")
                     if (targetMiss && step.onTimeout == TimeoutAction.INHERIT) {
                         if (policy.mode == FailureMode.STOP) throw Finished("已停止 · $reason")
-                        if (policy.mode == FailureMode.HOME_SKIP && assist.ready && !unverifiedAction && (!risky || confirmed))
+                        if (policy.mode == FailureMode.HOME_SKIP && assist.ready && !unverifiedAction &&
+                            !batchGuard.manualInput && (!risky || confirmed))
                             throw Recover(policy.mode,reason)
                         if (attempt < policy.limit) when (policy.mode) {
                             FailureMode.RETRY -> {
@@ -868,7 +897,7 @@ class Player(
                                 progress("再次查找 $attempt/${policy.limit}")
                                 continue
                             }
-                            FailureMode.HOME_RETRY, FailureMode.RESTART -> if (!risky &&
+                            FailureMode.HOME_RETRY, FailureMode.RESTART -> if (!risky && !batchGuard.manualInput &&
                                 (policy.mode == FailureMode.RESTART && relaunch != null ||
                                     policy.mode == FailureMode.HOME_RETRY && assist.ready))
                                 throw Recover(policy.mode,reason)
@@ -892,6 +921,33 @@ class Player(
         } finally {
             sent?.reference?.recycle()
         }
+    }
+
+    /** Never navigate to manufacture evidence. Require two fresh, safe home observations.
+     * A late target, explicit skip marker, popup or ambiguous frame falls back to normal pause. */
+    private suspend fun stillAtHome(script: Script, matcher: FrameMatcher, step: Step): Boolean {
+        return try {
+            repeat(2) { index ->
+                if (index > 0) delay(400)
+                checkRunning()
+                verify(script)
+                val frame = capture()
+                try {
+                    val words = matcher.read(frame)
+                    if (!safeLearningScreen(words) || identifyPopup(words) != null ||
+                        noticeHeading(words,script.game) != null || !home.visible(assist,frame,words) ||
+                        matcher.find(step,frame,words) != null || matcher.vetoed) return false
+                    val marker = step.resultMarker(script.steps.getOrNull(currentStep))
+                    if (marker != null && matcher.arrived(marker,frame,words,beforeTap=true)) return false
+                } finally { frame.recycle() }
+            }
+            checkRunning()
+            verify(script)
+            !batchGuard.manualInput && !batchGuard.attemptedInput && !batchGuard.assisted
+        } catch (e: CancellationException) { throw e }
+        catch (e: Finished) { throw e }
+        catch (_: Exception) { false }
+        finally { lastFrame = null }
     }
 
     private suspend fun locate(
@@ -1148,6 +1204,7 @@ class Player(
 
     private suspend fun gesture(script: Script, step: Step, hit: Hit,
                                 retryWindow: AdaptiveWait? = null, dispatch: () -> Unit = {}): Boolean {
+        batchGuard.attemptedInput = true
         // Retire the prior boundary before a DOWN can reach the device, including popup helpers.
         journal?.invalidate()
         val trace = if (step.kind == Kind.SWIPE || step.kind == Kind.TRACE || step.kind == Kind.LONG_PRESS) {

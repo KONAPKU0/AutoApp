@@ -21,6 +21,7 @@ data class GameDay(
     val zone: String = "",
     val resetHour: Int = 0,
     val skipGameOnError: Boolean = false,
+    val deferFromHome: Boolean = false,
 ) {
     init {
         require(resetHour in 0..23)
@@ -57,6 +58,8 @@ data class TaskRecord(
     val step: Int = 0,
     val reason: String = "",
     val failureImage: String = "",
+    val detail: TaskDetail = TaskDetail.UNKNOWN,
+    val optionalSteps: Int = 0,
 ) {
     val isLaunch get() = partId == LAUNCH
     internal fun sameTask(other: TaskRecord) = pkg == other.pkg && date == other.date &&
@@ -85,6 +88,7 @@ data class BatchRun(
     val runId: String = UUID.randomUUID().toString(),
     val mode: BatchMode = BatchMode.ALL,
     val skipped: List<TaskRecord> = emptyList(),
+    val deferFromHome: Boolean = false,
 ) {
     val queue get() = items.map { it.script to it.rounds }
 }
@@ -157,7 +161,8 @@ data class LedgerSnapshot(
             if (items.isEmpty() && !(mode == BatchMode.FAILED && startupFailed)) return@mapNotNull null
             val launching = if (plan.launchId.isEmpty()) emptyList()
                 else listOf(BatchItem(null, byId.getValue(plan.launchId), 1))
-            BatchRun(plan, date, launching + items, calendar.skipGameOnError, runId, mode)
+            BatchRun(plan, date, launching + items, calendar.skipGameOnError, runId, mode,
+                deferFromHome = calendar.deferFromHome)
         }
         // A fully verified game must not start simply to mark its tasks as skipped.
         return if (runs.isEmpty() || skipped.isEmpty()) runs
@@ -280,7 +285,9 @@ class DailyLedger(private val root: File, private val clock: () -> Instant = { I
             check(current == run.plan) { "流程已修改，请重新开始" }
             val recalculated = state.prepare(listOf(run.plan), scripts, run.mode, now).singleOrNull()
             check(recalculated != null && recalculated.items == run.items && recalculated.date == run.date &&
-                recalculated.skipGameOnError == run.skipGameOnError) { "日期或任务已变化，请重新开始" }
+                recalculated.skipGameOnError == run.skipGameOnError && recalculated.deferFromHome == run.deferFromHome) {
+                "日期或任务已变化，请重新开始"
+            }
         }
     }
 
@@ -328,7 +335,7 @@ class DailyLedger(private val root: File, private val clock: () -> Instant = { I
 
     @Synchronized fun mark(
         run: BatchRun, index: Int, state: TaskState, reason: String = "", step: Int = 0, failureImage: String = "",
-        lookupOnly: Boolean = false,
+        lookupOnly: Boolean = false, detail: TaskDetail = TaskDetail.UNKNOWN, optionalSteps: Int = 0,
     ) {
         checkReadable()
         val now = clock().toEpochMilli()
@@ -341,6 +348,7 @@ class DailyLedger(private val root: File, private val clock: () -> Instant = { I
         }
         val current = prior?.takeIf { it.runId == run.runId }
         val event = record.copy(
+            detail = detail, optionalSteps = optionalSteps.coerceAtLeast(0),
             startedAt = current?.startedAt ?: now,
             step = if (step > 0) step else current?.step ?: 0,
             reason = reason.lineSequence().first().take(200),
@@ -383,6 +391,7 @@ class DailyLedger(private val root: File, private val clock: () -> Instant = { I
         require(record.state == TaskState.REVIEW && record.rounds in 1..99 &&
             stored?.forRequestedRounds(record.rounds) == record) { "记录已改变，请重新查看" }
         val resolution = record.copy(
+            detail = if (done) TaskDetail.ASSISTED else TaskDetail.UNKNOWN,
             state = if (done) TaskState.VERIFIED else TaskState.PENDING,
             reason = if (done) "用户已核实完成" else "用户确认可再次执行",
             updatedAt = clock().toEpochMilli(), failureImage = "",

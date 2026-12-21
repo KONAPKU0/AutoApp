@@ -204,7 +204,8 @@ fun BatchScreen(host: AutoApp, initialCheck: TaskRecord? = null, onReport: (() -
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically) {
-                            Text(if (day.skipGameOnError) "启动失败或维护可跳过" else "维护时暂停",
+                            Text(listOfNotNull(if (day.skipGameOnError) "启动失败或维护可跳过" else "维护时暂停",
+                                if (day.deferFromHome) "缺少主页入口可暂缓" else null).joinToString(" · "),
                                 Modifier.weight(1f).padding(start = 6.dp), style = MaterialTheme.typography.bodySmall,
                                 color = colors.onSurfaceVariant)
                             TextButton(enabled = ready, onClick = { host.openFlow(plan) }) { Text("编辑流程") }
@@ -318,10 +319,10 @@ private fun BatchTaskLine(title: String, task: TaskRecord?, ready: Boolean, revi
     val result = when (state) {
         TaskState.PENDING -> "待执行"
         TaskState.RUNNING -> if ((task?.step ?: 0) > 0) "第 ${task?.step} 步" else "执行中"
-        TaskState.VERIFIED -> "已验证"
-        TaskState.FAILED -> "失败"
+        TaskState.VERIFIED -> task?.outcomeText("已验证") ?: "已验证"
+        TaskState.FAILED -> task?.outcomeText("失败") ?: "失败"
         TaskState.REVIEW -> "待核实"
-        TaskState.SKIPPED -> "跳过"
+        TaskState.SKIPPED -> task?.outcomeText("跳过") ?: "跳过"
     }
     val color = when (state) {
         TaskState.VERIFIED, TaskState.RUNNING -> colors.primary
@@ -348,6 +349,7 @@ private fun DaySettings(game: Game, day: GameDay, ready: Boolean, close: () -> U
     var zone by remember { mutableStateOf(day.zone) }
     var hour by remember { mutableStateOf(day.resetHour.toString()) }
     var skip by remember { mutableStateOf(day.skipGameOnError) }
+    var defer by remember { mutableStateOf(day.deferFromHome) }
     val zoneValid = zone.isBlank() || runCatching { ZoneId.of(zone.trim()) }.isSuccess
     val valid = (hour.toIntOrNull() ?: -1) in 0..23 && zoneValid
     AlertDialog(onDismissRequest = close, title = { Text(game.name) }, text = {
@@ -368,9 +370,14 @@ private fun DaySettings(game: Game, day: GameDay, ready: Boolean, close: () -> U
                 Text("启动失败等异常时跳过本游戏", Modifier.weight(1f))
                 Switch(checked = skip, onCheckedChange = { skip = it })
             }
-            Text("登录、付费和结果不明的操作仍需人工处理。", style = MaterialTheme.typography.bodySmall)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("主页缺少入口时先处理其他游戏", Modifier.weight(1f))
+                Switch(checked=defer,onCheckedChange={defer=it})
+            }
+            Text("需在预览中设为主页。仅托管脚本首个目标按默认策略超时、尚未触控且连续两次确认主页时生效。当前任务记为失败，本游戏剩余任务留待重试。登录、付费和结果不明的操作仍需人工处理。",
+                style = MaterialTheme.typography.bodySmall)
         }
     }, confirmButton = { TextButton(enabled = valid && ready, onClick = {
-        save(GameDay(zone.trim(), hour.toInt(), skip))
+        save(GameDay(zone.trim(), hour.toInt(), skip, defer))
     }) { Text("保存") } }, dismissButton = { TextButton(onClick = close) { Text("取消") } })
 }

@@ -540,6 +540,7 @@ class AutoApp : Application() {
         val epoch = inputEpoch.get()
         val current = recorder
         val retire = action == 0 && inProgress != null && paused && current == null
+        if (action == 0 && inProgress != null && (paused || inserting)) player?.manualTouch()
         current?.touch(action,x,y,id)
         if (current != null) steps = current.size
         ui.launch(input) {
@@ -923,10 +924,12 @@ class AutoApp : Application() {
             running = ui.launch {
                 var autoRecord = false
                 var completed = 0
+                var assisted = 0
+                var conditions = 0
                 var failures = 0
                 var reviews = 0
                 var blocked = 0
-                val skippedGames = mutableSetOf<String>()
+                val skippedGames = mutableMapOf<String,String>()
                 try {
                     val count = maxOf(1,runs.size)
                     for (n in 0 until count) {
@@ -938,7 +941,7 @@ class AutoApp : Application() {
                         if (s.game.pkg in skippedGames) {
                             blocked += queue.size
                             if (run != null) withContext(Dispatchers.IO) {
-                                run.items.indices.forEach { ledger.mark(run,it,TaskState.SKIPPED,"本游戏启动失败或维护") }
+                                ledger.closePending(listOf(run),skippedGames.getValue(s.game.pkg))
                             }
                             continue
                         }
@@ -961,10 +964,11 @@ class AutoApp : Application() {
                             if (run != null && !cancelBatch) withContext(Dispatchers.IO) {
                                 ledger.mark(run,0,TaskState.FAILED,"启动失败 · "+e.message.orEmpty())
                             }
-                            if (!managed || run?.skipGameOnError != true || link.device == null) throw e
+                            if (!managed || run?.skipGameOnError != true || link.device == null || cancelBatch ||
+                                link.access != DeviceLink.Access.READY || e is SecurityException) throw e
                             withContext(Dispatchers.IO) { ledger.closePending(listOf(run),"本游戏启动失败") }
                             blocked += queue.size - 1
-                            skippedGames += s.game.pkg
+                            skippedGames[s.game.pkg] = "本游戏启动失败"
                             failures++
                             releaseGame()
                             continue
@@ -986,18 +990,22 @@ class AutoApp : Application() {
                             break
                         }
                         val maintenance = result.startsWith("维护跳过")
-                        if (maintenance) {
-                            skippedGames += s.game.pkg
-                            withContext(Dispatchers.IO) { ledger.closePending(listOf(run),"本游戏维护中") }
+                        val deferred = tracker?.deferred == true
+                        if (maintenance || deferred) {
+                            val reason = if (deferred) "本游戏主页入口未出现，未执行后续任务" else "本游戏维护中"
+                            skippedGames[s.game.pkg] = reason
+                            withContext(Dispatchers.IO) { ledger.closePending(listOf(run),reason) }
                         }
                         val interrupted = result.startsWith("已停止") || result=="脚本已结束"
                         val stats = requireNotNull(tracker)
                         completed += stats.verified
+                        assisted += stats.assisted
+                        conditions += stats.satisfied
                         failures += stats.failed
                         reviews += stats.review
-                        blocked += stats.blocked + stats.skipped + if (maintenance) queue.size - stats.current - 1 else 0
+                        blocked += stats.blocked + stats.skipped + if (maintenance || deferred) queue.size - stats.current - 1 else 0
                         val inactive = run.plan.parts.size - run.plan.todaysParts(run.date).size
-                        val summary = if (interrupted || maintenance) result else
+                        val summary = if (interrupted || maintenance || deferred) result else
                             stats.summary() + if (inactive > 0) " · 跳过 $inactive 项" else ""
                         withContext(Dispatchers.IO) { store.recordFlow(run.plan,summary,stats.entries) }
                         status = summary
@@ -1007,8 +1015,14 @@ class AutoApp : Application() {
                             if (screen == "预览") screen = batchPage
                         }
                     }
-                    if (managed && !cancelBatch) status="托管完成 · 已验证 $completed 项 · 失败 $failures 项 · 待核实 $reviews 项" +
-                        if (blocked > 0) " · 跳过 $blocked 项" else ""
+                    if (managed && !cancelBatch) status = listOfNotNull(
+                        "托管结束 · 自动完成 ${completed-assisted-conditions} 项",
+                        if (assisted > 0) "人工协助 $assisted 项" else null,
+                        if (conditions > 0) "条件已满足 $conditions 项" else null,
+                        if (blocked > 0) "跳过 $blocked 项" else null,
+                        if (failures > 0) "失败 $failures 项" else null,
+                        if (reviews > 0) "待核实 $reviews 项" else null,
+                    ).joinToString(" · ")
                     if (cancelBatch && !status.startsWith("已停止") && status != "脚本已结束") status = "已停止"
                 } catch (e: Exception) {
                     status = "已停止 · " + (e.message?.take(100) ?: "运行异常")
@@ -1187,7 +1201,12 @@ class AutoApp : Application() {
                 if (managed && run != null && run.mode == BatchMode.REMAINING) ledger.checkScheduledDay(run)
                 tracker?.mayBegin(i) != false
             },
-            onResult = { i,ok,reason,step,image,acted -> tracker?.end(i,ok,reason,step,image,acted,p.skippedByRule) })
+            onResult = { i,ok,reason,step,image,acted ->
+                tracker?.end(i,ok,reason,step,image,acted,p.skippedByRule,p.batchGuard.assisted,
+                    p.batchGuard.explicitCondition,p.optionalSteps)
+            })
+        p.batchGuard.managed = managed
+        p.batchGuard.allowHomeMiss = managed && run?.deferFromHome == true
         queue.forEach { (script,_) ->
             val saved = repairs.baseline(script)
             if (script !== saved) p.learnForResume(script,saved)
@@ -1219,8 +1238,9 @@ class AutoApp : Application() {
             endpointVerified = p.endpointVerified
             player=null
             if (tracker != null) withContext(NonCancellable+Dispatchers.IO) {
-                val safe = !p.acted && !cancelBatch && p.lastFailure.isNotBlank()
-                tracker.interrupted(p.lastFailure.ifBlank { result },p.failureImage,safe)
+                val safe = !p.acted && !p.batchGuard.manualInput && !p.batchGuard.attemptedInput &&
+                    !cancelBatch && p.lastFailure.isNotBlank()
+                tracker.interrupted(p.lastFailure.ifBlank { result },p.failureImage,safe,p.batchGuard.deferred)
             }
         }
     }

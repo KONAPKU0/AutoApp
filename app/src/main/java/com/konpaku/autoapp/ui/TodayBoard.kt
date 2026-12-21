@@ -86,6 +86,7 @@ private data class TimingKey(val pkg: String,val scriptId: String,val rounds: In
 private fun estimate(rows: List<TodayTask>, history: List<TaskRecord>, now: Instant): Long? {
     if (rows.any { it.state == TaskState.REVIEW }) return null
     val durations = history.filter { it.state == TaskState.VERIFIED && it.planId.isNotEmpty() &&
+        it.detail != TaskDetail.ASSISTED && it.detail != TaskDetail.CONDITION &&
         it.updatedAt <= now.toEpochMilli() && it.startedAt >= 0 && it.updatedAt - it.startedAt in 1..7_200_000L }
         .groupBy { TimingKey(it.pkg,it.scriptId,it.rounds,it.isLaunch) }
         .mapValues { (_,sample) ->
