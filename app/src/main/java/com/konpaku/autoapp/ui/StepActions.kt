@@ -41,7 +41,7 @@ internal fun StepMenu(step: Step, index: Int, size: Int, enabled: Boolean, onCho
         DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
             val actions = buildList {
                 add("step" to "编辑步骤")
-                if (step.kind != Kind.STOP) add("timeout" to "超时处理")
+                if (step.kind != Kind.STOP && step.pageRoutes.isEmpty()) add("timeout" to "超时处理")
                 add("bulk" to "从这里多选 / 粘贴")
                 if (step.enabled) {
                     add("until" to "运行到这里")

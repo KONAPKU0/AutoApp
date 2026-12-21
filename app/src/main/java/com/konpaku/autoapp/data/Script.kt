@@ -137,4 +137,7 @@ data class Step(
     val demonstratedWidth: Int = 0,
     // OCR bounds at recording time. A fallback icon can have a different crop.
     val textAnchor: Region? = null,
+    // A page IF stores its immutable WAIT_IMAGE markers in yes and moved actions in no.
+    // Each marker selects one action index or -1 for an explicit skip. Never execute no in order.
+    val pageRoutes: List<Int> = emptyList(),
 )

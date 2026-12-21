@@ -149,6 +149,7 @@ private fun ImageGroup.validate(game: Game, main: String, region: Region?) {
 }
 
 private fun checkStep(game: Game, step: Step, depth: Int) {
+    if (step.pageRoutes.isNotEmpty()) step.checkPageRoutes()
     if (step.demonstratedWidth != 0) step.validateSeries()
     step.imageGroup?.let {
         require(step.kind == Kind.WAIT_IMAGE || (step.kind == Kind.TAP_IMAGE && step.templateBox == it.box)) {
@@ -204,7 +205,7 @@ private fun checkStep(game: Game, step: Step, depth: Int) {
     when (step.kind) {
         Kind.WAIT_IMAGE, Kind.TAP_IMAGE -> require(step.image.isNotBlank()) { "缺少目标图片" }
         Kind.WAIT_TEXT, Kind.TAP_TEXT -> require(step.text.isNotBlank() && step.text.split('|').none(String::isBlank)) { "缺少目标文字" }
-        Kind.IF -> {
+        Kind.IF -> if (step.pageRoutes.isEmpty()) {
             require(step.text.isNotBlank() || step.image.isNotBlank()) { "缺少条件目标" }
             require(step.otherwiseText.isNotBlank() || step.otherwiseImage.isNotBlank()) { "缺少另一分支的识别目标" }
         }

@@ -64,6 +64,17 @@ class PageLearningDeviceTest {
             val match = FrameMatcher(profileAssets(game),store,app.vision,
                 drafts=mapOf(confirmed.page.image to confirmed.png))
             val wait = confirmed.page.waitFor(game)
+            val alternate = wait.copy(imageGroup=wait.imageGroup!!.let { group ->
+                group.copy(anchor=group.anchor!!.copy(text="Other"))
+            })
+            val route = Step("选择页面",Kind.IF,yes=listOf(wait,alternate),no=listOf(Step("结束",Kind.STOP)),
+                pageRoutes=listOf(0,-1),stableObservation=true,onTimeout=TimeoutAction.PAUSE)
+            assertEquals(0,match.find(route,second,labels)?.page)
+            val changed=labels.map { if (it.text==confirmed.page.word.text) it.copy(text="Other") else it }
+            assertEquals(1,match.find(route,second,changed)?.page)
+            assertTrue(route.actionsAtPage(1).isEmpty())
+            assertNull(match.find(route,second,emptyList()))
+            assertTrue(runCatching { match.find(route.copy(yes=listOf(wait,wait)),second,labels) }.isFailure)
             assertNotNull(match.find(wait,second,labels))
             assertNull(match.find(wait,second,labels.take(1)))
             assertNull(match.find(wait,second,listOf(Label("Inbox",Rect(370,180,450,210),.99f))))

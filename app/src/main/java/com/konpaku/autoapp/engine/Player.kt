@@ -640,7 +640,13 @@ class Player(
             Kind.IF -> {
                 val hit = perform(script, matcher, step, next = null, inject = false) {}
                 if (!auxiliary) matchedAnyTarget = true
-                val branch = if (hit.positive) step.yes else step.no
+                val branch = if (step.pageRoutes.isNotEmpty()) {
+                    val page = checkNotNull(hit.page) { "页面尚未确认" }
+                    val actions = step.actionsAtPage(page)
+                    onProgress(round, index, "页面「${step.yes[page].name}」 · " +
+                        (actions.singleOrNull()?.name ?: "按设置跳过"))
+                    actions
+                } else if (hit.positive) step.yes else step.no
                 if (!auxiliary && branch.none { it.enabled }) confirmed = true
                 executeSteps(script, matcher, branch, round, index)
             }
@@ -935,7 +941,7 @@ class Player(
                     val imageHit = candidate?.positive == true && matcher.evidence?.text?.isEmpty() == true
                     if (candidate != null) sawTarget = true
                     absent = !sawTarget && !labels.loading()
-                    val hit = if (stableObservation?.observe(candidate?.positive) == false) null else candidate
+                    val hit = if (stableObservation?.observe(candidate?.positive, candidate?.page) == false) null else candidate
                     checkRunning()
                     if (SystemClock.uptimeMillis() >= deadline) break
                     if (hit != null) {

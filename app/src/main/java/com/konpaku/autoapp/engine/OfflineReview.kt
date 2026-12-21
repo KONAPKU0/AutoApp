@@ -130,6 +130,15 @@ internal class OfflineReview(
         val step = group.steps[i]
         if (!step.enabled) return ReviewItem(i, ReviewStatus.SKIPPED, "已停用")
         if (step.kind == Kind.STOP) return ReviewItem(i, ReviewStatus.SKIPPED, "停止指令，无需识别")
+        if (step.pageRoutes.isNotEmpty()) {
+            // Different pages are mutually exclusive. Never borrow an adjacent action’s frame.
+            val children = step.no.mapIndexed { slot, action ->
+                val item = inspect(group.copy(steps = listOf(action)), 0)
+                ChildReview(false, item.copy(index = slot))
+            }
+            return ReviewItem(i, children.maxOfOrNull { it.item.status } ?: ReviewStatus.SKIPPED,
+                "仅复核各页已绑定的操作，页面分流须在运行时确认", children = children)
+        }
         val waiting = step.kind == Kind.WAIT_TEXT || step.kind == Kind.WAIT_IMAGE
         val previous = group.steps.getOrNull(i - 1)
         val before = step.before.ifBlank {

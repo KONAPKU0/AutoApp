@@ -192,6 +192,9 @@ fun Editor(host: AutoApp, script: Script) {
                             TextButton(enabled = ready, onClick = { dialog = "pages" }, modifier = Modifier.fillMaxWidth()) {
                                 Text("页面库")
                             }
+                            OutlinedButton(enabled = ready, onClick = { dialog = "pageRoutes" }, modifier = Modifier.fillMaxWidth()) {
+                                Text("按页面执行")
+                            }
                             OutlinedButton(enabled = ready, onClick = { dialog = "stability" }, modifier = Modifier.fillMaxWidth()) {
                                 Text("运行稳定性与更新检查")
                             }
@@ -326,6 +329,7 @@ fun Editor(host: AutoApp, script: Script) {
     when (dialog) {
         "groups" -> SharedGroupsDialog(host, script, dismiss)
         "pages" -> PageLibrary(host,script.game,script,dismiss)
+        "pageRoutes" -> PageBranches(host,script,dismiss)
         "debug" -> DebugSetup(script,dismiss) { stops,start ->
             dismiss()
             host.debug(script,stops,start)
@@ -370,7 +374,10 @@ fun Editor(host: AutoApp, script: Script) {
             val block = address.block(script)
             val row = address.index
             val current = block.steps.getOrNull(row) ?: return
-            val marker = current.resultMarker(block.steps.getOrNull(row + 1)?.takeIf { it.enabled })
+            val bound = address.parent?.step(script)?.pageRoutes?.isNotEmpty() == true
+            val siblings = if (bound) block.copy(steps = listOf(current)) else block
+            val slot = if (bound) 0 else row
+            val marker = current.resultMarker(siblings.steps.getOrNull(slot + 1)?.takeIf { it.enabled })
             val follow = queue.nextAfter(address)
             val process: ((Step) -> Unit)? = if (!reviewing || current.reviewHint == null) null else { edited ->
                 val saved = address.replace(script, edited.copy(reviewHint = null))
@@ -380,12 +387,13 @@ fun Editor(host: AutoApp, script: Script) {
                 }
             }
             val remove: (() -> Unit)? = when {
+                bound -> null
                 address.parent != null -> if (block.steps.size > 1) ({ dialog = "removeChild" }) else null
                 batch != null -> null
                 else -> ({ index = row; dialog = "drop" })
             }
             key(address) {
-                EditAction(host, block, marker, row, dismiss, remove, address.label(script),
+                EditAction(host, siblings, marker, slot, dismiss, remove, address.label(script),
                     dialog == "detail" && reidentify, process, follow != null) { updated ->
                     if (address.parent == null) update(row, updated)
                     else host.saveEdit(address.replace(script, updated))
@@ -516,12 +524,13 @@ private fun EditAction(host: AutoApp, script: Script, originalMarker: Outcome?, 
                         Text("按录制顺序执行 ${step.yes.size/step.demonstratedWidth} 轮，每轮独立核对，不能增加轮次。")
                         if (step.otherwiseText.isNotBlank()) Text("提前结束 · ${step.otherwiseText.replace("|"," / ")}")
                     } else NumberField("重复次数", count) { count = it }
-                } else if (step.kind.canTimeOut) {
+                } else if (step.kind.canTimeOut && step.pageRoutes.isEmpty()) {
                     TimeoutControls(timeout, script.recovery.mode, script.steps, index) { timeout = it }
                 }
                 if (!validNumbers) Text("名称不能为空。延时可为 0，不超过一小时。循环最多 999 次。", color = MaterialTheme.colorScheme.error)
 
-                if (step.kind == Kind.IF || step.kind == Kind.LOOP) {
+                if (step.pageRoutes.isNotEmpty()) PageRouteSummary(step)
+                else if (step.kind == Kind.IF || step.kind == Kind.LOOP) {
                     if (step.kind == Kind.IF) {
                         OutlinedTextField(first, { first = it.take(80) }, singleLine = true,
                             label = { Text(if (step.image.isBlank()) "条件一" else "条件一 · 已有图片") })
@@ -536,7 +545,7 @@ private fun EditAction(host: AutoApp, script: Script, originalMarker: Outcome?, 
                             style = MaterialTheme.typography.bodySmall)
                     }
                 }
-                ChildTimeouts(edited, script.recovery.mode) { edited = it }
+                if (step.pageRoutes.isEmpty()) ChildTimeouts(edited, script.recovery.mode) { edited = it }
                 if (step.image.isNotBlank() || step.kind == Kind.IF && step.otherwiseImage.isNotBlank()) {
                     HorizontalDivider()
                     TextButton(onClick = { advanced = !advanced }) { Text("进阶识别设置") }

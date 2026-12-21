@@ -292,6 +292,17 @@ class AutoApp : Application() {
         }
     }
 
+    internal fun routePages(script: Script, rules: List<PageRule>) {
+        if (active || editing != script) return
+        task("保存页面分支") {
+            val revised = withContext(Dispatchers.IO) { store.applyPageRoutes(script, rules) }
+            edits.record(script, revised)
+            refresh()
+            if (editing?.id == script.id) editing = revised
+            notice = "已移动所选步骤并创建页面分支，可撤销"
+        }
+    }
+
     internal fun usePage(script: Script, page: SavedPage, index: Int, finish: Boolean) {
         if (active || editing != script) return
         task("应用页面标志") {

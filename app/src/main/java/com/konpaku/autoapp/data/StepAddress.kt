@@ -18,6 +18,7 @@ internal data class StepAddress(
         val number = "第 ${index + 1} 步"
         if (parent == null) return number
         val branch = when {
+            parent.step(script).pageRoutes.isNotEmpty() -> "页面操作"
             parent.step(script).kind == Kind.LOOP -> "循环"
             positive -> "匹配"
             else -> "否则"

@@ -31,10 +31,12 @@ internal fun ChildSteps(
     }
     if (!expanded) return
     Column(Modifier.fillMaxWidth().padding(start = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (owner.pageRoutes.isNotEmpty()) PageRouteSummary(owner)
         for (positive in listOf(true, false)) {
+            if (owner.pageRoutes.isNotEmpty() && positive) continue
             val siblings = if (positive) owner.yes else owner.no
             if (siblings.isEmpty()) continue
-            val title = if (owner.kind == Kind.LOOP) "循环体" else if (positive) "条件一" else "条件二"
+            val title = if (owner.pageRoutes.isNotEmpty()) "已绑定的操作" else if (owner.kind == Kind.LOOP) "循环体" else if (positive) "条件一" else "条件二"
             Text(title, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
             val results = report?.children?.filter { it.positive == positive }
             siblings.forEachIndexed { i, child ->

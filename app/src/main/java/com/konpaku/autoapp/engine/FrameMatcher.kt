@@ -17,7 +17,8 @@ import com.konpaku.autoapp.vision.Vision
 import com.konpaku.autoapp.vision.LineCache
 import kotlin.math.abs
 
-internal data class Hit(val x: Int, val y: Int, val positive: Boolean = true, val approval: Boolean = false)
+internal data class Hit(val x: Int, val y: Int, val positive: Boolean = true, val approval: Boolean = false,
+                        val page: Int? = null)
 internal class ManualScreen(val maintenance: Boolean = false, update: Boolean = false) :
     IllegalStateException(when {
         maintenance -> "游戏维护中"
@@ -79,6 +80,10 @@ internal class FrameMatcher(
         }
         val target = when (step.kind) {
             Kind.IF -> {
+                if (step.pageRoutes.isNotEmpty()) {
+                    val page = step.uniquePage { find(it, bitmap, labels) != null } ?: return null
+                    return Hit(0, 0, page = page)
+                }
                 val yes = findTarget(step, step.text, step.image, bitmap, labels, region)
                 val no = findTarget(step, step.otherwiseText, step.otherwiseImage, bitmap, labels, region)
                     ?: step.alternate?.let { matchAlternate(it, bitmap) }
