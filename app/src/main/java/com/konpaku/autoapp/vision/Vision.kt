@@ -21,7 +21,7 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /** Coordinates always refer to the unscaled input bitmap; scores range from zero to one. */
-data class Label(val text: String, val box: Rect, val score: Float)
+data class Label(val text: String, val box: Rect, val score: Float, val secondScore: Float = -1f)
 
 internal inline fun <M : Mat, T> M.scoped(block: (M) -> T): T =
     try { block(this) } finally { release() }
@@ -113,6 +113,7 @@ class Vision(context: Context) : AutoCloseable {
     @Synchronized
     internal fun enhancedPreview(source: Bitmap, settings: Enhancement): Bitmap = withImage(source) { src ->
         src.enhance(settings,settings.scaleFor(src))
+        src.iconFilter(settings)
         Imgproc.cvtColor(src,src,if (src.channels()==1) Imgproc.COLOR_GRAY2RGBA else Imgproc.COLOR_BGR2RGBA)
         Bitmap.createBitmap(src.cols(),src.rows(),Bitmap.Config.ARGB_8888).also { Utils.matToBitmap(src,it) }
     }

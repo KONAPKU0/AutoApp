@@ -34,7 +34,7 @@ internal fun RecognitionRule.wordOptions(
     val word = Suggestions.gameLabel(raw)
     if (word.isBlank() || word.none(Char::isLetter) || isLoadingLabel(word) || Safety.approval(word)) return emptyList()
     val rule = RecognitionRule(MatchMode.TEXT, word, "", area, threshold, x = x, y = y,
-        originalText = word, textBox = box, enhance = settings.copy(mask = ""))
+        originalText = word, textBox = box, enhance = settings.withoutAutoMask().copy(autoMaskDisabled = false))
     return buildList {
         if (tap) compactLabel(word)?.let { add(rule.copy(text = it, fuzzy = true)) }
         add(rule)
@@ -117,10 +117,17 @@ internal suspend fun compareTargets(
             validateCrop(host, script, step, frame, box, result = false)
         } catch (_: IllegalArgumentException) { null }
         if (image != null) {
-            val settings = if (box == target.imageBox) target.enhance else Enhancement()
-            val rule = RecognitionRule(MatchMode.IMAGE, "", image.name, image.region, maxOf(target.threshold, .90f),
+            val settings = if (box == target.imageBox) target.enhance
+                else Enhancement(autoMaskDisabled = target.enhance.autoMaskDisabled)
+            val raw = RecognitionRule(MatchMode.IMAGE, "", image.name, image.region, maxOf(target.threshold, .90f),
                 x = target.x, y = target.y, imageBox = box, crop = image, enhance = settings)
-            offer(rule, if (settings.mask.isEmpty()) "重新提取图片模板" else "模板 · 沿用原遮罩", box)
+            val rule = raw.withAutomaticMask(host, script, index, false, frame)
+            val title = when {
+                rule.maskReport != null -> "图片模板 · ${rule.maskReport.method}"
+                settings.mask.isNotEmpty() -> "模板 · 沿用原遮罩"
+                else -> "重新提取图片模板"
+            }
+            offer(rule, title, box)
         }
     }
     TargetComparison(current, options)

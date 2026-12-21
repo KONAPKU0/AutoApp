@@ -76,6 +76,7 @@ internal fun ReidentifyButton(
                     }
                     if (candidate == null) Text("没有可靠候选。可换一张截图，或返回后手动选字、框选图片。")
                     else {
+                        candidate.rule.maskReport?.let { MaskScores(it) }
                         Text("仅展示在本图命中的候选。双指缩放可核对位置。", style = MaterialTheme.typography.bodySmall)
                         result.options.forEachIndexed { i, option ->
                             Row(Modifier.fillMaxWidth().clickable { selected = i }.heightIn(min = 48.dp),

@@ -20,6 +20,7 @@ import com.konpaku.autoapp.IDLE_AUTO
 import com.konpaku.autoapp.IDLE_BLACK
 import com.konpaku.autoapp.ai.CheckState
 import com.konpaku.autoapp.ai.AssistOptions
+import com.konpaku.autoapp.data.clearIconMemory
 import kotlinx.coroutines.*
 
 @Composable
@@ -78,6 +79,30 @@ internal fun Settings(host:AutoApp,ask:()->Unit,portrait:Boolean,onPortrait:(Boo
             BackupSettings(host)
         }
         Group("性能与电量") { PowerSettings(host) }
+        Group("图片匹配") {
+            var confirmClear by remember { mutableStateOf(false) }
+            AssistSwitch("自动蒙版", options.mask) { change(options.copy(mask = it)) }
+            Text("录制、重新识别和框选模板时，优先保留稳定的图标轮廓，忽略动态背景。关闭后仍使用已保存的模板。", style = MaterialTheme.typography.bodySmall)
+            if (options.mask) {
+                AssistSwitch("回放时校准图标", options.adaptIcons) { change(options.copy(adaptIcons = it)) }
+                Text("原图匹配失败时，在同一页面重新验证蒙版。仅在确认点击结果后，本机保留校准参数和每个图标最近两张样本，不写入脚本备份。手绘蒙版不会被替换。", style = MaterialTheme.typography.bodySmall)
+            }
+            TextButton(enabled = !host.active && host.busy.isBlank(), onClick = { confirmClear = true }) {
+                Text("清除图标校准记录")
+            }
+            if (confirmClear) AlertDialog(onDismissRequest = { confirmClear = false },
+                title = { Text("清除本机校准记录？") },
+                text = { Text("删除回放收集的样本和自动校准参数。保留脚本、录制素材和已保存的蒙版。") },
+                confirmButton = { TextButton(enabled = !host.active && host.busy.isBlank(), onClick = {
+                    confirmClear = false
+                    val scripts = host.scripts
+                    scope.launch {
+                        withContext(Dispatchers.IO) { scripts.forEach { host.store.clearIconMemory(it) } }
+                        host.notice = "已清除图标校准记录"
+                    }
+                }) { Text("清除") } },
+                dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("取消") } })
+        }
         Group("AI 辅助录制") {
             Text("录制时在本机分析。提醒在松手后出现，点击浮层可调整目标，继续操作会自动收起。",fontSize=14.sp,lineHeight=22.sp)
             AssistSwitch("实时分析与浮窗提醒",options.realtime){ change(options.copy(realtime=it)) }
@@ -90,7 +115,6 @@ internal fun Settings(host:AutoApp,ask:()->Unit,portrait:Boolean,onPortrait:(Boo
                 if (options.collectMissed) Text("文字识别不清或页面仍在加载时，未处理的提醒会自动加入「集中检查」。点「忽略」可跳过。",
                     style = MaterialTheme.typography.bodySmall)
                 AssistSwitch("识别不清时尝试增强",options.enhance){ change(options.copy(enhance=it)) }
-                AssistSwitch("建议遮罩动态区域",options.mask){ change(options.copy(mask=it)) }
             }
             AssistSwitch("录完自动打开集中检查",options.review){ change(options.copy(review=it)) }
             HorizontalDivider()

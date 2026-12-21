@@ -165,7 +165,7 @@ internal class FrameMatcher(
             ?: BitmapFactory.decodeFile(store.file(script, image).path))
             ?: error("脚本缺少模板图片")
         return try {
-            val best = if (enhance.filtersActive || enhance.mask.isNotEmpty())
+            val best = if (enhance.imageActive)
                 vision.matchEnhanced(bitmap, template, region, enhance) else vision.match(bitmap, template, region)
             testedImage = best
             best?.takeIf { it.score >= threshold }?.also { evidence = it }?.box

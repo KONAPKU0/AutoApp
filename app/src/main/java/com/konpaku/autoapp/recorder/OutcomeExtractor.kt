@@ -3,6 +3,7 @@ package com.konpaku.autoapp.recorder
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Rect
+import com.konpaku.autoapp.data.Enhancement
 import com.konpaku.autoapp.data.Outcome
 import com.konpaku.autoapp.data.Region
 import com.konpaku.autoapp.data.Script
@@ -14,13 +15,15 @@ import com.konpaku.autoapp.engine.isTap
 import com.konpaku.autoapp.engine.normalized
 import com.konpaku.autoapp.vision.Label
 import com.konpaku.autoapp.vision.Vision
+import com.konpaku.autoapp.vision.optimizeIcon
 import java.io.ByteArrayOutputStream
 
 /** A marker is positive evidence of a destination. Never infer one from mere screen movement. */
 internal class OutcomeExtractor(
     private val script: Script,
     private val store: Store,
-    private val vision: Vision
+    private val vision: Vision,
+    private val autoMask: Boolean = true,
 ) {
     // A destination is usually the next step's source. Reuse its OCR without retaining the bitmap.
     private var lastFile = ""
@@ -76,7 +79,8 @@ internal class OutcomeExtractor(
             val image = "outcome-$id.png"
             store.snapshot(script, image, data)
             val roi = padded(Rect(box.left, box.top, box.right, box.bottom), destination, 24)
-            return Outcome(choice.text, image, Region(roi.left, roi.top, roi.right, roi.bottom), .90f)
+            return Outcome(choice.text, image, Region(roi.left, roi.top, roi.right, roi.bottom), .90f,
+                enhance = choice.enhancement)
         } finally {
             destination.recycle()
         }
@@ -125,14 +129,26 @@ internal class OutcomeExtractor(
                         existed = true
                         return
                     }
-                    val repeated = witness?.let { (vision.match(it, crop, roi)?.score ?: 0f) >= .90f } == true
+                    val bounds = Region(box.left, box.top, box.right, box.bottom)
+                    // Never exclude changed lettering or a claimed/disabled state. An icon must
+                    // still be present in a second observation and absent before this action.
+                    val masked = witness?.takeIf { autoMask && text.isEmpty() && terminal && canAuto }?.let { other ->
+                        val search = Region(roi.left, roi.top, roi.right, roi.bottom)
+                        vision.optimizeIcon(destination, bounds, listOf(other), search)?.takeIf { profile ->
+                            // A null match can also mean ambiguous peaks or a disabled icon.
+                            // Neither proves that the original page lacks this masked marker.
+                            profile.unique && profile.scores.size == 2 && profile.scores.all { it >= .90f } &&
+                                vision.matchEnhanced(before, crop, roi, profile.settings)?.let { it.score < .65f } == true
+                        }?.settings
+                    }
+                    val repeated = masked != null || witness?.let { (vision.match(it, crop, roi)?.score ?: 0f) >= .90f } == true
                     val automatic = terminal && canAuto && repeated
                     val reason = when {
                         !terminal -> "历史画面，请核实是否已结束加载"
                         repeated -> "$basis · 多帧出现"
                         else -> "$basis · 缺少另一帧佐证"
                     }
-                    results += OutcomeCandidate(text, Region(box.left, box.top, box.right, box.bottom), reason, automatic)
+                    results += OutcomeCandidate(text, bounds, reason, automatic, masked ?: Enhancement())
                 } finally {
                     if (crop !== destination) crop.recycle()
                 }

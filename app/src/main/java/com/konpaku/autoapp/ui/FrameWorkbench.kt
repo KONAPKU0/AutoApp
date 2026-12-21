@@ -140,7 +140,8 @@ internal fun FrameWorkbench(
                 val proposed = if (candidate != null && candidate.text.isNotBlank())
                     rule.withText(candidate.text, box, game).copy(mode = MatchMode.FALLBACK)
                     else if (candidate != null) rule.copy(mode = MatchMode.IMAGE) else rule
-                apply(proposed.withImage(replacement, box))
+                val fresh = proposed.withImage(replacement, box)
+                apply(fresh.withAutomaticMask(host, script, index, result, frame))
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { issue = e.message ?: "无法使用选区" }
             finally { cropBusy = false }
@@ -165,6 +166,10 @@ internal fun FrameWorkbench(
         }
     }
     FullEditorDialog(close = { if (!cropBusy) close() }) {
+        if (rule.enhance.manualMask && (tool == FrameTool.TEMPLATE || tool == FrameTool.SUGGEST) &&
+            (candidate?.box ?: selected) != rule.imageBox)
+            Text("更换选区会替换原模板和手绘蒙版。", Modifier.padding(horizontal = 12.dp),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             TextButton(enabled = !cropBusy, onClick = close) { Text("返回") }
             Text(if (result) "完成条件" else "识别目标", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)

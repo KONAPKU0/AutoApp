@@ -518,7 +518,7 @@ class AutoApp : Application() {
                 editCapture = null
                 try {
                     busy = "正在合并新录制"
-                    val capture = Analyzer(vision, store).analyze(raw)
+                    val capture = Analyzer(vision, store, assistant.options.mask).analyze(raw, r.iconSamples)
                     val merged = withContext(Dispatchers.IO) {
                         val original = store.scripts().singleOrNull { it.id == edit.script.id }
                         check(original == edit.script) { "原脚本有变动，本次录制已独立保留" }
@@ -540,14 +540,14 @@ class AutoApp : Application() {
                     else draft.copy(parts = draft.parts + FlowPart(raw.id))
                 screen = "编排流程"
                 notice = "「${raw.name}」已独立保存，请保存流程以保留新顺序"
-                try { analyzeRaw(raw) } finally {
+                try { analyzeRaw(raw, r.iconSamples) } finally {
                     editing = null
                     renameRecorded = raw.id
                 }
             } else {
                 recentRecordingId = raw.id
                 openEditor(raw)
-                try { analyzeRaw(raw) } finally {
+                try { analyzeRaw(raw, r.iconSamples) } finally {
                     if (assistant.options.review) reviewAfterRecording = raw.id
                 }
             }
@@ -576,7 +576,7 @@ class AutoApp : Application() {
         analyzeRaw(s)
     }
     fun completeOutcomes(script: Script) = task("正在本地比对点击前后的画面") {
-        val updated = Analyzer(vision, store).inferOutcomes(script)
+        val updated = Analyzer(vision, store, assistant.options.mask).inferOutcomes(script)
         val added = updated.steps.count { it.outcome != null } - script.steps.count { it.outcome != null }
         if (added > 0) {
             withContext(Dispatchers.IO) { store.save(updated) }
@@ -585,9 +585,9 @@ class AutoApp : Application() {
             notice = "新增 $added 个结果验证，已保留原有编辑"
         } else notice = "没有找到可靠的新标志。可在步骤里看图选字、补拍或框选模板"
     }
-    private suspend fun analyzeRaw(raw:Script) {
+    private suspend fun analyzeRaw(raw:Script, samples: com.konpaku.autoapp.recorder.IconSamples? = null) {
         busy = "本地识别按钮和点击结果"
-        val local = withContext(Dispatchers.Default) { Analyzer(vision,store).analyze(raw) }
+        val local = withContext(Dispatchers.Default) { Analyzer(vision,store,assistant.options.mask).analyze(raw, samples) }
         withContext(Dispatchers.IO) { store.save(local) }
         refresh()
         editing = local
@@ -866,7 +866,9 @@ class AutoApp : Application() {
         var position = prefix
         val run = tracker?.run
         lateinit var p: Player
-        p = Player(requireNotNull(link.device),vision,store, onProgress = { round,step,name ->
+        p = Player(requireNotNull(link.device),vision,store,
+            adaptIcons = assistant.options.mask && assistant.options.adaptIcons,
+            onProgress = { round,step,name ->
             tracker?.step(step)
             ui.launch {
                 val text = if (rounds>1 || run == null) "第 $round/$rounds 轮 · " else ""

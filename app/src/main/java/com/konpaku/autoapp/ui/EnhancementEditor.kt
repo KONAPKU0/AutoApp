@@ -31,7 +31,7 @@ private enum class MaskTool(val caption: String) {
     NONE("查看"), RECT("矩形"), BRUSH("画笔"), ERASE("橡皮擦"), PICK("取色")
 }
 
-private fun MaskGrid.overlay(): Bitmap {
+internal fun MaskGrid.overlay(): Bitmap {
     val cells = IntArray(MaskGrid.WIDTH * MaskGrid.HEIGHT) { if (masked(it)) 0xaadc315b.toInt() else 0 }
     return Bitmap.createBitmap(cells,MaskGrid.WIDTH,MaskGrid.HEIGHT,Bitmap.Config.ARGB_8888)
 }
@@ -99,7 +99,7 @@ internal fun EnhancementEditor(
         words = emptyList()
         delay(180)
         try {
-            preview = if (filters.filtersActive) withContext(Dispatchers.Default) {
+            preview = if (filters.imageActive) withContext(Dispatchers.Default) {
                 vision.enhancedPreview(source,filters)
             } else source
             words = withContext(Dispatchers.Default) { vision.readEnhanced(source,null,filters) }
@@ -112,7 +112,13 @@ internal fun EnhancementEditor(
             TextButton(onClick=onDismiss) { Text("取消") }
             Text(if (template) "图片增强与遮罩" else "局部文字增强",Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)
             Button(enabled=mask.usable && pending==null && ready && !busy, onClick={
-                val chosen = filters.copy(mask=if (template) mask.encode() else "")
+                val maskString = if (template) mask.encode() else ""
+                val chosen = when {
+                    !template -> filters.withoutAutoMask()
+                    maskString == initial.mask -> filters.copy(mask = maskString, autoMaskDisabled = initial.autoMaskDisabled)
+                    maskString.isEmpty() -> filters.withoutAutoMask().copy(autoMaskDisabled = true)
+                    else -> filters.copy(mask = maskString, autoMaskDisabled = true)
+                }
                 if (!template) onSave(chosen)
                 else request {
                     val sample = withContext(Dispatchers.Default) {
@@ -162,7 +168,7 @@ internal fun EnhancementEditor(
                         OutlinedButton(enabled=!busy,onClick={
                             if (alternatives.isEmpty()) notice="没有同位置录制帧，可在同一页面补拍或手动涂抹"
                             else request { propose(alternatives) }
-                        }) { Text("自动遮罩") }
+                        }) { Text("叠加变化区域") }
                         if (capture!=null) TextButton(enabled=!busy,onClick={
                             request {
                                 val other = capture()

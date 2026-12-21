@@ -20,6 +20,13 @@ class Store(internal val root: File) {
         return File(scripts, id)
     }
 
+    internal fun iconDirectory(script: Script) = File(dir(script.id), "icon-cache")
+
+    internal fun writeIcon(script: Script, name: String, bytes: ByteArray) {
+        require(name.matches(Regex("[a-f0-9]{32}(-[01]\\.jpg|\\.json)")))
+        write(File(iconDirectory(script), name), bytes)
+    }
+
     fun file(script: Script, name: String): File {
         require(name.isNotBlank() && name != "." && name != ".." && '/' !in name && '\\' !in name) {
             "无效素材名"

@@ -6,6 +6,18 @@ AutoApp records and replays Android game routines on a virtual display. Record s
 
 **Android 10+ · ARM64 · Requires [Shizuku](https://shizuku.rikka.app/) · Simplified Chinese interface**
 
+## 2.3 · Icons on animated backgrounds
+
+Tap as usual. **设置 → 图片匹配 → 自动蒙版** (Automatic masks) is on by default. AutoApp samples up to four frames from the same scene in the three seconds before touch-down. It aligns the icon, tries several crop sizes and matching methods, and favors stable details and contours over moving pixels. Playback preserves your tap offset within the icon.
+
+| Goal | Where to go |
+| --- | --- |
+| Inspect a match | In the step editor, choose image matching and tap the thumbnail to zoom. Toggle **显示蒙版** to see excluded pixels in red. Compare coverage and scores before and after masking. If only the source frame is available, test against another screenshot of the same page or the live display. |
+| Fix an existing template | Choose **生成蒙版** or **重新生成蒙版**, or crop a new frame. Turn off **允许自动蒙版** for a single step. Replacing a hand-drawn mask requires confirmation. |
+| Handle a new background | **回放时校准图标** (Playback calibration) is on by default. If an ordinary image tap with an explicit result check misses, AutoApp checks the page, location and uniqueness, then verifies the target on a fresh frame. Uncertain matches follow the existing timeout policy. Only a verified result can save a calibration. Use **套用实机蒙版** to apply it in the editor. |
+
+Calibration leaves the script unchanged. The local cache holds up to two sample frames per target, with a limit of 12 MiB and 96 files per script. It stays out of script exports. Choose **清除图标校准记录** in Settings to clear it. For icons that change shape or look alike, narrow the search area or choose a more distinctive feature.
+
 ## 2.2 · Review and editing
 
 Tap **稍后处理** (Review later) while recording. The hint, text candidates and image templates stay with the step. Open **集中检查 → 稍后处理** to choose a candidate directly or edit the step. Saving or canceling an edit returns to Review. **保存并处理下一项** marks the current item resolved even if the target is unchanged, then opens the next one. For recordings made inside a flow, closing the review returns to the flow draft. Hints already discarded by older versions cannot be recovered.
@@ -36,7 +48,7 @@ Automatic skips apply only to missing targets. Loading, login checks, and uncert
 | --- | --- |
 | OCR includes a changing counter | Pick text from the screenshot and deselect unwanted characters. A tap can match a substring such as “Menu” in “Menu 40”. Completion checks and branches stay strict. |
 | The recorded page is still loading | Compare later frames in **集中检查** (Review), or capture the destination again. Pick a marker that appears only after the action. A static frame alone cannot prove readiness. |
-| Text is unreadable or a timer changes | Draw a template, preview contrast, inversion, thresholding or stroke changes, then mask changing areas. Compare multiple frames for a suggested mask. Test on a saved, imported or live image. |
+| Text is unreadable or a timer changes | Draw a template, preview contrast, inversion, thresholding or stroke changes, then review the automatic mask or paint a mask by hand. Test on a saved, imported or live image. |
 | Several scripts share a starting sequence | Copy steps and their assets with **多选与粘贴**. To share future changes, save the selection as a reusable group and reference that script from multiple flows. |
 | Resume recording midway | Choose **运行到这里并续录** in a step menu. Recording starts after the endpoint is verified. If the result is uncertain, inspect the preview first. New steps go after the chosen step. |
 | Inspect a single action | Select a start point and breakpoints in **断点调试**. Step through, inspect live matches or repair a target before dispatch. A dispatched tap can only be rechecked. |

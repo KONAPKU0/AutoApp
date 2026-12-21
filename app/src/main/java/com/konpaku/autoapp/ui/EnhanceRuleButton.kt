@@ -69,9 +69,7 @@ internal fun EnhanceRuleButton(
                         BitmapFactory.decodeByteArray(it,0,it.size)
                     } ?: BitmapFactory.decodeFile(host.store.file(script,rule.image).path)) { "模板无法读取" }
                     var anchor = rule.imageBox
-                    val candidates = (listOfNotNull(previous?.path).filter { it.isNotBlank() } +
-                        paths + (if (result) emptyList() else resultFrames(script,index-1).map { it.first }))
-                        .distinct().take(6)
+                    val candidates = script.templateFrames(index, result).take(6)
                     val samples = mutableListOf<Bitmap>()
                     for (file in candidates) {
                         val frame = BitmapFactory.decodeFile(host.store.file(script,file).path) ?: continue
@@ -113,6 +111,6 @@ internal fun EnhanceRuleButton(
             } finally { frame.recycle() }
         },
         onDismiss = ::close,
-        onSave = { next -> close(); onChange(rule.copy(enhance = next)) }
+        onSave = { next -> close(); onChange(rule.copy(enhance = next, maskReport = null)) }
     )
 }

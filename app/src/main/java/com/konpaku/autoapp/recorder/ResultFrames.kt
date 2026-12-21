@@ -1,11 +1,13 @@
 package com.konpaku.autoapp.recorder
 
+import com.konpaku.autoapp.data.Enhancement
 import com.konpaku.autoapp.data.Region
 import com.konpaku.autoapp.data.Script
 
 /** Pixel bounds belong to the indicated full-size screenshot, not a resized preview. */
 internal data class OutcomeCandidate(
     val text: String, val box: Region, val reason: String, val automatic: Boolean,
+    val enhancement: Enhancement = Enhancement(),
 )
 
 internal data class OutcomeReview(

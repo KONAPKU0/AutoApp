@@ -13,7 +13,7 @@ import com.konpaku.autoapp.engine.Safety
 import com.konpaku.autoapp.engine.isLoadingLabel
 import com.konpaku.autoapp.vision.Vision
 import com.konpaku.autoapp.vision.recommendOcr
-import com.konpaku.autoapp.vision.suggestMask
+import com.konpaku.autoapp.vision.bestIcon
 import java.io.ByteArrayOutputStream
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
@@ -29,7 +29,7 @@ internal class LiveAdvisor(
 ) {
     private class Check(
         val epoch: Long, val index: Int, val step: Step?, val frame: CapturedFrame,
-        val earlier: CapturedFrame? = null,
+        val earlier: List<CapturedFrame> = emptyList(),
     )
     private val requests = Channel<Check>(Channel.CONFLATED)
     private val generation = AtomicLong()
@@ -68,7 +68,10 @@ internal class LiveAdvisor(
         awaiting = -1
     }
 
-    @Synchronized fun tap(index: Int, step: Step, frame: CapturedFrame, prior: CapturedFrame?) {
+    fun tap(index: Int, step: Step, frame: CapturedFrame, prior: CapturedFrame?) =
+        tap(index, step, frame, listOfNotNull(prior?.takeIf { compatibleSamples(it, frame) }))
+
+    @Synchronized fun tap(index: Int, step: Step, frame: CapturedFrame, prior: List<CapturedFrame>) {
         if (step.kind != Kind.TAP) return
         awaiting = index
         requests.trySend(Check(generation.get(), index, step, frame, prior))
@@ -190,13 +193,18 @@ internal class LiveAdvisor(
             choices += LiveChoice(if (settings.filtersActive) "增强文字" else "保留全文",area,settings,text=words)
         }
         val uncertain = (hit?.score ?: 0f) < .80f || choices.isEmpty()
-        val image = if (uncertain || compact != null || options.eachTap || options.mask)
-            imageOption(request, step, frame) else null
+        // A foreground can also be found on ordinary high-confidence text. Do not interrupt
+        // recording for these taps just because masking is enabled. Analyzer adds the fallback.
+        val image = if (uncertain || compact != null || settings.filtersActive || options.eachTap)
+            withIconSamples(game, request.earlier, frame) { samples ->
+                if (request.epoch != generation.get()) null
+                else vision.recordedIcon(game, step, frame, samples, options.mask)
+            } else null
         if (image != null) choices += image
         val reason = when {
             compact != null -> "识别到「$words」，可以仅匹配固定文字"
             settings.filtersActive && words.isNotEmpty() -> "局部增强读到「$words」"
-            image?.enhance?.mask?.isNotEmpty() == true -> "按钮局部在变化，可遮住动态区域"
+            image?.enhance?.mask?.isNotEmpty() == true -> "已提取图标前景，可使用自动蒙版"
             uncertain -> "文字识别不清，可在录完后核对原图"
             options.eachTap -> "已读到「$words」"
             else -> return null
@@ -204,35 +212,39 @@ internal class LiveAdvisor(
         return LiveHint(request.index, reason, choices, needsReview = uncertain)
     }
 
-    private fun imageOption(request: Check, step: Step, frame: Bitmap): LiveChoice? {
-        val icon = vision.cropTarget(frame, step.x, step.y)
-        try {
-            val x = (step.x-icon.width/2).coerceIn(0,frame.width-icon.width)
-            val y = (step.y-icon.height/2).coerceIn(0,frame.height-icon.height)
-            val box = Region(x,y,x+icon.width,y+icon.height)
-            val area = box.padded(game)
-            val bounds = Rect(area.left,area.top,area.right,area.bottom)
-            var settings = Enhancement()
-            val past = request.earlier
-            // Only two pre-touch samples on a visually consistent page may suggest a mask.
-            if (options.mask && past != null && compatibleSamples(past,request.frame)) {
-                val old = decode(past)
-                if (old != null) try {
-                    val tile = vision.cropTarget(old, step.x, step.y)
-                    try {
-                        val mask = runCatching { suggestMask(icon,listOf(tile)) }.getOrDefault("")
-                        if (mask.isNotEmpty()) settings = Enhancement(mask=mask)
-                    } finally { tile.recycle() }
-                } finally { old.recycle() }
-            }
-            val result = vision.matchEnhanced(frame,icon,bounds,settings) ?: return null
-            if (result.score < .90f || abs(result.box.left-x)>4 || abs(result.box.top-y)>4) return null
-            val out = ByteArrayOutputStream()
-            if (!icon.compress(Bitmap.CompressFormat.PNG,100,out)) return null
-            return LiveChoice(if (settings.mask.isBlank()) "改用图片" else "用遮罩图片",
-                area,settings,box=box,template=out.toByteArray())
-        } finally { icon.recycle() }
+}
+
+/** Live choices and silent post-processing must use the same foreground and touch anchor. */
+internal fun Vision.recordedIcon(
+    game: Game, step: Step, frame: Bitmap, samples: List<Bitmap>, mask: Boolean,
+    search: Region? = null, threshold: Float = .90f, requireProfile: Boolean = false,
+): LiveChoice? {
+    val candidate = if (mask) bestIcon(frame, step.x, step.y, samples, threshold)
+        ?.takeIf { it.profile.unique } else null
+    if (requireProfile && candidate == null) return null
+    val box = candidate?.box ?: run {
+        val width = minOf(112, frame.width)
+        val height = minOf(64, frame.height)
+        val x = (step.x - width / 2).coerceIn(0, frame.width - width)
+        val y = (step.y - height / 2).coerceIn(0, frame.height - height)
+        Region(x, y, x + width, y + height)
     }
+    if (step.x !in box.left until box.right || step.y !in box.top until box.bottom) return null
+    val area = search ?: candidate?.search ?: box.padded(game)
+    val bounds = Rect(area.left, area.top, area.right, area.bottom)
+    if (!bounds.contains(box.left, box.top, box.right, box.bottom)) return null
+    val settings = candidate?.profile?.settings ?: Enhancement()
+    val icon = Bitmap.createBitmap(frame, box.left, box.top, box.right - box.left, box.bottom - box.top)
+    try {
+        // The unmasked fallback must also pass the duplicate-peak and location checks.
+        val result = matchEnhanced(frame, icon, bounds, settings) ?: return null
+        if (!result.score.isFinite() || result.score < threshold || abs(result.box.left - box.left) > 3 ||
+            abs(result.box.top - box.top) > 3) return null
+        val out = ByteArrayOutputStream()
+        if (!icon.compress(Bitmap.CompressFormat.PNG, 100, out)) return null
+        return LiveChoice(if (settings.mask.isBlank()) "改用图片" else "用遮罩图片",
+            area, settings, box = box, template = out.toByteArray())
+    } finally { if (icon !== frame) icon.recycle() }
 }
 
 /** Write PNGs only when finalizing, alongside the other working script assets. */

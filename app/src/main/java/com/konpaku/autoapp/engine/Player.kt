@@ -15,6 +15,8 @@ import com.konpaku.autoapp.data.GameAssist
 import com.konpaku.autoapp.data.PopupKind
 import com.konpaku.autoapp.data.PopupRule
 import com.konpaku.autoapp.data.compatibleWith
+import com.konpaku.autoapp.data.Enhancement
+import com.konpaku.autoapp.data.rememberIcon
 import com.konpaku.autoapp.device.IGameDevice
 import com.konpaku.autoapp.vision.Label
 import com.konpaku.autoapp.vision.Vision
@@ -38,6 +40,7 @@ class Player(
     private val relaunch: (suspend (Script) -> Unit)? = null,
     private val skipMaintenance: Boolean = false,
     private val shouldRun: (Int) -> Boolean = { true },
+    private val adaptIcons: Boolean = true,
     private val onResult: (segment: Int, verified: Boolean, failure: String, step: Int, file: String, acted: Boolean) -> Unit =
         { _, _, _, _, _, _ -> },
 ) {
@@ -521,6 +524,8 @@ class Player(
         val hit: Hit,
         val reference: Bitmap? = null,
         val labels: List<Label> = emptyList(),
+        var iconSample: ByteArray? = null,
+        val calibration: Enhancement? = null,
     ) {
         val watch = OutcomeWatch(SystemClock.uptimeMillis(), reference != null)
     }
@@ -534,7 +539,7 @@ class Player(
         var sent: Target? = null
         try {
             while (true) {
-                awaitRunning(sent?.watch)
+                awaitRunning(sent)
                 if (sent == null && debug?.point?.dispatched == true)
                     throw Finished("触控已尝试发送，缺少结果标志，调试已停止以避免重复操作")
                 try {
@@ -551,6 +556,11 @@ class Player(
                     val previous = sent
                     if (previous != null) {
                         confirm(script, matcher, step, next, requireNotNull(result), previous, progress)
+                        previous.iconSample?.let { sample ->
+                            // A failed save must never result in dispatching this tap a second time.
+                            runCatching { store.rememberIcon(script, step, sample, previous.calibration) }
+                                .onSuccess { if (previous.calibration != null) progress("已验证并保存图标蒙版") }
+                        }
                         return previous.hit
                     }
                     val target = locate(script, matcher, step, inject, result, progress)
@@ -570,12 +580,14 @@ class Player(
                 } catch (e: Finished) {
                     throw e
                 } catch (_: Interrupted) {
+                    sent?.iconSample = null
                     sent?.watch?.suspendRetries()
                     if (debug?.point?.dispatched == false) {
                         sent?.reference?.recycle()
                         sent = null
                     }
                 } catch (e: Exception) {
+                    sent?.iconSample = null
                     sent?.watch?.suspendRetries()
                     release()
                     if (auxiliary) throw e
@@ -652,6 +664,8 @@ class Player(
         val deadline = SystemClock.uptimeMillis() + step.timeoutMs
         var loadingUntil = 0L
         val stableObservation = if (!inject && step.stableObservation) StableObservation() else null
+        val calibration = if (adaptIcons && inject && result != null && !auxiliary && !trialRun &&
+            !debugging && step.canCalibrateIcon()) IconCalibration(script, step, store, vision) else null
         var absent = false
         var sawTarget = false
         while (SystemClock.uptimeMillis() < deadline) {
@@ -681,7 +695,22 @@ class Player(
                     if (loadingUntil == 0L) progress("等待加载结束")
                     loadingUntil = now + 500
                 } else if (now >= loadingUntil) {
-                    val candidate = matched
+                    var candidate = matched
+                    var repaired: Step? = null
+                    if (candidate == null && calibration != null && recordedReward == null && identifyPopup(labels) == null) {
+                        val replacement = lastFrame?.let { bytes ->
+                            try { calibration.propose(bitmap, bytes, labels) }
+                            catch (e: CancellationException) { throw e }
+                            catch (_: Exception) { null }
+                        }
+                        checkRunning()
+                        if (replacement != null) {
+                            candidate = matcher.find(replacement, bitmap, labels)
+                            repaired = replacement
+                        }
+                    }
+                    val chosen = repaired ?: step
+                    val imageHit = candidate?.positive == true && matcher.evidence?.text?.isEmpty() == true
                     if (candidate != null) sawTarget = true
                     absent = !sawTarget && !labels.loading()
                     val hit = if (stableObservation?.observe(candidate?.positive) == false) null else candidate
@@ -696,6 +725,7 @@ class Player(
                             }
                         }
                         val fresh = capture()
+                        var sample: ByteArray? = null
                         val stable = try {
                             if (activePopup != null) guardPopupTap(matcher.read(fresh),hit)
                             if (recordedReward != null) {
@@ -704,13 +734,30 @@ class Player(
                                     "录制的奖励弹窗已变化，请手动核对"
                                 }
                             }
-                            matcher.sameTarget(bitmap, fresh, hit)
+                            val masked = chosen.enhance.weighted || chosen.enhance.mask.isNotEmpty()
+                            if (imageHit && !hit.approval && recordedReward == null && activePopup == null &&
+                                (masked || calibration != null)) {
+                                // A moving background is expected. Re-match the actual foreground, with
+                                // the original anchor and the same policy checks, in a new capture.
+                                val live = matcher.read(fresh)
+                                val unchanged = !live.loading() && identifyPopup(live) == null &&
+                                    live.none { Safety.approval(it.text) } &&
+                                    matcher.find(chosen, fresh, live) == hit && matcher.evidence?.text?.isEmpty() == true &&
+                                    (result == null || !matcher.arrived(result, fresh, live, beforeTap = true))
+                                val safe = unchanged && safeIconPage(live, hit.x, hit.y) &&
+                                    safeIconPage(labels, hit.x, hit.y) &&
+                                    (repaired == null || calibration?.confirms(fresh, hit, repaired.enhance) == true)
+                                if (safe && calibration != null) sample = lastFrame
+                                unchanged && (repaired == null || safe) && (masked || matcher.sameTarget(bitmap, fresh, hit))
+                            } else matcher.sameTarget(bitmap, fresh, hit)
                         } finally { fresh.recycle() }
                         if (stable) {
                             checkRunning()
                             verify(script)
                             if (SystemClock.uptimeMillis() >= deadline) break
-                            if (debugging || result == null || !matcher.navigationVisible(step, hit, labels)) return Target(hit)
+                            if (repaired != null) progress("已在新画面复核图标蒙版，等待点击结果")
+                            if (debugging || result == null || repaired != null || !matcher.navigationVisible(step, hit, labels))
+                                return Target(hit, iconSample = sample, calibration = repaired?.enhance)
                             return Target(hit, bitmap.copy(Bitmap.Config.ARGB_8888, false), labels)
                         }
                     }
@@ -890,7 +937,7 @@ class Player(
         }
     }
 
-    private suspend fun awaitRunning(watch: OutcomeWatch? = null) {
+    private suspend fun awaitRunning(sent: Target? = null) {
         coroutineContext.ensureActive()
         while (true) {
             val pausedAt = if (budget != null && gate.state == State.PAUSED) SystemClock.elapsedRealtime() else null
@@ -904,7 +951,8 @@ class Player(
                 }
                 State.STOPPED -> throw Finished("已停止")
                 State.PAUSING -> {
-                    watch?.suspendRetries()
+                    sent?.iconSample = null
+                    sent?.watch?.suspendRetries()
                     release()
                     gate.acknowledged(State.PAUSING)
                 }

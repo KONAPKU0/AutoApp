@@ -25,6 +25,8 @@ internal data class RecognitionRule(
     val crop: Replacement? = null,
     val originalText: String = text,
     val enhance: Enhancement = Enhancement(),
+    // Source-image scores belong to this draft only. A step stores only the chosen settings.
+    val maskReport: MaskReport? = null,
 ) {
     val activeText get() = if (mode.words) text.trim() else ""
     val activeImage get() = if (mode.pixels) image else ""
@@ -52,7 +54,8 @@ internal data class RecognitionRule(
 
     fun withImage(replacement: Replacement, box: Region) = copy(
         mode = if (mode == MatchMode.FALLBACK) mode else MatchMode.IMAGE,
-        enhance = enhance.copy(mask = ""), imageBox = box, image = replacement.name, region = if (mode == MatchMode.FALLBACK && text.isNotBlank())
+        enhance = if (enhance.manualMask && imageBox == box) enhance else enhance.withoutAutoMask(),
+        maskReport = null, imageBox = box, image = replacement.name, region = if (mode == MatchMode.FALLBACK && text.isNotBlank())
             combined(replacement.region, textBox ?: region) else replacement.region, crop = replacement
     )
 
@@ -84,7 +87,7 @@ internal data class RecognitionRule(
 
     private fun activeEnhancement() = when {
         mode == MatchMode.ORIGINAL -> Enhancement()
-        activeImage.isEmpty() -> enhance.copy(mask = "")
+        activeImage.isEmpty() -> enhance.withoutAutoMask().copy(autoMaskDisabled = false)
         else -> enhance
     }
 

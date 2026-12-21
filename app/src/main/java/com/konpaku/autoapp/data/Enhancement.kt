@@ -22,7 +22,13 @@ data class Enhancement(
     val darkInk: Boolean? = null,
     val color: Int? = null,
     val tolerance: Int = 45,
-    val mask: String = ""
+    val mask: String = "",
+    // These template-only options must not alter text recognition on an OCR + picture fallback.
+    val weighted: Boolean = false,
+    val edges: Boolean = false,
+    val iconGray: Boolean = false,
+    val iconContrast: Boolean = false,
+    val autoMaskDisabled: Boolean = false,
 ) {
     init {
         require(scale in 1..4 && contrast in 50..250 && threshold in 0..255 &&
@@ -32,6 +38,10 @@ data class Enhancement(
 
     val filtersActive: Boolean get() = scale != 1 || gray || contrast != 100 || clahe || denoise ||
         sharpen || invert || binary != Binarize.NONE || stroke != 0 || color != null
+
+    val imageActive get() = filtersActive || mask.isNotEmpty() || weighted || edges || iconGray || iconContrast
+
+    fun withoutAutoMask() = copy(mask = "", weighted = false, edges = false, iconGray = false, iconContrast = false)
 }
 
 /** A bounded, immutable one-bit mask. Set cells are excluded from picture matching. */
@@ -42,6 +52,13 @@ internal class MaskGrid private constructor(private val bits: ByteArray) {
         private const val SIZE = WIDTH * HEIGHT
         private const val BYTES = SIZE / 8
         val empty = MaskGrid(ByteArray(BYTES))
+
+        internal fun excluding(cells: BooleanArray): MaskGrid {
+            require(cells.size == SIZE)
+            val bits = ByteArray(BYTES)
+            for (i in cells.indices) if (cells[i]) bits.setBit(i, false)
+            return MaskGrid(bits)
+        }
 
         fun decode(value: String): MaskGrid {
             if (value.isEmpty()) return empty

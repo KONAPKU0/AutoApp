@@ -1,0 +1,176 @@
+package com.konpaku.autoapp.engine
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Rect
+import android.view.Surface
+import androidx.test.platform.app.InstrumentationRegistry
+import com.konpaku.autoapp.AutoApp
+import com.konpaku.autoapp.data.*
+import com.konpaku.autoapp.device.IGameDevice
+import com.konpaku.autoapp.vision.optimizeIcon
+import com.konpaku.autoapp.vision.Label
+import kotlinx.coroutines.*
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.UUID
+
+/** The stub consumes real matcher outputs but never sends an event to the phone display. */
+class IconPlaybackTest {
+    private val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as AutoApp
+    private val root = File(app.cacheDir, "icon-play-${UUID.randomUUID()}")
+    private val store = Store(root)
+    private val game = Game("example.icon", "Demo", 480, 288)
+    private val box = Region(96, 110, 184, 178)
+    private val area = Region(40, 60, 330, 228)
+    private val step = Step("打开图标", Kind.TAP_IMAGE, x = 151, y = 137, image = "icon.png",
+        before = "source.png", templateBox = box, region = area, timeoutMs = 9000,
+        outcome = Outcome(image = "end.png", region = Region(343, 12, 464, 122), threshold = .95f))
+    private val script = Script(game, "Icons", listOf(step))
+    private val vision get() = app.vision
+    @After fun cleanup() { root.deleteRecursively() }
+
+    private fun Bitmap.png() = ByteArrayOutputStream().use {
+        check(compress(Bitmap.CompressFormat.PNG,100,it))
+        it.toByteArray()
+    }
+
+    private fun scene(bg: Int, dx: Int = 0, end: Boolean = false, duplicate: Boolean = false): Bitmap {
+        val bitmap = Bitmap.createBitmap(game.width, game.height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        canvas.drawColor(Color.rgb(22,31,41))
+        paint.color = Color.rgb(212, 155, 72)
+        for (i in 0..11) for (j in 0..7)
+            if ((i + j) % 2 == 0) canvas.drawCircle(20f + i * 40, 18f + j * 36, 3f, paint)
+        if (end) {
+            paint.color = Color.YELLOW
+            canvas.drawCircle(400f, 60f, 27f, paint)
+            paint.color = Color.BLUE
+            canvas.drawRect(388f, 39f, 402f, 70f, paint)
+        } else {
+            paint.color = bg
+            canvas.drawRect(40f,60f,330f,228f,paint)
+            fun icon(x: Float) {
+                paint.color = Color.rgb(37,76,187)
+                canvas.drawCircle(x,144f,29f,paint)
+                paint.color = Color.rgb(246,179,34)
+                canvas.drawRect(x-17f,129f,x+16f,157f,paint)
+                paint.color = Color.rgb(80,27,77)
+                canvas.drawCircle(x-5f,139f,7f,paint)
+                canvas.drawRect(x+7f,141f,x+13f,155f,paint)
+            }
+            icon(140f + dx)
+            if (duplicate) icon(260f)
+        }
+        return bitmap
+    }
+
+    private inner class Device(val frames: List<ByteArray>, val destination: ByteArray) : IGameDevice.Stub() {
+        val touches = mutableListOf<Pair<Int,Int>>()
+        var onUp: () -> Unit = {}
+        var scans = 0
+        override fun start(pkg:String,width:Int,height:Int,dpi:Int): Int = error("Unexpected launch")
+        override fun stop() = Unit
+        override fun destroy() = Unit
+        override fun preview(surface:Surface?) = Unit
+        override fun valid(pkg:String) = pkg == game.pkg
+        override fun frame() = if (touches.isEmpty()) frames[scans++ % frames.size] else destination
+        override fun touch(action:Int,x:Int,y:Int,contact:Int):Boolean {
+            if (action == 1) {
+                touches += x to y
+                onUp()
+            }
+            return true
+        }
+    }
+
+    private fun fixture(dx: Int, run: suspend (Device, Script) -> Unit) = runBlocking {
+        val source = scene(Color.BLACK)
+        val a = scene(Color.rgb(150,100,76),dx)
+        val b = scene(Color.rgb(85,157,101),dx)
+        val end = scene(Color.BLACK, end = true)
+        val icon = Bitmap.createBitmap(source,96,110,88,68)
+        val result = Bitmap.createBitmap(end,368,28,64,64)
+        try {
+            store.snapshot(script, "source.png",source.png())
+            store.snapshot(script, "icon.png",icon.png())
+            store.snapshot(script, "end.png",result.png())
+            val profile = requireNotNull(vision.optimizeIcon(source,box,listOf(a,b),area))
+            val actual = if (dx == 0) script else script.copy(steps = listOf(step.copy(enhance = profile.settings)))
+            store.save(actual)
+            withTimeout(30_000) { run(Device(listOf(a.png(), b.png()),end.png()),actual) }
+        } finally { listOf(source,a,b,end,icon,result).forEach { it.recycle() } }
+    }
+
+    @Test fun freshFrameUsesMaskedLocationAndOriginalOffset() = fixture(5) { device, actual ->
+        val player = Player(device,vision,store,onPause = { error(it) },adaptIcons = false)
+        assertEquals("已完成 1 轮",player.play(actual))
+        assertEquals(listOf(156 to 137),device.touches)
+        assertTrue(store.iconSamples(actual,actual.steps.single()).isEmpty())
+    }
+
+    @Test fun rawMismatchCanLearnOnlyAfterVerifiedResult() = fixture(0) { device, actual ->
+        val player = Player(device,vision,store,onPause = { error(it) })
+        assertEquals("已完成 1 轮",player.play(actual))
+        assertEquals(listOf(151 to 137), device.touches)
+        assertTrue(device.scans >= 3)
+        assertTrue(store.recalledIcon(actual,step)?.weighted == true)
+        assertEquals(1,store.iconSamples(actual,step).size)
+        assertEquals(actual,store.scripts().single())
+    }
+
+    @Test fun noCorrectionForOtherPageOrDuplicatedIcon() = fixture(0) { _, actual ->
+        val different = scene(Color.WHITE).also { it.eraseColor(Color.BLACK) }
+        val duplicate = scene(Color.BLACK,duplicate = true)
+        try {
+            for (frame in listOf(different, duplicate)) {
+                val model = IconCalibration(actual,step,store,vision)
+                repeat(2) { assertNull(model.propose(frame,frame.png(),emptyList())) }
+            }
+            assertNull(store.recalledIcon(actual,step))
+        } finally { different.recycle(); duplicate.recycle() }
+    }
+
+    @Test fun pausedOnReleaseCannotTeachAnUnattendedCalibration() = fixture(0) { device, actual ->
+        coroutineScope {
+            val player = Player(device,vision,store,onPause = { error(it) })
+            val paused = CompletableDeferred<Unit>()
+            device.onUp = { player.pause(); paused.complete(Unit) }
+            val run = async { player.play(actual) }
+            paused.await()
+            player.awaitPaused()
+            player.resume()
+            assertEquals("已完成 1 轮",run.await())
+            assertEquals(1, device.touches.size)
+            assertTrue(store.iconSamples(actual,step).isEmpty())
+            assertNull(store.recalledIcon(actual,step))
+        }
+    }
+
+    @Test fun newBadgeOrFixedReplacementOrNearbyRedemptionCannotTeachMask() = fixture(0) { _, actual ->
+        val a = scene(Color.rgb(150,100,76))
+        val b = scene(Color.rgb(85,157,101))
+        val other = scene(Color.BLACK).also { it.eraseColor(Color.BLACK) }
+        try {
+            val fixed = IconCalibration(actual,step,store,vision)
+            repeat(2) { assertNull(fixed.propose(a,a.png(),emptyList())) }
+            assertFalse(safeIconPage(listOf(Label("兌 換", Rect(120,126,156,148), .99f)),step.x,step.y))
+            val good = IconCalibration(actual,step,store,vision)
+            assertNull(good.propose(a,a.png(),emptyList()))
+            val mask = requireNotNull(good.propose(b,b.png(),emptyList())).enhance
+            val hit = Hit(step.x, step.y)
+            assertTrue(good.confirms(b,hit,mask))
+            assertFalse(good.confirms(other,hit,mask))
+            for (frame in listOf(a,b)) Canvas(frame).drawRect(129f,133f,151f,155f,Paint().apply { color = Color.GREEN })
+            assertFalse(good.confirms(b,hit,mask))
+            val changed = IconCalibration(actual,step,store,vision)
+            for (frame in listOf(a,b)) assertNull(changed.propose(frame,frame.png(),emptyList()))
+        } finally { a.recycle(); b.recycle(); other.recycle() }
+    }
+}

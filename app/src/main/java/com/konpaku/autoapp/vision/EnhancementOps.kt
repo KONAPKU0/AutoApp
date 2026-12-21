@@ -88,14 +88,45 @@ private fun createMask(value: String, ref: Mat, output: Mat) {
     }
 }
 
-private fun findPeak(area: Mat, ref: Mat, mask: Mat, scale: Int): Label? {
+/** Image-only presets. The source BGR pixels are still checked after template localization. */
+internal fun Mat.iconFilter(p: Enhancement) {
+    if ((p.iconGray || p.edges) && channels() == 3) Imgproc.cvtColor(this, this, Imgproc.COLOR_BGR2GRAY)
+    if (p.iconContrast) convertTo(this, -1, 1.35, -44.625)
+    if (p.edges) Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(3.0, 3.0)).scoped { kernel ->
+        Imgproc.morphologyEx(this, this, Imgproc.MORPH_GRADIENT, kernel)
+    }
+}
+
+/** OpenCV treats 8-bit masks as binary. Float weights retain interior details, damp mixed
+ * border pixels next to the background, and never reactivate an excluded pixel. */
+private fun correlationWeights(ref: Mat, mask: Mat, out: Mat) {
+    Mat().scoped { gradient ->
+        if (ref.channels() == 3) Imgproc.cvtColor(ref, gradient, Imgproc.COLOR_BGR2GRAY) else ref.copyTo(gradient)
+        Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(3.0, 3.0)).scoped { kernel ->
+            Imgproc.morphologyEx(gradient, gradient, Imgproc.MORPH_GRADIENT, kernel)
+        }
+        Imgproc.threshold(gradient, gradient, 72.0, 72.0, Imgproc.THRESH_TRUNC)
+        gradient.convertTo(out, CvType.CV_32F, .52 / 72.0, .48)
+    }
+    if (!mask.empty()) Mat().scoped { support ->
+        mask.convertTo(support, CvType.CV_32F, 1.0 / 255.0)
+        Core.multiply(out, support, out)
+        Imgproc.blur(support, support, Size(3.0, 3.0))
+        Core.multiply(out, support, out)
+    }
+}
+
+private fun findPeak(area: Mat, ref: Mat, mask: Mat, scale: Int, weighted: Boolean = false): Label? {
     MatOfDouble().scoped { mean -> MatOfDouble().scoped { std ->
         Core.meanStdDev(ref,mean,std,mask)
         if (std.toArray().none { it >= 4.0 }) return null
     } }
     return Mat().scoped { scores ->
-        Imgproc.matchTemplate(area,ref,scores,Imgproc.TM_CCOEFF_NORMED,mask)
-        if (!mask.empty()) {
+        if (weighted) Mat().scoped { weights ->
+            correlationWeights(ref, mask, weights)
+            Imgproc.matchTemplate(area, ref, scores, Imgproc.TM_CCOEFF_NORMED, weights)
+        } else Imgproc.matchTemplate(area,ref,scores,Imgproc.TM_CCOEFF_NORMED,mask)
+        if (weighted || !mask.empty()) {
             // Masked correlation on a flat candidate can return infinities and NaNs.
             Core.patchNaNs(scores,-1.0)
             Imgproc.threshold(scores,scores,1.0005,0.0,Imgproc.THRESH_TOZERO_INV)
@@ -104,15 +135,16 @@ private fun findPeak(area: Mat, ref: Mat, mask: Mat, scale: Int): Label? {
         if (!peak.maxVal.isFinite()) return null
         val x = peak.maxLoc.x.toInt()
         val y = peak.maxLoc.y.toInt()
-        val dx = maxOf(1,ref.cols()/2)
-        val dy = maxOf(1,ref.rows()/2)
+        val dx = if (weighted) minOf(8 * scale, maxOf(1,ref.cols()/5)) else maxOf(1,ref.cols()/2)
+        val dy = if (weighted) minOf(8 * scale, maxOf(1,ref.rows()/5)) else maxOf(1,ref.rows()/2)
         scores.submat(maxOf(0,y-dy),minOf(scores.rows(),y+dy+1),
             maxOf(0,x-dx),minOf(scores.cols(),x+dx+1)).scoped { it.setTo(Scalar(-1.0)) }
         val second = Core.minMaxLoc(scores).maxVal
-        if (second >= .50 && peak.maxVal - second < .05) return null
+        if (second >= .50 && peak.maxVal - second < (if (weighted) .055 else .05)) return null
         val left = (x.toFloat()/scale).roundToInt()
         val top = (y.toFloat()/scale).roundToInt()
-        Label("", Rect(left,top,left + ref.cols()/scale,top + ref.rows()/scale),peak.maxVal.toFloat())
+        Label("", Rect(left,top,left + ref.cols()/scale,top + ref.rows()/scale),peak.maxVal.toFloat(),
+            if (weighted) second.toFloat().coerceIn(-1f, 1f) else -1f)
     }
 }
 
@@ -120,16 +152,18 @@ internal fun enhancedMatch(area: Mat, ref: Mat, p: Enhancement): Label? = Mat().
     createMask(p.mask,ref,mask)
     val count = if (mask.empty()) ref.total().toInt() else Core.countNonZero(mask)
     if (count < 16 || 5L*count < ref.total()) return null
-    val best = (if (!p.filtersActive) findPeak(area,ref,mask,1) else {
+    val best = (if (!p.filtersActive && !p.iconGray && !p.iconContrast && !p.edges) findPeak(area,ref,mask,1,p.weighted) else {
         // Scale both sides by the same factor. Keep originals for colour verification below.
         val scale = p.scaleFor(area)
         ref.clone().scoped { template ->
             val ink = template.enhance(p,scale)
+            template.iconFilter(p)
             area.clone().scoped { candidate ->
                 candidate.enhance(p,scale,ink)
+                candidate.iconFilter(p)
                 Mat().scoped { scaledMask ->
                     if (!mask.empty()) Imgproc.resize(mask,scaledMask,template.size(),0.0,0.0,Imgproc.INTER_NEAREST)
-                    findPeak(candidate,template,scaledMask,scale)
+                    findPeak(candidate,template,scaledMask,scale,p.weighted)
                 }
             }
         }

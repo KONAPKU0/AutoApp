@@ -10,6 +10,7 @@ internal data class AssistOptions(
     val review: Boolean = true,
     val enhance: Boolean = true,
     val mask: Boolean = true,
+    val adaptIcons: Boolean = true,
     val cloud: Boolean = false,
     val titles: Boolean = true,
     val translation: Boolean = true,

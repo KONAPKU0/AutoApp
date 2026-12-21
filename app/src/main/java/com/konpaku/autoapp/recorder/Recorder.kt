@@ -5,6 +5,7 @@ import android.os.SystemClock
 import com.konpaku.autoapp.ai.AssistOptions
 import com.konpaku.autoapp.vision.Vision
 import com.konpaku.autoapp.data.Game
+import com.konpaku.autoapp.data.Kind
 import com.konpaku.autoapp.data.ReviewSource
 import com.konpaku.autoapp.data.Script
 import com.konpaku.autoapp.data.Step
@@ -39,13 +40,15 @@ class Recorder(
     private var sampler: Job? = null
     private var latest: CapturedFrame? = null
     private var before: CapturedFrame? = null
-    private var prior: CapturedFrame? = null
-    private var beforePrior: CapturedFrame? = null
+    internal var iconSamples: IconSamples? = null
+        private set
+    private var witnesses: List<CapturedFrame> = emptyList()
     internal var advisor: LiveAdvisor? = null
         private set
 
     internal fun assist(vision: Vision, options: AssistOptions) {
-        check(sampler == null && advisor == null)
+        check(sampler == null && advisor == null && iconSamples == null)
+        if (options.mask) iconSamples = IconSamples()
         if (options.realtime) advisor = LiveAdvisor(game, vision, options)
     }
 
@@ -106,10 +109,9 @@ class Recorder(
         val now = SystemClock.uptimeMillis()
         if (action == 0 && !gestures.touching) {
             advisor?.clear()
-            beforePrior = prior
-            prior = null
             completeAfter()
             before = latest?.takeIf { now - it.time <= 900 }
+            witnesses = iconSamples?.drain(before).orEmpty()
         }
         val step = gestures.feed(action, x, y, contact, now) ?: return
         val filename = before?.let {
@@ -118,9 +120,11 @@ class Recorder(
             name
         }.orEmpty()
         steps += step.copy(before = filename)
-        before?.let { advisor?.tap(steps.lastIndex, step, it, beforePrior) }
-        beforePrior = null
-        prior = null
+        if (step.kind == Kind.TAP) before?.let {
+            iconSamples?.keep(steps.lastIndex, witnesses)
+            advisor?.tap(steps.lastIndex, step, it, witnesses)
+        }
+        witnesses = emptyList()
         timeline = FrameTimeline(now, before?.pixels)
         before = null
     }
@@ -130,8 +134,8 @@ class Recorder(
         accepting = false
         epoch++
         advisor?.clear(ReviewSource.PAUSE)
-        prior = null
-        beforePrior = null
+        iconSamples?.clearWindow()
+        witnesses = emptyList()
         completeAfter()
         if (steps.isNotEmpty()) steps[steps.lastIndex] = steps.last().copy(breakAfter = true)
         gestures.reset()
@@ -150,6 +154,7 @@ class Recorder(
         finishing = true
         pause()
         advisor?.stop()
+        iconSamples?.clear()
         writes.clear()
         sampler?.apply {
             invokeOnCompletion { CoroutineScope(Dispatchers.IO).launch { store.delete(draft) } }
@@ -163,8 +168,8 @@ class Recorder(
             accepting = false
             finishing = true
             advisor?.stop()
-            prior = null
-            beforePrior = null
+            iconSamples?.clearWindow()
+            witnesses = emptyList()
             gestures.reset()
         }
         try {
@@ -198,8 +203,8 @@ class Recorder(
     private fun acceptFrame(frame: CapturedFrame, generation: Int) {
         if (generation != epoch || (!accepting && !finishing)) return
         val start = timeline?.started
-        if (advisor != null && accepting && !gestures.touching)
-            prior = latest?.takeIf { it.time > (start ?: 0L) }
+        if (accepting && !gestures.touching && frame.time > (start ?: 0L))
+            iconSamples?.offer(frame)
         latest = frame
         timeline?.offer(frame)
         if (accepting && start != null && frame.time - start >= 1_300L)

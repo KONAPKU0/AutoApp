@@ -8,7 +8,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.*
 import com.konpaku.autoapp.AutoApp
@@ -154,6 +153,7 @@ private fun RulePanel(
     note: @Composable () -> Unit = {},
 ) {
     val tap = script.steps[index].kind.isTap()
+    var generateMask by remember(rule.image) { mutableStateOf(false) }
     var tool by remember { mutableStateOf<FrameTool?>(null) }
     var previous by remember(host.player?.debugging) {
         mutableStateOf<SampleSource?>(if (host.player?.debugging == true) SampleSource("补拍虚拟屏") else null)
@@ -182,7 +182,10 @@ private fun RulePanel(
             }
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 for (mode in modes) FilterChip(selected = mode == rule.mode, onClick = {
-                    onChange(rule.switchMode(mode))
+                    val next = rule.switchMode(mode)
+                    generateMask = mode != rule.mode && next.shouldMask(host.assistant.options.mask) &&
+                        !next.enhance.weighted
+                    onChange(next)
                     if (mode.pixels && rule.image.isBlank()) tool = FrameTool.TEMPLATE
                 }, label = { Text(mode.title) })
             }
@@ -208,11 +211,13 @@ private fun RulePanel(
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.weight(1f).height(62.dp), contentAlignment = Alignment.Center) {
-                        thumbnail?.let { Image(it.asImageBitmap(), "图片模板", Modifier.fillMaxSize()) }
+                        thumbnail?.let { MaskThumbnail(it, rule) }
                     }
                     TextButton(onClick = { tool = FrameTool.TEMPLATE }) { Text("框选模板") }
                 }
                 Threshold("图片相似度", rule.threshold) { onChange(rule.copy(threshold = it)) }
+                if (rule.activeImage.isNotBlank()) TemplateMaskPanel(host, script, index, rule, result,
+                    capture, generateMask, { generateMask = it }, onChange)
             }
             if (empty && ruleError == null) Text("尚无完成标志，只点击一次。可从操作后画面选字或框选图片。",
                 style = MaterialTheme.typography.bodySmall)

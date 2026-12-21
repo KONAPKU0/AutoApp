@@ -3,6 +3,7 @@ package com.konpaku.autoapp.recorder
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Rect
+import com.konpaku.autoapp.data.Enhancement
 import com.konpaku.autoapp.data.Kind
 import com.konpaku.autoapp.data.Region
 import com.konpaku.autoapp.data.Script
@@ -10,11 +11,11 @@ import com.konpaku.autoapp.data.Step
 import com.konpaku.autoapp.data.TimeoutAction
 import com.konpaku.autoapp.data.Store
 import com.konpaku.autoapp.engine.isTap
+import com.konpaku.autoapp.engine.Safety
+import com.konpaku.autoapp.engine.isLoadingLabel
 import com.konpaku.autoapp.engine.resultMarker
 import com.konpaku.autoapp.vision.Label
 import com.konpaku.autoapp.vision.Vision
-import java.io.ByteArrayOutputStream
-import kotlin.math.abs
 import kotlin.math.max
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -27,20 +28,27 @@ internal fun Script.withRecordedTimeouts(): Script = copy(steps = steps.mapIndex
     else step.copy(timeoutMs=maxOf(step.timeoutMs,next.delayMs.coerceIn(0,1_800_000L)*2))
 })
 
-class Analyzer(private val vision: Vision, private val store: Store) {
+class Analyzer(private val vision: Vision, private val store: Store, private val autoMask: Boolean = true) {
     /** The original recording and captures stay immutable. Only the generated steps are returned. */
     suspend fun analyze(raw: Script): Script = process(raw, optimizeTargets = true)
+
+    internal suspend fun analyze(raw: Script, samples: IconSamples?): Script = try {
+        process(raw, optimizeTargets = true, samples = samples)
+    } finally { samples?.clear() }
 
     /** Preserve edited targets, timeouts, verification overrides and all raw recordings. */
     suspend fun inferOutcomes(script: Script): Script = process(script, optimizeTargets = false)
 
-    private suspend fun process(raw: Script, optimizeTargets: Boolean): Script = withContext(Dispatchers.IO) {
-        val results = OutcomeExtractor(raw, store, vision)
+    private suspend fun process(raw: Script, optimizeTargets: Boolean, samples: IconSamples? = null): Script = withContext(Dispatchers.IO) {
+        val results = OutcomeExtractor(raw, store, vision, autoMask)
         raw.copy(steps = raw.steps.mapIndexed { index, step ->
             ensureActive()
             if (!step.enabled) return@mapIndexed step
             val canOptimize = optimizeTargets && !step.manual && step.onTimeout == TimeoutAction.INHERIT
-            val needsTarget = canOptimize && step.kind == Kind.TAP
+            // Reanalysis may upgrade a generated 2.2 icon, never a hand-picked or edited rule.
+            val upgrade = autoMask && step.kind == Kind.TAP_IMAGE && step.image.startsWith("target-") &&
+                step.enhance == Enhancement() && step.text.isEmpty() && step.reviewHint == null
+            val needsTarget = canOptimize && (step.kind == Kind.TAP || upgrade)
             val infer = step.kind.isTap() && step.verifyResult &&
                 step.resultMarker(raw.steps.getOrNull(index + 1)) == null
             if (step.before.isBlank() || (!needsTarget && !infer)) return@mapIndexed step
@@ -48,7 +56,7 @@ class Analyzer(private val vision: Vision, private val store: Store) {
             try {
                 if (frame.width != raw.game.width || frame.height != raw.game.height) return@mapIndexed step
                 val labels = results.labels(step.before, frame)
-                val target = if (needsTarget) optimize(raw, index, step, frame, labels) else step
+                val target = if (needsTarget) optimize(raw, index, step, frame, labels, samples?.take(index).orEmpty()) else step
                 if (!infer) return@mapIndexed target
                 ensureActive()
                 val result = results.find(index, frame, labels) ?: return@mapIndexed target
@@ -63,7 +71,8 @@ class Analyzer(private val vision: Vision, private val store: Store) {
         })
     }
 
-    private fun optimize(raw: Script, index: Int, step: Step, frame: Bitmap, labels: List<Label>): Step {
+    private fun optimize(raw: Script, index: Int, step: Step, frame: Bitmap, labels: List<Label>,
+                         witnesses: List<CapturedFrame>): Step {
         val w = frame.width
         val h = frame.height
         val x = step.x
@@ -71,7 +80,6 @@ class Analyzer(private val vision: Vision, private val store: Store) {
         val halfW = max(w / 7, 140)
         val halfH = max(h / 7, 96)
         val region = Region(max(0, x - halfW), max(0, y - halfH), minOf(w, x + halfW), minOf(h, y + halfH))
-        val roi = Rect(region.left, region.top, region.right, region.bottom)
         val near = Rect(x - 18, y - 16, x + 18, y + 16)
         val label = labels
             .filter { it.score >= .76f && it.text.isNotBlank() && '|' !in it.text && Rect.intersects(it.box, near) }
@@ -80,29 +88,29 @@ class Analyzer(private val vision: Vision, private val store: Store) {
                 val dy = it.box.centerY() - y
                 dx * dx + dy * dy
             }
-        val text = label?.text.orEmpty()
-        val crop = vision.cropTarget(frame, x, y)
-        val image = try {
-            // Self-match catches solid backgrounds and repeated icons that would select a neighbour.
-            val match = vision.match(frame, crop, roi)
-            val left = (x - crop.width / 2).coerceIn(0, w - crop.width)
-            val top = (y - crop.height / 2).coerceIn(0, h - crop.height)
-            if (match == null || match.score < .88f || abs(match.box.left - left) > 4 ||
-                abs(match.box.top - top) > 4) "" else {
-                // Indexes are not asset identities. Reordered or copied steps can still use older crops.
-                val bytes = ByteArrayOutputStream()
-                check(crop.compress(Bitmap.CompressFormat.PNG, 100, bytes))
-                val id = java.util.UUID.randomUUID()
-                "target-$id.png".also { store.snapshot(raw, it, bytes.toByteArray()) }
-            }
-        } finally {
-            if (crop !== frame) crop.recycle()
+        val upgrade = step.kind == Kind.TAP_IMAGE
+        val text = if (upgrade) "" else label?.text.orEmpty()
+        val threshold = if (upgrade) step.threshold else .88f
+        val previous = raw.steps.getOrNull(index - 1)?.takeIf { autoMask && OutcomeExtractor.follows(it, step) }
+        val canMask = autoMask && !Safety.screenWarning(labels.map { it.text }) && labels.none { isLoadingLabel(it.text) }
+        if (upgrade && !canMask) return step
+        val candidate = withIconSamples(raw.game, if (canMask) witnesses else emptyList(), frame,
+            previous.takeIf { canMask }, raw, store) { samples ->
+            vision.recordedIcon(raw.game, step, frame, samples, canMask, if (upgrade) step.region else region,
+                threshold, requireProfile = upgrade)
         }
+        if (upgrade && (candidate == null || !candidate.enhance.imageActive)) return step
+        val image = candidate?.template?.let { bytes ->
+            // Indexes are not asset identities. Never overwrite the prior revision's crop.
+            "target-${java.util.UUID.randomUUID()}.png".also { store.snapshot(raw, it, bytes) }
+        }.orEmpty()
+        if (upgrade) return step.copy(image = image, templateBox = candidate?.box, enhance = requireNotNull(candidate).enhance)
         if (image.isEmpty() && text.isBlank()) return step.copy(name = "点击画面 ${index + 1}")
         return step.copy(
             name = if (text.isBlank()) "点击图标 ${index + 1}" else "点击「$text」",
             kind = if (text.isBlank()) Kind.TAP_IMAGE else Kind.TAP_TEXT,
-            text = text, image = image, region = region, threshold = .88f,
+            text = text, image = image, region = region, threshold = threshold,
+            templateBox = candidate?.box, enhance = candidate?.enhance ?: Enhancement(),
             delayMs = minOf(step.delayMs, 300),
             timeoutMs = maxOf(step.timeoutMs, if (index == 0) 120_000L else 15_000L, step.delayMs * 2).coerceAtMost(3_600_000),
         )
