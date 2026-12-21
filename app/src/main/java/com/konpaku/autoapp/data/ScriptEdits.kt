@@ -12,7 +12,7 @@ import kotlinx.serialization.json.Json
 
 internal data class Revision(val time: Long, val name: String, val count: Int)
 
-private fun Step.mapAssets(rewrite: (String) -> String): Step {
+internal fun Step.mapAssets(rewrite: (String) -> String): Step {
     fun path(name: String) = if (name.isBlank()) "" else rewrite(name)
     return copy(
         image = path(image), otherwiseImage = path(otherwiseImage),
@@ -132,6 +132,9 @@ internal class ScriptEdits(private val store: Store) {
         val old = load(script, dir)
         return old.copy(steps = importSteps(script, old, dir))
     }
+
+    fun preview(script: Script, revision: Revision): Script =
+        load(script, File(folder(script), revision.time.toString()))
 
     /** Merge a new capture without changing its source or the destination's recording.json. */
     fun splice(script: Script, index: Int, replaceCount: Int, recording: Script): Script {

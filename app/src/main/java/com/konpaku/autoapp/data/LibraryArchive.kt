@@ -71,6 +71,7 @@ private fun LibraryIndex.assets(): Map<String,Game> {
         target.variants.forEach { add(id,game,it.image) }
     }
     for (script in scripts + recordings) {
+        script.checkGroups(byId::get)
         val game = script.game
         game.checkGame()
         require(script.id.matches(simpleId) && !script.id.startsWith("profile-") && game.pkg in gameIds &&

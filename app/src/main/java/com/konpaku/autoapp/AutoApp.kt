@@ -268,6 +268,32 @@ class AutoApp : Application() {
     }
     fun openEditor(s: Script) { editing = s; screen = "编辑" }
 
+    internal fun insertPublicSteps(script: Script, source: Script, at: Int) {
+        if (active || editing != script) return
+        task("插入公共步骤") {
+            val updated = withContext(Dispatchers.IO) { store.insertGroup(script, source, at) }
+            edits.record(script, updated)
+            refresh()
+            if (editing?.id == script.id) editing = updated
+            notice = "已引用「${source.name}」，可在来源脚本批量更新"
+        }
+    }
+
+    internal fun updatePublicSteps(plan: Publication, selection: Set<Int>, detach: Boolean, undo: Boolean) {
+        if (active || editing != plan.source) return
+        task("整理公共步骤") {
+            val count = withContext(Dispatchers.IO) {
+                if (undo) store.undoPublication(plan.source) else store.publish(plan, selection, detach)
+            }
+            refresh()
+            notice = when {
+                undo -> "已恢复 $count 份脚本，公共步骤组保持不变"
+                detach -> "已解除 $count 份脚本中的选定引用，保留当前步骤"
+                else -> "已更新 $count 份脚本中的 ${selection.size} 处引用"
+            }
+        }
+    }
+
     internal fun saveRepair(script:Script, record:TaskRecord, info:com.konpaku.autoapp.ai.Diagnosis,
                             repair:com.konpaku.autoapp.ai.Repair) {
         if(active || busy.isNotBlank()) return

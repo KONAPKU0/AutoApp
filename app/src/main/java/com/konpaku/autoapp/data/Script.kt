@@ -128,4 +128,6 @@ data class Step(
     val reviewHint: ReviewHint? = null,
     val aiNote: AiNote? = null,
     val imageGroup: ImageGroup? = null,
+    // A linked group plays its last published child steps, even while offline.
+    val sharedGroup: SharedGroup? = null,
 )

@@ -73,7 +73,16 @@ class Store(internal val root: File) {
     internal fun revisions(script: Script) = edits.revisions(script)
 
     /** Caller commits the restored working copy with save only after user confirmation. */
-    internal fun restore(script: Script, revision: Revision) = edits.restore(script, revision)
+    internal fun restore(script: Script, revision: Revision): Script {
+        val restored = edits.restore(script, revision)
+        // A detached group can outlive its source in history. Restore it as an independent copy.
+        val library = scripts()
+        val retained = library.filter { it.shared && it.game.compatibleWith(script.game) }.map { it.id }.toSet()
+        val shared = restored.shared || (script.shared && library.any { it.usesGroup(script.id) })
+        return restored.rebindGroups { id -> id.takeIf { !shared && it in retained } }.copy(shared = shared)
+    }
+
+    internal fun revisionScript(script: Script, revision: Revision) = edits.preview(script, revision)
 
     fun splice(script: Script, index: Int, replaceCount: Int, recording: Script): Script =
         edits.splice(script, index, replaceCount, recording)
@@ -82,12 +91,18 @@ class Store(internal val root: File) {
     fun save(script: Script) {
         require(script.version == 2)
         val path = file(script, "script.json")
-        edits.beforeSave(readScript(path), script)
+        val previous = readScript(path)
+        if (previous?.shared == true && !script.shared)
+            require(scripts().none { it.usesGroup(script.id) }) { "请在「批量更新引用」中先解除引用" }
+        script.checkGroups { id -> readScript(File(dir(id), "script.json")) }
+        edits.beforeSave(previous, script)
         encode(path, script)
         edits.saved(script)
     }
 
+    @Synchronized
     fun delete(script: Script) {
+        require(scripts().none { it.usesGroup(script.id) }) { "请在「批量更新引用」中先解除引用" }
         val cfg = assist(script.game)
         require(cfg.returnId != script.id && cfg.popups.none { it.scriptId == script.id }) {
             "请先在「主页与弹窗」中移除此脚本"

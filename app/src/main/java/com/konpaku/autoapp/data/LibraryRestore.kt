@@ -13,6 +13,7 @@ private val safeAddition = Regex("(?:scripts/[a-zA-Z0-9_-]{1,120}/(?:script[.]js
 
 /** Called before loading games or the ledger. The marker is local, never part of a ZIP. */
 internal fun recoverLibraryImport(root: File) {
+    recoverPublication(root)
     undoIfPending(root)
     root.listFiles().orEmpty().filter { it.isDirectory && it.name.matches(Regex("incoming-[0-9a-zA-Z_-]+")) }
         .forEach { it.deleteRecursively() }
@@ -73,11 +74,11 @@ internal fun importLibrary(store: Store, ledger: DailyLedger, incoming: Incoming
         fun ref(id: String) = if (id.isBlank()) "" else scripts.getValue(id)
         fun copyName(name: String, duplicate: Boolean) = if (duplicate) "$name（导入）" else name
         try {
-            val rebound = index.scripts.map {
+            val rebound = index.scripts.sortedByDescending { it.shared }.map {
                 val id = ref(it.id)
-                it.copy(id = id, name = copyName(it.name,id != it.id)).also(staging::save)
+                it.rebindGroups(::ref).copy(id = id, name = copyName(it.name,id != it.id)).also(staging::save)
             }
-            index.recordings.forEach { staging.saveRaw(it.copy(id = ref(it.id))) }
+            index.recordings.forEach { staging.saveRaw(it.rebindGroups(::ref).copy(id = ref(it.id))) }
             index.flows.forEach { plan ->
                 val id = flows.getValue(plan.id)
                 staging.persistFlow(plan.copy(id=id, name=copyName(plan.name,id!=plan.id), launchId=ref(plan.launchId),

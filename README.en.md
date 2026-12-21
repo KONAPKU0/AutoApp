@@ -6,6 +6,17 @@ AutoApp records and replays Android game routines on a virtual display. Record s
 
 **Android 10+ · ARM64 · Requires [Shizuku](https://shizuku.rikka.app/) · Simplified Chinese interface**
 
+## 2.8 · Shared steps and batch updates
+
+Save a navigation sequence once and reuse it in several scripts.
+
+1. Use **多选与粘贴** to save selected steps as a shared group, or mark a whole script with **设为公共步骤组**.
+2. In a regular script for the same game and display configuration, choose **重新分析、历史与更多 → 引用公共步骤**. Pick a group and insertion point.
+3. Edit the source once. Choose **批量更新引用**, review the affected scripts and publish to the selected references. Unpublished references keep their previous version. Locally edited children are protected. Detach a reference to keep an independent copy.
+4. Use **撤销上次批量操作** to undo the batch. If a destination has changed since publication, use **历史版本** to preview and restore individual revisions.
+
+Shared groups cannot reference one another. Restored references bind to the imported group. Local calibration samples and playback statistics stay on the original device.
+
 ## 2.7 · Playback stability
 
 Choose **重新分析、历史与更多 → 运行稳定性与更新检查** to review the last 20 observations per tap or wait, including children. Target and result timeouts are counted separately. Optional skips do not affect the pass rate. Inspect a step to edit its rule or see guidance about verified local samples. You can retest steps affected by failures or a changed game version. Retests use saved screenshots. Use the live display to check the updated game.

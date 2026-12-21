@@ -21,6 +21,7 @@ import com.konpaku.autoapp.data.Step
 import com.konpaku.autoapp.data.guardRange
 import com.konpaku.autoapp.data.validPair
 import com.konpaku.autoapp.engine.checkScript
+import com.konpaku.autoapp.data.changesTo
 import com.konpaku.autoapp.engine.normalized
 import java.time.Instant
 import java.time.ZoneId
@@ -160,6 +161,18 @@ internal fun Versions(host: AutoApp, script: Script, undo: Boolean, dismiss: () 
                     current != null -> {
                         Text("将恢复「${current.name}」的 ${current.count} 个步骤及关联素材。当前版本也会保存到历史。")
                         Text(format.format(Instant.ofEpochMilli(current.time)), style = MaterialTheme.typography.labelLarge)
+                        val preview by produceState<List<String>?>(null, script, current) {
+                            value = withContext(Dispatchers.IO) {
+                                runCatching { script.changesTo(host.store.revisionScript(script, current)) }
+                                    .getOrElse { listOf("无法读取此版本的变动") }
+                            }
+                        }
+                        val changes = preview
+                        if (changes == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        else if (changes.isEmpty()) Text("步骤设置相同，素材内容可能不同")
+                        else LazyColumn(Modifier.heightIn(max = 210.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(changes) { Text(it, style = MaterialTheme.typography.bodySmall) }
+                        }
                     }
                     else -> {
                         Text("保留最近 12 个版本。点选查看并恢复。", style = MaterialTheme.typography.bodySmall)

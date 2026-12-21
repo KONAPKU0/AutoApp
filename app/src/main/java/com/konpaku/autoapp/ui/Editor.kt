@@ -184,11 +184,15 @@ fun Editor(host: AutoApp, script: Script) {
                             Text(if (tools) "收起工具" else "重新分析、历史与更多")
                             Icon(if (tools) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown, null)
                         }
+                        if (script.shared) FilledTonalButton(onClick = { dialog = "groups" },
+                            modifier = Modifier.fillMaxWidth(), enabled = ready) { Text("批量更新引用") }
                         if (tools) {
                             HorizontalDivider()
                             OutlinedButton(enabled = ready, onClick = { dialog = "stability" }, modifier = Modifier.fillMaxWidth()) {
                                 Text("运行稳定性与更新检查")
                             }
+                            if (!script.shared) TextButton(onClick = { dialog = "groups" },
+                                modifier = Modifier.fillMaxWidth(), enabled = ready) { Text("引用公共步骤") }
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 TextButton(onClick = { dialog = "analyze" }, enabled = ready) { Text("重新分析") }
                                 TextButton(onClick = { dialog = "history" }, enabled = ready) { Text("历史版本") }
@@ -243,7 +247,8 @@ fun Editor(host: AutoApp, script: Script) {
                             if (i in pendingIndices) Text("稍后处理 · 见集中检查",
                                 style = MaterialTheme.typography.labelMedium, color = colors.tertiary)
                             Spacer(Modifier.height(5.dp))
-                            Text("${step.kind.caption()}  ·  延时 ${step.delayMs} ms" +
+                            val type = if (step.sharedGroup == null) step.kind.caption() else "公共引用 · ${step.yes.size} 步"
+                            Text("$type  ·  延时 ${step.delayMs} ms" +
                                 if (step.stableObservation) "  ·  连续核对" else "",
                                 style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                             if (step.kind.canTimeOut && step.onTimeout != TimeoutAction.INHERIT) {
@@ -315,6 +320,7 @@ fun Editor(host: AutoApp, script: Script) {
     if (!ready) return
     val dismiss = { dialog = "" }
     when (dialog) {
+        "groups" -> SharedGroupsDialog(host, script, dismiss)
         "debug" -> DebugSetup(script,dismiss) { stops,start ->
             dismiss()
             host.debug(script,stops,start)

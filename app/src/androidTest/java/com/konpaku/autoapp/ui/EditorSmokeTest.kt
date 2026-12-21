@@ -75,6 +75,42 @@ class EditorSmokeTest {
         test.waitForIdleSync()
     }
 
+    @Test fun stabilityAndGroupToolsStayOnTheSyntheticScript() {
+        val script = Script(Game("test.local.reviewtools", "Test"), "复测工具",
+            listOf(Step("检查页面",Kind.WAIT_TEXT,text="Tasks")))
+        val group = script.copy(id=java.util.UUID.randomUUID().toString(),name="测试公共组",shared=true)
+        val previous = app.screen
+        val edited = app.editing
+        launch()
+        try {
+            app.store.save(script)
+            app.store.save(group)
+            val stats = Stability(app.store,script,0)
+            stats.record(script.steps.first(), AttemptResult.VERIFIED, 600)
+            stats.record(script.steps.first(), AttemptResult.TARGET_MISS, 5000)
+            test.runOnMainSync { app.refresh(); app.openEditor(script) }
+            node("重新分析、历史与更多",scroll = true)
+            node("运行稳定性与更新检查",scroll = true)
+            node("验证通过 1/2 · 50%",false)
+            node("复测 1 个待核对步骤", false)
+            node("关闭")
+            node("引用公共步骤",scroll = true)
+            node("测试公共组",false)
+            node("选择")
+            node("插入引用")
+            val end = SystemClock.uptimeMillis()+5000
+            while (app.editing?.usesGroup(group.id) != true && SystemClock.uptimeMillis() < end)
+                SystemClock.sleep(80)
+            check(app.editing?.id == script.id && app.editing?.usesGroup(group.id) == true)
+            check(!app.active)
+        } finally {
+            test.runOnMainSync { app.editing = edited; app.screen = previous }
+            app.store.delete(script)
+            app.store.delete(group)
+            test.runOnMainSync { app.refresh() }
+        }
+    }
+
     @Test fun returnToReviewAfterCancelAndSaveAndResolveAfterReopening() {
         val choice = ReviewChoice("包含「代行」", Region(10, 10, 150, 90), text = "代行", fuzzy = true)
         val demo = Script(Game("test.local", "Demo"), "测试待办", listOf(
