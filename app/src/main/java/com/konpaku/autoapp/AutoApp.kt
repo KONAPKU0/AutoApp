@@ -7,6 +7,8 @@ import androidx.compose.runtime.*
 import com.konpaku.autoapp.ai.Assistant
 import com.konpaku.autoapp.ai.confirmDiagnosticFix
 import com.konpaku.autoapp.data.*
+import com.konpaku.autoapp.device.DISPLAY_BUSY
+import com.konpaku.autoapp.device.DisplayBusyException
 import com.konpaku.autoapp.engine.Player
 import com.konpaku.autoapp.engine.DebugPoint
 import com.konpaku.autoapp.engine.RepairSession
@@ -333,6 +335,7 @@ class AutoApp : Application() {
             remote.stop()
             remote.start(g.pkg,g.width,g.height,g.dpi)
         }
+        if (newId == DISPLAY_BUSY) throw DisplayBusyException()
         check(newId > 0) { "游戏重启失败" }
         displayId = newId
         attach(surface)
@@ -511,6 +514,7 @@ class AutoApp : Application() {
                 remote.stop()
                 remote.start(g.pkg,g.width,g.height,g.dpi)
             }
+            if (displayId == DISPLAY_BUSY) throw DisplayBusyException()
             check(displayId > 0) { "无法在虚拟屏启动游戏，请确认应用可用且未被其他虚拟屏占用" }
         }
         game = g
@@ -965,7 +969,7 @@ class AutoApp : Application() {
                                 ledger.mark(run,0,TaskState.FAILED,"启动失败 · "+e.message.orEmpty())
                             }
                             if (!managed || run?.skipGameOnError != true || link.device == null || cancelBatch ||
-                                link.access != DeviceLink.Access.READY || e is SecurityException) throw e
+                                link.access != DeviceLink.Access.READY || e is SecurityException || e is DisplayBusyException) throw e
                             withContext(Dispatchers.IO) { ledger.closePending(listOf(run),"本游戏启动失败") }
                             blocked += queue.size - 1
                             skippedGames[s.game.pkg] = "本游戏启动失败"

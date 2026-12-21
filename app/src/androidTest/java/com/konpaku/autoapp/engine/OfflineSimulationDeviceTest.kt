@@ -28,6 +28,27 @@ class OfflineSimulationDeviceTest {
         outcome=Outcome(image="finished.png",region=area,threshold=.97f))
     @After fun cleanup() { root.deleteRecursively() }
 
+    @Test fun switchingProfilesDoesNotLeakSameNamedTemplatesOrStatus() = runBlocking {
+        withTimeout(90_000) {
+            val profiles=(1..3).map { id ->
+                val candidate=if (id==2) target.copy(outcome=Outcome(image=target.image,region=area,threshold=.97f)) else target
+                val script=Script(game.copy(pkg="example.profile$id"),"日常",listOf(candidate))
+                save(script,false)
+                save(script,true)
+                store.save(script)
+                script
+            }
+            repeat(5) {
+                for((i,script) in profiles.withIndex()) {
+                    val report=OfflineSimulation(script,store,app.vision).run()
+                    assertEquals(if (i==1) SimulationStatus.FAILED else SimulationStatus.MATCH,report.rows.single().status)
+                    assertFalse(store.file(script,"history.txt").exists())
+                }
+            }
+            assertEquals(profiles.toSet(),store.scripts().toSet())
+        }
+    }
+
     private fun save(script: Script, end: Boolean, variant: Boolean = false): ByteArray {
         val picture = Bitmap.createBitmap(480,288,Bitmap.Config.ARGB_8888)
         try {

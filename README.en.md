@@ -6,6 +6,18 @@ AutoApp records and replays Android game routines on a virtual display. Record s
 
 **Android 10+ · ARM64 · Requires [Shizuku](https://shizuku.rikka.app/) · Simplified Chinese interface**
 
+## 4.0 · Check recordings offline and repair paused steps
+
+**One game at a time.** The queue waits for Android to remove the previous virtual display. If removal cannot be confirmed, AutoApp blocks the next launch. Release and debug builds of 4.0 share this limit. Close any active preview in the other build before trying again. Android may still cache a previous game process.
+
+1. **Record and find steps** (3.9). Flag the last tap during recording to review it later. Search by name, recognition text or `#number`, including child actions. Filter for pending issues, missing result checks, optional steps or disabled actions.
+2. **Simulate locally** (3.5). Compare the recorded frames with available revisions and incident samples. If the result is visible before a tap, select a marker unique to the destination. Simulation checks both branches and one loop body without launching the game, sending input, invoking AI or changing progress. A still image cannot prove live timing or responsiveness.
+3. **Identify states** (3.1, 3.2, 3.4). Save pages with an icon and a separate text anchor. Bind 2–8 pages to a contiguous selection of actions or an explicit skip. Two frames must agree. Ambiguous or timed-out observations pause playback. Test proposed masks against held-out successes and available negative samples. New recordings can preserve distinct touch offsets for text and image matches.
+4. **Repair in place** (3.3, 3.6). On eligible top-level lookup timeouts, test the edited target against two live frames. Use it for this run or save the change. Pending taps remain in result verification. Diagnostics compare local evidence and proposed changes. With cloud diagnostics enabled, an explicit request lets DeepSeek select a bounded suggestion using a local category and limited signals. It cannot perform actions.
+5. **Manage longer runs** (3.7, 3.8). Slow loading and historical timing can extend observation by up to 10 seconds by default. Choose 5 or 20 seconds or disable extensions. Extra time never permits another tap. Optionally defer a missing first entry and continue with other games after confirming home twice, before any input. This is off by default. Unfinished tasks remain visible. Reports distinguish automatic, assisted and conditional completion.
+
+**Mode switch example**　Configure a pure text tap on “Manual” with “Auto” as the result in the same small area, 12–320 pixels wide and 8–150 pixels high. The player skips an already enabled switch. Add a separate wait for the end of the battle. Limited retries require explicit retry eligibility and continued evidence of the unchanged screen and control.
+
 ## 3.0 · Today and weekly resets
 
 - Today is the default home screen. Select and order flows in batch management, then run remaining tasks from Today. Progress, incident details and the latest report are grouped by game. Playback keeps the configured order. Estimates use the median of up to five recent successful runs for the same game, script and round count. Incomplete timing data produces no estimate.

@@ -45,4 +45,21 @@ class LineCacheTest {
         assertEquals(0,cache.size)
         assertEquals(0,cache.used)
     }
+
+    @Test fun steadyFramesReuseOnlyTemporaryStorageAndNeverMutateEvidence() {
+        val buffers=java.util.IdentityHashMap<ByteArray,Boolean>()
+        fun readLine(value:Int) = cache.recognize(1,2,8,8,{ data ->
+            buffers[data] = true
+            data[0]=value.toByte()
+            true
+        }) { "test" to (++inferences).toFloat() }
+        val first=readLine(1)
+        repeat(10_000) { assertEquals(first,readLine(1)) }
+        assertEquals(2,buffers.size)
+        assertNotEquals(first,readLine(2))
+        assertNotEquals(first,readLine(1))
+        assertEquals(3,inferences)
+        cache.clear()
+        assertEquals(0,cache.used)
+    }
 }

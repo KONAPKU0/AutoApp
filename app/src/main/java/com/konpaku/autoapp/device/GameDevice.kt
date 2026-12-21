@@ -38,6 +38,7 @@ class GameDevice @JvmOverloads constructor(private val application: Context? = n
             .apply { isAccessible = true }.newInstance(shell)
     }
     private val tasks by lazy { checkNotNull(shell.getSystemService(ActivityManager::class.java)) }
+    private val handoff = DisplayHandoff()
     private val displayField by lazy {
         ActivityManager.RunningTaskInfo::class.java.getField("displayId").apply { isAccessible = true }
     }
@@ -82,19 +83,24 @@ class GameDevice @JvmOverloads constructor(private val application: Context? = n
         if (pkg == game && bitmap?.width == width && bitmap.height == height && dpi == density &&
             current(pkg)) return@asService displayId
         releaseDisplay()
+        // Some devices remove a released display asynchronously. Do not allocate a
+        // second surface or launch another game while the old one is still visible.
+        if (!handoff.awaitRelease({ displays.getDisplay(it)?.isValid == true }, SystemClock::sleep))
+            return@asService DISPLAY_BUSY
         try {
-            loadCapture()
             val app = checkNotNull(shell.packageManager.getLaunchIntentForPackage(pkg)?.component) {
                 "No launcher activity for $pkg"
             }
             check(app.packageName == pkg)
-            game = pkg
-            density = dpi
-            val surface = checkNotNull(CaptureBridge.open(width, height))
-            source = surface
-            screen = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply { setHasAlpha(false) }
-            val vd = newDisplay(width, height, dpi, surface)
-            virtual = vd
+            val vd = DisplayAllocation(displays).allocate {
+                loadCapture()
+                game = pkg
+                density = dpi
+                val surface = checkNotNull(CaptureBridge.open(width, height))
+                source = surface
+                screen = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply { setHasAlpha(false) }
+                newDisplay(width, height, dpi, surface).also { virtual = it }
+            } ?: return@asService DISPLAY_BUSY
             val id = displayId
             check(id > Display.DEFAULT_DISPLAY && vd.display.isValid)
             // am is the shell launcher. The package manager supplies the exact activity.
@@ -134,7 +140,7 @@ class GameDevice @JvmOverloads constructor(private val application: Context? = n
         for (extra in listOf(trusted or group or focus, trusted or focus, focus, 0).distinct()) {
             try {
                 val flags = base or feedback or extra
-                val vd = displays.createVirtualDisplay("AUTOAPP_VD", width, height, dpi, surface, flags)
+                val vd = displays.createVirtualDisplay(GAME_DISPLAY, width, height, dpi, surface, flags)
                     ?: continue
                 Log.i(TAG, "Virtual display ${vd.display.displayId} ${width}x$height flags=$flags")
                 return vd
@@ -215,10 +221,11 @@ class GameDevice @JvmOverloads constructor(private val application: Context? = n
 
     private fun releaseDisplay() {
         val id = displayId
+        handoff.releasing(id)
         if (id > 0) runCatching { input.cancel(id) }
         game = ""
-        runCatching { virtual?.release() }
-        virtual = null
+        // If the binder call fails, keep the handle so the next stop can retry it.
+        runCatching { virtual?.release() }.onSuccess { virtual = null }
         source?.release()
         source = null
         if (nativeReady) CaptureBridge.close()

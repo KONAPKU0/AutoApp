@@ -237,6 +237,7 @@ internal suspend fun inspectDisplay(device: IGameDevice, game: Game): ScreenChec
     val start = android.os.SystemClock.elapsedRealtime()
     val result = try {
         val id = device.start(game.pkg,game.width,game.height,game.dpi)
+        if (id == DISPLAY_BUSY) throw DisplayBusyException()
         check(id>0) { "虚拟屏启动失败" }
         val samples = DisplaySamples()
         val deadline = android.os.SystemClock.elapsedRealtime() + 45_000L
