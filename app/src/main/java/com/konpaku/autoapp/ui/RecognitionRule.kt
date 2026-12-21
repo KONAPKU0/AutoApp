@@ -35,9 +35,9 @@ internal data class RecognitionRule(
     val draftImages get() = (extras + listOfNotNull(crop)).associate { it.name to it.bytes }
     private val activeGroup get() = group?.takeIf { mode == MatchMode.IMAGE }
 
-    fun withGroup(images: List<String>, anchor: WordAnchor?) = copy(
-        group = if (images.isEmpty() && anchor == null) null else ImageGroup(requireNotNull(imageBox), images, anchor),
-        extras = extras.filter { it.name in images }
+    fun withGroup(images: List<String>, anchor: WordAnchor?, negative: List<String> = group?.negative.orEmpty()) = copy(
+        group = if (images.isEmpty() && negative.isEmpty() && anchor == null) null else ImageGroup(requireNotNull(imageBox), images, anchor, negative),
+        extras = extras.filter { it.name in images || it.name in negative }
     )
 
     fun error(result: Boolean): String? = when {

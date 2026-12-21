@@ -6,6 +6,12 @@ AutoApp records and replays Android game routines on a virtual display. Record s
 
 **Android 10+ · ARM64 · Requires [Shizuku](https://shizuku.rikka.app/) · Simplified Chinese interface**
 
+## 2.9 · Image matching and exclusions
+
+Choose **对比识别算法** to test template matching, ORB, AKAZE and multiple scales on other images of the same page. Only methods that locate the correct target in every sample qualify. Faster methods take priority. Recording skips extra comparisons when the original rule is stable. Playback tries the backup only on a miss. Descriptor matches must also pass color and position checks. Small icons may lack distinctive features.
+
+Use **添加同位置模板** for alternate appearances and **记为错误目标** for up to three exclusions, such as disabled states. An unsuccessful test can look farther on the same page. Review the location before choosing **采用扩大的搜索范围**. Playback respects the saved search area.
+
 ## 2.8 · Shared steps and batch updates
 
 Save a navigation sequence once and reuse it in several scripts.

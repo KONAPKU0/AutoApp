@@ -179,7 +179,7 @@ internal class FrameMatcher(
         val template = loadImage(image)
         return try {
             val best = if (enhance.imageActive)
-                vision.matchEnhanced(bitmap, template, region, enhance) else vision.match(bitmap, template, region)
+                vision.matchEnhanced(bitmap, template, region, enhance, threshold) else vision.match(bitmap, template, region)
             testedImage = best
             best?.takeIf { it.score >= threshold }?.also { evidence = it }?.box
         } finally {
@@ -226,8 +226,8 @@ internal class FrameMatcher(
 
     private fun relativeHit(step: Step, box: Rect): Hit {
         val original = requireNotNull(step.templateBox)
-        val x = box.left + (step.x.toLong() - original.left)
-        val y = box.top + (step.y.toLong() - original.top)
+        val x = box.left + (step.x.toLong() - original.left) * box.width() / (original.right - original.left)
+        val y = box.top + (step.y.toLong() - original.top) * box.height() / (original.bottom - original.top)
         check(x in 0L until script.game.width.toLong() && y in 0L until script.game.height.toLong()) { "偏移后的触点超出屏幕" }
         return Hit(x.toInt(),y.toInt())
     }

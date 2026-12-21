@@ -6,6 +6,11 @@ import kotlinx.serialization.Serializable
 @Serializable
 enum class Binarize { NONE, FIXED, OTSU, LOCAL }
 
+@Serializable
+enum class PictureMethod(val title: String) {
+    TEMPLATE("模板"), ORB("ORB"), AKAZE("AKAZE"), SCALE("多尺度")
+}
+
 /** Each target owns its own settings. Mask coordinates are relative to the template. */
 @Serializable
 data class Enhancement(
@@ -29,6 +34,8 @@ data class Enhancement(
     val iconGray: Boolean = false,
     val iconContrast: Boolean = false,
     val autoMaskDisabled: Boolean = false,
+    val method: PictureMethod = PictureMethod.TEMPLATE,
+    val fallback: PictureMethod? = null,
 ) {
     init {
         require(scale in 1..4 && contrast in 50..250 && threshold in 0..255 &&
@@ -39,9 +46,11 @@ data class Enhancement(
     val filtersActive: Boolean get() = scale != 1 || gray || contrast != 100 || clahe || denoise ||
         sharpen || invert || binary != Binarize.NONE || stroke != 0 || color != null
 
-    val imageActive get() = filtersActive || mask.isNotEmpty() || weighted || edges || iconGray || iconContrast
+    val imageActive get() = filtersActive || mask.isNotEmpty() || weighted || edges || iconGray || iconContrast ||
+        method != PictureMethod.TEMPLATE || fallback != null
 
-    fun withoutAutoMask() = copy(mask = "", weighted = false, edges = false, iconGray = false, iconContrast = false)
+    fun withoutAutoMask() = copy(mask = "", weighted = false, edges = false, iconGray = false, iconContrast = false,
+        method = PictureMethod.TEMPLATE, fallback = null)
 }
 
 /** A bounded, immutable one-bit mask. Set cells are excluded from picture matching. */

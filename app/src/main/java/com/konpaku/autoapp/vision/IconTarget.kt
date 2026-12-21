@@ -42,5 +42,19 @@ internal fun Vision.bestIcon(
         if (observations.size >= 2 && profile.scores.size > observations.size && weakest >= .975f &&
             coverage in 1..48) break
     }
-    return best
+    val chosen = best ?: return null
+    // No brute-force race on a first-try success. Consider backups only when some of
+    // the independent observations couldn't be aligned, e.g. a breathing icon.
+    if (observations.size >= 2 && chosen.profile.scores.size <= observations.size) {
+        val box = chosen.box
+        val search = chosen.search
+        val crop = Bitmap.createBitmap(frame,box.left,box.top,box.right-box.left,box.bottom-box.top)
+        try {
+            val result = compareMethods(frame,crop,android.graphics.Rect(box.left,box.top,box.right,box.bottom),
+                android.graphics.Rect(search.left,search.top,search.right,search.bottom),observations,
+                chosen.profile.settings,threshold,exhaustive = false)
+            if (result != null) return chosen.copy(profile = result)
+        } finally { if (crop !== frame) crop.recycle() }
+    }
+    return chosen
 }

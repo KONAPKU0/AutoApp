@@ -59,7 +59,10 @@ data class WordAnchor(val text: String, val dx: Int, val dy: Int)
 
 /** Alternate artwork for the same target. All crops share the exact size and press offset. */
 @Serializable
-data class ImageGroup(val box: Region, val extra: List<String> = emptyList(), val anchor: WordAnchor? = null)
+data class ImageGroup(val box: Region, val extra: List<String> = emptyList(), val anchor: WordAnchor? = null,
+    val negative: List<String> = emptyList()) {
+    val assets get() = extra + negative
+}
 
 /** A destination marker. Never used to generate a touch. */
 @Serializable

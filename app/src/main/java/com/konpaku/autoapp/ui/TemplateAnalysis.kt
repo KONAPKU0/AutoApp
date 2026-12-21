@@ -67,7 +67,7 @@ private fun Vision.originalBox(frame: Bitmap, template: Bitmap, rule: Recognitio
 /** Analyze in memory. The optional source image from the crop workbench stays owned by its caller. */
 internal suspend fun RecognitionRule.analyzeTemplate(
     host: AutoApp, script: Script, index: Int, result: Boolean, generate: Boolean,
-    source: Bitmap? = null, captured: SampleSource? = null,
+    source: Bitmap? = null, captured: SampleSource? = null, compare: Boolean = false,
 ): RecognitionRule = withContext(Dispatchers.Default) {
     val step = script.steps[index]
     val roi = region ?: Region(0, 0, script.game.width, script.game.height)
@@ -96,11 +96,22 @@ internal suspend fun RecognitionRule.analyzeTemplate(
             loaded += frame
             originals += frame
         }
+        if (!result && compare) for (bytes in host.store.reviewSamples.forStep(script,step)) {
+            if (originals.size >= capacity) break
+            val witness = BitmapFactory.decodeByteArray(bytes,0,bytes.size) ?: continue
+            loaded += witness
+            originals += witness
+        }
         val (frame, box) = requireNotNull(originals.firstNotNullOfOrNull { candidate ->
             host.vision.originalBox(candidate, template, this@analyzeTemplate)?.let { candidate to it }
         }) { "找不到模板对应的原始画面，请切换画面重新框选" }
         val samples = originals.filter { it !== frame && !frame.sameAs(it) && sameIconPage(frame, it, box) }
-        val report = if (generate) {
+        val report = if (compare) {
+            require(samples.isNotEmpty()) { "缺少不同的同页样本，请先录制或用真实画面校准" }
+            val profile = requireNotNull(host.vision.compareMethods(frame,template,box.rect(),roi.rect(),
+                samples,enhance,threshold,true)) { "没有算法在全部样本中定位正确，已保留原设置" }
+            MaskReport(profile.settings,region,threshold,profile.method,profile.scores,profile.originalScores)
+        } else if (generate) {
             val profile = requireNotNull(host.vision.optimizeIcon(frame, box, samples, roi,
                 enhance.withoutAutoMask().copy(autoMaskDisabled = false), threshold)) {
                 "无法生成可靠蒙版，请换一张同页截图或手动调整"

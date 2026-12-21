@@ -15,7 +15,8 @@ internal data class FrameInspection(
     val box: Region? = null,
     val x: Int? = null,
     val y: Int? = null,
-    val labels: List<Label> = emptyList()
+    val labels: List<Label> = emptyList(),
+    val suggestedArea: Region? = null
 )
 
 /** This path has no player, touch dispatcher or cloud access. */
@@ -36,6 +37,32 @@ internal suspend fun inspectFrame(
             val marker = step.outcome ?: return@withContext FrameInspection(false,"请先选择完成条件",labels=words)
             matcher.arrived(marker,frame,words)
         } else hit?.positive == true
+        if (!ok && hit == null && !result && step.kind in setOf(Kind.TAP_IMAGE,Kind.WAIT_IMAGE) &&
+            step.image.isNotBlank() && step.region != null && step.before.isNotBlank() && step.templateBox != null &&
+            safeIconPage(words,step.x,step.y)) {
+            val ref = BitmapFactory.decodeFile(host.store.file(script,step.before).path)
+            val same = ref != null && try { sameIconPage(ref,frame,step.templateBox) } finally { ref.recycle() }
+            if (same) for (area in widerAreas(step.region,frame.width,frame.height)) {
+                ensureActive()
+                val check = FrameMatcher(script, host.store, host.vision, drafts = drafts)
+                val found = check.find(step.copy(region = area),frame,words)
+                val match = check.evidence
+                if (found?.positive != true || found.approval || match == null || match.score < maxOf(.94f,step.threshold)) continue
+                val b = match.box
+                if (step.imageGroup == null) {
+                    val bytes = drafts[step.image]
+                    val template = if (bytes == null) BitmapFactory.decodeFile(host.store.file(script,step.image).path)
+                        else BitmapFactory.decodeByteArray(bytes,0,bytes.size)
+                    if (template == null) continue
+                    val unique = try { host.vision.matchEnhanced(frame,template,
+                        android.graphics.Rect(area.left,area.top,area.right,area.bottom),step.enhance,step.threshold) }
+                        finally { template.recycle() }
+                    if (unique == null || unique.box != b || unique.score < .94f) continue
+                }
+                return@withContext FrameInspection(false,"原范围未命中，扩大后发现候选。请核对位置后再保存。",
+                    Region(b.left,b.top,b.right,b.bottom),found.x,found.y,words,area)
+            }
+        }
         val evidence = matcher.evidence ?: matcher.testedImage
         val details = buildString {
             append(when {

@@ -34,9 +34,10 @@ internal fun ImageGroup.locate(
             check(template.width == width && template.height == height) { "模板尺寸已改变，请重新框选" }
             for (area in areas) {
                 // matchEnhanced also rejects repeated peaks for a plain, unmasked template.
-                val hit = vision.matchEnhanced(frame,template,area,settings) ?: continue
+                val hit = vision.matchEnhanced(frame,template,area,settings,threshold) ?: continue
                 if (!hit.score.isFinite()) continue
                 if (hit.score >= threshold) {
+                    if (negative.isNotEmpty() && !vision.acceptAppearance(frame,hit.box,template,negative,load)) return null
                     val first = accepted
                     check(first == null || abs(first.left - hit.box.left) <= 3 &&
                         abs(first.top - hit.box.top) <= 3) { "多处图标同时命中，请缩小范围或更换定位文字" }

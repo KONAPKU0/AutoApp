@@ -61,7 +61,7 @@ internal fun RecognitionEditor(
             try {
                 withContext(Dispatchers.IO) {
                     capture?.bytes?.let { host.store.snapshot(script, capture.path, it) }
-                    for (extra in target.extras) if (extra.name in modified.imageGroup?.extra.orEmpty())
+                    for (extra in target.extras) if (extra.name in modified.imageGroup?.assets.orEmpty())
                         host.store.snapshot(script, extra.name, extra.bytes)
                     listOfNotNull(target.crop, result.crop).forEach {
                         if (it.name == modified.image || it.name == modified.outcome?.image)

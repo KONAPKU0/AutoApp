@@ -27,7 +27,7 @@ import kotlinx.coroutines.*
 
 internal enum class FrameTool(val caption: String) {
     SUGGEST("推荐"), WORDS("选字"), TEMPLATE("框模板"), AREA("搜索范围"), POINT("设触点"), TEST("试识别"),
-    EXTRA("添加同位置模板"), ANCHOR("选择定位文字")
+    EXTRA("添加同位置模板"), REJECT("记为错误目标"), ANCHOR("选择定位文字")
 }
 
 internal data class SampleSource(
@@ -71,7 +71,7 @@ internal fun FrameWorkbench(
     val scope = rememberCoroutineScope()
     val game = script.game
     val sources = remember(capture) {
-        val recorded = if (initial == FrameTool.EXTRA || initial == FrameTool.ANCHOR)
+        val recorded = if (initial == FrameTool.REJECT || initial == FrameTool.EXTRA || initial == FrameTool.ANCHOR)
             script.templateFrames(index, false).mapIndexed { i, file -> SampleSource("参考画面 ${i+1}",file) } +
                 SampleSource("补拍虚拟屏")
             else sampleSources(script, index, result)
@@ -131,7 +131,7 @@ internal fun FrameWorkbench(
         cropBusy = true
         scope.launch {
             try {
-                apply(rule.extendGroup(host,script,index,draft,frame,label))
+                apply(rule.extendGroup(host,script,index,draft,frame,label,tool == FrameTool.REJECT))
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { issue = e.message ?: "无法使用该模板" }
             finally { cropBusy = false }
@@ -185,7 +185,7 @@ internal fun FrameWorkbench(
     }
     FullEditorDialog(close = { if (!cropBusy) close() }) {
         if (rule.group != null && tool == FrameTool.TEMPLATE)
-            Text("重框主模板会清除附加模板和定位文字。",Modifier.padding(horizontal=12.dp))
+            Text("重框主模板会清除正反样本和定位文字。",Modifier.padding(horizontal=12.dp))
         if (rule.enhance.manualMask && (tool == FrameTool.TEMPLATE || tool == FrameTool.SUGGEST) &&
             (candidate?.box ?: selected) != rule.imageBox)
             Text("更换选区会替换原模板和手绘蒙版。", Modifier.padding(horizontal = 12.dp),
@@ -197,8 +197,8 @@ internal fun FrameWorkbench(
                 Button(enabled = !cropBusy && (selected != null || candidate != null), onClick = ::accept) {
                     Text(if (cropBusy) "核对中" else if (tool == FrameTool.SUGGEST) "使用建议" else "使用选区")
                 }
-            } else if (tool == FrameTool.EXTRA) {
-                Button(enabled = frame != null && !cropBusy, onClick = { addGroup(null) }) { Text("添加图中模板") }
+            } else if (tool == FrameTool.EXTRA || tool == FrameTool.REJECT) {
+                Button(enabled = frame != null && !cropBusy, onClick = { addGroup(null) }) { Text(if (tool == FrameTool.REJECT) "排除此图" else "添加图中模板") }
             } else Text("只识别，不点击", style = MaterialTheme.typography.labelMedium)
         }
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
@@ -213,7 +213,7 @@ internal fun FrameWorkbench(
             if (frame != null) {
                 val hit = inspection
                 val overlay = when (tool) {
-                    FrameTool.EXTRA, FrameTool.ANCHOR -> rule.imageBox
+                    FrameTool.EXTRA, FrameTool.REJECT, FrameTool.ANCHOR -> rule.imageBox
                     FrameTool.SUGGEST -> candidate?.box
                     FrameTool.TEST -> hit?.box
                     FrameTool.WORDS -> null
@@ -233,8 +233,8 @@ internal fun FrameWorkbench(
             verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 FrameTool.entries.filter {
-                    if (initial == FrameTool.EXTRA || initial == FrameTool.ANCHOR) it == initial
-                    else it != FrameTool.EXTRA && it != FrameTool.ANCHOR &&
+                    if (initial == FrameTool.REJECT || initial == FrameTool.EXTRA || initial == FrameTool.ANCHOR) it == initial
+                    else it != FrameTool.REJECT && it != FrameTool.EXTRA && it != FrameTool.ANCHOR &&
                         (it != FrameTool.POINT || tap) && (it != FrameTool.SUGGEST || result)
                 }.forEach { option ->
                     FilterChip(tool == option, { tool = option }, label = { Text(option.caption) },
@@ -245,11 +245,15 @@ internal fun FrameWorkbench(
             if (frame != null) Text("双指缩放和平移，点画面标签可刷新。", style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (analyzing) LinearProgressIndicator(Modifier.fillMaxWidth())
+            inspection?.suggestedArea?.takeIf { tool == FrameTool.TEST }?.let { area ->
+                TextButton({ apply(rule.copy(region = area, maskReport = null)) }) { Text("采用扩大的搜索范围") }
+            }
             if (result && frame != null && onCapture != null && source != capture &&
                 (source.path.isBlank() || source.path != script.steps[index].before)) {
                 TextButton(enabled = !cropBusy, onClick = ::replaceAfter) { Text("将此帧设为操作后画面") }
             }
             Text(when (tool) {
+                FrameTool.REJECT -> "选取同一位置的错误外观，例如变灰或已领取的按钮。回放遇到这种外观会放弃匹配。"
                 FrameTool.EXTRA -> "切换到同一页面的另一张截图。确认绿框内是同一个可操作目标，位置和尺寸应与主模板一致。"
                 FrameTool.ANCHOR -> "点选图标附近稳定的文字。回放时必须同时匹配文字、图标和相对位置。"
                 FrameTool.SUGGEST -> review?.reason ?: if (analyzing) "正在比较操作前后的画面…" else "选一帧查看推荐"

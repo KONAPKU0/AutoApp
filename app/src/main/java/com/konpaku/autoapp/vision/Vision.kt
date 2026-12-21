@@ -120,7 +120,7 @@ class Vision(context: Context) : AutoCloseable {
 
     /** A preview and actual playback share the same filters and uniqueness checks. */
     @Synchronized
-    fun matchEnhanced(bitmap: Bitmap, template: Bitmap, roi: Rect?, settings: Enhancement): Label? {
+    fun matchEnhanced(bitmap: Bitmap, template: Bitmap, roi: Rect?, settings: Enhancement, threshold: Float = .90f): Label? {
         val bounds = Rect(0,0,bitmap.width,bitmap.height)
         if (roi != null && !bounds.intersect(roi)) return null
         if (template.width > bounds.width() || template.height > bounds.height()) return null
@@ -129,10 +129,33 @@ class Vision(context: Context) : AutoCloseable {
         return try {
             withImage(tile) { area ->
                 withImage(template) { ref ->
-                    enhancedMatch(area,ref,settings)?.also { it.box.offset(bounds.left,bounds.top) }
+                    rankedMatch(area,ref,settings,threshold)?.also { it.box.offset(bounds.left,bounds.top) }
                 }
             }
         } finally { if (tile !== bitmap) tile.recycle() }
+    }
+
+    /** A negative example may veto a candidate but can never supply its coordinates. */
+    internal fun acceptAppearance(frame: Bitmap, rect: Rect, positive: Bitmap,
+                                  negatives: List<String>, load: (String) -> Bitmap): Boolean {
+        val crop = Bitmap.createBitmap(frame,rect.left,rect.top,rect.width(),rect.height())
+        val actual = Bitmap.createScaledBitmap(crop,positive.width,positive.height,true)
+        return try {
+            val bounds = Rect(0,0,actual.width,actual.height)
+            val yes = match(actual,positive,bounds)?.score ?: return false
+            for (name in negatives) {
+                val no = load(name)
+                try {
+                    if (no.width != positive.width || no.height != positive.height) return false
+                    val wrong = match(actual,no,bounds)?.score ?: return false
+                    if (wrong >= yes - .035f) return false
+                } finally { no.recycle() }
+            }
+            true
+        } finally {
+            if (actual !== crop) actual.recycle()
+            if (crop !== frame) crop.recycle()
+        }
     }
 
     /** DB segmentation returns the inner text area. Expand each box back to the glyph boundary. */

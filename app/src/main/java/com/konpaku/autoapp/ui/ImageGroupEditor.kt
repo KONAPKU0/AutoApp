@@ -29,9 +29,11 @@ internal fun GroupControls(
         return
     }
     val more = rule.group?.extra.orEmpty()
+    val rejected = rule.group?.negative.orEmpty()
     val anchor = rule.group?.anchor
     Row(Modifier.horizontalScroll(rememberScrollState())) {
         TextButton({ open(FrameTool.EXTRA) },enabled = more.size < 3) { Text("添加同位置模板 · ${more.size}/3") }
+        TextButton({ open(FrameTool.REJECT) },enabled = rejected.size < 3) { Text("记为错误目标 · ${rejected.size}/3") }
         TextButton({ open(FrameTool.ANCHOR) }) { Text(if (anchor == null) "关联附近文字" else "更换定位文字") }
     }
     if (anchor != null) Row(verticalAlignment = Alignment.CenterVertically) {
@@ -39,9 +41,9 @@ internal fun GroupControls(
             style = MaterialTheme.typography.bodySmall)
         TextButton({ change(rule.withGroup(more, null)) }) { Text("解除关联") }
     }
-    if (more.isNotEmpty()) {
+    if (more.isNotEmpty() || rejected.isNotEmpty()) {
         Text("任一外观可命中，共用蒙版、搜索范围和触点偏移。多个位置同时命中时暂停。",style = MaterialTheme.typography.bodySmall)
-        more.forEachIndexed { i, file ->
+        (more + rejected).forEachIndexed { i, file ->
             key(file) {
                 val preview by produceState<Bitmap?>(null) {
                     value = withContext(Dispatchers.IO) {
@@ -51,8 +53,9 @@ internal fun GroupControls(
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     preview?.let { Image(it.asImageBitmap(),"附加模板",Modifier.size(70.dp,44.dp)) }
-                    Text("外观 ${i+2}",Modifier.weight(1f).padding(start = 8.dp))
-                    TextButton({ change(rule.withGroup(more - file, anchor)) }) { Text("移除") }
+                    Text(if (file in rejected) "排除样本 ${rejected.indexOf(file)+1}" else "可用外观 ${i+2}",
+                        Modifier.weight(1f).padding(start = 8.dp))
+                    TextButton({ change(rule.withGroup(more - file, anchor, rejected - file)) }) { Text("移除") }
                 }
             }
         }
@@ -63,6 +66,7 @@ internal fun GroupControls(
  * with all pending images in memory. Reject cross-page frames, duplicate artwork and drift. */
 internal suspend fun RecognitionRule.extendGroup(
     host: AutoApp, script: Script, index: Int, step: Step, frame: Bitmap, word: Label?,
+    reject: Boolean = false,
 ): RecognitionRule = withContext(Dispatchers.Default) {
     val box = requireNotNull(imageBox)
     val more = group?.extra.orEmpty()
@@ -76,21 +80,28 @@ internal suspend fun RecognitionRule.extendGroup(
         require(dx in -400..400 && dy in -400..400) { "请选择距离图标更近的文字" }
         withGroup(more, WordAnchor(word.text,dx,dy))
     } else {
-        require(more.size < 3) { "最多可添加 3 张模板" }
+        val negative = group?.negative.orEmpty()
+        require((if (reject) negative else more).size < 3) { "每类最多 3 个样本" }
         val references = script.templateFrames(index, false)
         require(references.any { file ->
             val source = BitmapFactory.decodeFile(host.store.file(script,file).path) ?: return@any false
             try { sameIconPage(source,frame,box) } finally { source.recycle() }
         }) { "无法确认是同一页面，请保留其他界面标志并换图" }
         val extra = validateCrop(host,script,step,frame,box,false)
-        for (old in listOf(image) + more) {
+        for (old in listOf(image) + more + negative) {
             val bytes = draftImages[old] ?: host.store.file(script,old).readBytes()
             require(!bytes.contentEquals(extra.bytes)) { "这张模板已存在，请切换到不同外观" }
         }
-        withGroup(more + extra.name, group?.anchor).copy(extras = extras + extra)
+        val revised = if (reject) withGroup(more, group?.anchor, negative + extra.name)
+            else withGroup(more + extra.name, group?.anchor)
+        revised.copy(extras = extras + extra)
     }
     val match = FrameMatcher(script,host.store,host.vision,drafts = next.draftImages)
     val hit = match.find(next.applyTarget(step), frame, labels)
+    if (reject) {
+        require(hit?.positive != true) { "反例仍会命中，请缩小搜索范围或重新框选" }
+        return@withContext next
+    }
     val found = match.evidence?.box
     require(hit?.positive == true && found != null && abs(found.left-box.left) <= 3 &&
         abs(found.top-box.top) <= 3) { "同位置未命中，请检查目标、定位文字和搜索范围" }

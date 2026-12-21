@@ -129,8 +129,8 @@ private fun checkSiblings(game: Game, steps: List<Step>, depth: Int) {
 }
 
 private fun ImageGroup.validate(game: Game, main: String, region: Region?) {
-    require(extra.size <= 3 && (extra.isNotEmpty() || anchor != null) && extra.distinct().size == extra.size &&
-        main !in extra && extra.all { it.matches(Regex("[A-Za-z0-9_-]{1,150}[.](png|jpg)")) }) { "附加模板无效，最多可添加 3 张" }
+    require(extra.size <= 3 && negative.size <= 3 && (assets.isNotEmpty() || anchor != null) && assets.distinct().size == assets.size &&
+        main !in assets && assets.all { it.matches(Regex("[A-Za-z0-9_-]{1,150}[.](png|jpg)")) }) { "附加模板无效，最多可添加 3 张" }
     val width = box.right - box.left
     val height = box.bottom - box.top
     require(box.left >= 0 && box.top >= 0 && box.right <= game.width && box.bottom <= game.height &&

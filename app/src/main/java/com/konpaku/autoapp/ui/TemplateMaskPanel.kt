@@ -78,10 +78,38 @@ internal fun TemplateMaskPanel(
     val allowed = rule.allowsMask(host.assistant.options.mask)
     var backup by remember(rule.image) { mutableStateOf<Enhancement?>(null) }
     var notice by remember(rule.image) { mutableStateOf("") }
+    var comparing by remember(rule.image) { mutableStateOf(false) }
     var comparison by remember(rule) { mutableStateOf(rule.maskReport?.takeIf { it.describes(rule) }) }
     var learned by remember(script, index, rule.image) { mutableStateOf<Enhancement?>(null) }
     var confirm by remember(rule) { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
+    if (!result && rule.mode == MatchMode.IMAGE) {
+        Text("首选 ${current.method.title}" + (current.fallback?.let { "，备用 ${it.title}" } ?: ""),
+            style = MaterialTheme.typography.labelMedium)
+        Row(Modifier.horizontalScroll(rememberScrollState())) {
+            TextButton({ comparing = true }) { Text("对比识别算法") }
+            for (algorithm in PictureMethod.entries) FilterChip(current.method == algorithm,
+                { onChange(rule.copy(enhance = current.copy(method = algorithm, fallback = null), maskReport = null)) },
+                { Text(algorithm.title) })
+        }
+    }
+    if (comparing) {
+        AlertDialog({ comparing = false },title = { Text("核对同页样本与耗时") },
+            text = { LinearProgressIndicator() },confirmButton = {
+                TextButton({ comparing = false }) { Text("取消") }
+            })
+        LaunchedEffect(rule) {
+            try {
+                val checked = rule.analyzeTemplate(host,script,index,false,false,compare = true)
+                backup = current
+                notice = ""
+                comparison = checked.maskReport
+                onChange(checked)
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { notice = e.message ?: "未更改识别算法" }
+            finally { comparing = false }
+        }
+    }
     fun replace(next: Enhancement) {
         backup = current
         notice = ""
