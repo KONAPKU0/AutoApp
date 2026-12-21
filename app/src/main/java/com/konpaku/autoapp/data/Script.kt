@@ -135,4 +135,6 @@ data class Step(
     val sharedGroup: SharedGroup? = null,
     // Non-zero only on a recorded LOOP. Each round has its own children and is visited once.
     val demonstratedWidth: Int = 0,
+    // OCR bounds at recording time. A fallback icon can have a different crop.
+    val textAnchor: Region? = null,
 )

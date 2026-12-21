@@ -95,6 +95,7 @@ internal data class RecognitionRule(
             else activeText
         return base.copy(kind = kind, text = label, image = activeImage, threshold = threshold,
             imageGroup = activeGroup,
+            textAnchor = textBox.takeIf { kind == Kind.TAP_TEXT && mode.pixels },
             enhance = activeEnhancement(), fuzzy = fuzzy, region = region, templateBox = anchor, x = x, y = y,
             alternate = base.alternate.takeIf { kind == Kind.WAIT_IMAGE })
     }
@@ -126,7 +127,7 @@ internal data class RecognitionRule(
             }, step.text, step.image, step.region, step.threshold, step.fuzzy, step.x, step.y,
             enhance = step.enhance, group = step.imageGroup,
             imageBox = step.imageGroup?.box ?: step.templateBox.takeIf { step.image.isNotBlank() },
-            textBox = step.templateBox.takeIf { step.image.isBlank() }
+            textBox = step.templateBox.takeIf { step.image.isBlank() } ?: step.textAnchor
         )
 
         fun result(marker: Outcome?) = RecognitionRule(

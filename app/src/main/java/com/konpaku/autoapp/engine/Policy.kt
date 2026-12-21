@@ -184,7 +184,7 @@ private fun checkStep(game: Game, step: Step, depth: Int) {
         require(marker.threshold in .5f..1f && marker.image.isNotBlank() &&
             marker.image.none { it == '/' || it == '\\' } && marker.image !in listOf(".", "..")) { "无效的备用图片" }
     }
-    (listOfNotNull(step.templateBox, step.region, step.outcome?.region, step.alternate?.region, step.outcome?.alternate?.region) +
+    (listOfNotNull(step.textAnchor, step.templateBox, step.region, step.outcome?.region, step.alternate?.region, step.outcome?.alternate?.region) +
         learned.map { it.region }).forEach {
         require(it.left >= 0 && it.right <= game.width && it.top >= 0 && it.bottom <= game.height &&
             it.left < it.right && it.top < it.bottom) { "识别区域超出画面" }

@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Rect
 import com.konpaku.autoapp.data.Kind
+import com.konpaku.autoapp.data.Region
 import com.konpaku.autoapp.data.Enhancement
 import com.konpaku.autoapp.data.ImageMarker
 import com.konpaku.autoapp.data.ImageGroup
@@ -239,6 +240,13 @@ internal class FrameMatcher(
                 evidence = unique
                 if (step.kind == Kind.TAP_TEXT && text == step.text) {
                     if (step.templateBox != null && step.image.isEmpty()) return relativeHit(step, unique.box)
+                    if (found.size == 1 && step.textAnchor != null && unique.score >= .80f &&
+                        !Safety.approval(unique.text) && labels.none { Safety.approval(it.text) }) {
+                        val b = unique.box
+                        val shifted = step.recordedTextHit(Region(b.left, b.top, b.right, b.bottom))
+                        if (shifted != null && shifted.x in 0 until bitmap.width && shifted.y in 0 until bitmap.height)
+                            return shifted
+                    }
                     if (step.events.isNotEmpty() && unique.box.contains(step.x,step.y)) return Hit(step.x,step.y)
                 }
                 return Hit(unique.box.centerX(), unique.box.centerY())

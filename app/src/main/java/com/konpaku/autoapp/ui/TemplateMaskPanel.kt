@@ -17,6 +17,8 @@ import androidx.compose.ui.unit.dp
 import com.konpaku.autoapp.AutoApp
 import com.konpaku.autoapp.data.*
 import com.konpaku.autoapp.engine.isTap
+import com.konpaku.autoapp.engine.IconHistory
+import com.konpaku.autoapp.engine.checkIconHistory
 import kotlin.math.roundToInt
 import kotlinx.coroutines.*
 
@@ -157,6 +159,21 @@ internal fun TemplateMaskPanel(
     if (allowed && !current.weighted && rule.crop != null && notice.isBlank()) {
         Text("未找到可靠的自动蒙版，保留原图。可换帧或手动涂抹。",
             style = MaterialTheme.typography.bodySmall, color = colors.tertiary)
+    }
+    if (allowed && !result && !generate && !comparing && rule.mode == MatchMode.IMAGE &&
+        rule.crop == null && rule.extras.isEmpty() && rule.applyTarget(step) == step) {
+        var history by remember(script,index,step) { mutableStateOf<IconHistory?>(null) }
+        LaunchedEffect(script,index,step) {
+            history = try { withContext(Dispatchers.Default) { checkIconHistory(script,step,host.store,host.vision) } }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { IconHistory("无法完成历史回测，已保留原规则") }
+        }
+        history?.let { report ->
+            Text(report.message,style = MaterialTheme.typography.bodySmall)
+            report.suggestion?.let { next ->
+                TextButton({ replace(next) }) { Text("试用历史蒙版") }
+            }
+        }
     }
     val validated = learned?.takeIf {
         rule.region == step.region && rule.threshold == step.threshold && rule.x == step.x && rule.y == step.y &&

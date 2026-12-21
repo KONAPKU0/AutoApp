@@ -19,6 +19,13 @@ internal fun Step.canCalibrateIcon(): Boolean {
         !consequential.containsMatchIn(normalized(text + name))
 }
 
+/** An explicit negative remains an active veto, never a source for live auto-repair. */
+internal fun Step.canCollectIcon(): Boolean {
+    val group = imageGroup ?: return canCalibrateIcon()
+    return group.box == templateBox && group.extra.isEmpty() && group.anchor == null &&
+        group.negative.isNotEmpty() && copy(imageGroup = null).canCalibrateIcon()
+}
+
 internal fun safeIconPage(labels: List<Label>, x: Int, y: Int): Boolean {
     val near = Rect(x - 56, y - 32, x + 56, y + 32)
     return !Suggestions.privateScreen(labels.map { it.text }) &&
@@ -31,7 +38,7 @@ private fun difference(a: Int, b: Int) = maxOf(abs((a and 255) - (b and 255)),
 
 /** An unfamiliar static badge inside an unchanged border is not evidence of animation.
  * Check the centre and press area in the original pixels, including those a new mask hides. */
-private fun Step.sameCore(source: Bitmap, live: Bitmap, dx: Int, dy: Int, mask: MaskGrid): Boolean {
+internal fun Step.sameCore(source: Bitmap, live: Bitmap, dx: Int, dy: Int, mask: MaskGrid): Boolean {
     val box = requireNotNull(templateBox)
     val w = box.right - box.left
     val h = box.bottom - box.top
@@ -53,7 +60,7 @@ private fun Step.sameCore(source: Bitmap, live: Bitmap, dx: Int, dy: Int, mask: 
     return stable(box.left + w / 2, box.top + h / 2) && stable(x,y)
 }
 
-private fun movingBackground(first: Bitmap, frame: Bitmap, a: Rect, b: Rect, mask: MaskGrid): Boolean {
+internal fun movingBackground(first: Bitmap, frame: Bitmap, a: Rect, b: Rect, mask: MaskGrid): Boolean {
     var moving = 0
     for (row in 0 until 16) for (col in 0 until 24) {
         val x = (2 * col + 1) * a.width() / 48

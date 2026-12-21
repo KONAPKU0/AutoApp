@@ -109,6 +109,29 @@ class IconPlaybackTest {
         } finally { listOf(source,a,b,end,icon,result).forEach { it.recycle() } }
     }
 
+    @Test fun historyFitsOneFrameAndChecksIndependentSuccessWithoutInput() = fixture(0) { device, actual ->
+        store.rememberIcon(actual,step,device.frames.first(),null)
+        assertNull(checkIconHistory(actual,step,store,vision)?.suggestion)
+        store.rememberIcon(actual,step,device.frames.last(),null)
+        val report = requireNotNull(checkIconHistory(actual,step,store,vision))
+        assertTrue(report.message,report.suggestion?.weighted == true)
+        val grouped = step.copy(imageGroup=ImageGroup(box,negative=listOf("icon.png")))
+        device.frames.forEach { store.rememberIcon(actual,grouped,it,null) }
+        assertNull(checkIconHistory(actual,grouped,store,vision)?.suggestion)
+        assertEquals(actual,store.scripts().single())
+        assertTrue(device.touches.isEmpty())
+    }
+
+    @Test fun fallbackOcrUsesRecordedPointWhenWordMoves() = fixture(0) { device, actual ->
+        val moved = scene(Color.BLACK)
+        try {
+            val tap = step.copy(kind=Kind.TAP_TEXT,text="图鉴",textAnchor=Region(100,120,170,155))
+            val word = Label("图鉴",Rect(182,142,252,177),.98f)
+            assertEquals(Hit(233,159),FrameMatcher(actual,store,vision).find(tap,moved,listOf(word)))
+            assertTrue(device.touches.isEmpty())
+        } finally { moved.recycle() }
+    }
+
     @Test fun freshFrameUsesMaskedLocationAndOriginalOffset() = fixture(5) { device, actual ->
         val player = Player(device,vision,store,onPause = { error(it) },adaptIcons = false,versionFor = { 7L })
         assertEquals("已完成 1 轮",player.play(actual))

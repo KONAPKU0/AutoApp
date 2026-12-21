@@ -875,8 +875,9 @@ class Player(
         var loadingUntil = 0L
         val stableObservation = if ((!inject && step.stableObservation) || step.modeChange()) StableObservation() else null
         val repair = corrected[step]?.takeIf { it.incident.script === script && inject && !auxiliary }
-        val calibration = if (repair == null && adaptIcons && inject && result != null && !auxiliary && !trialRun &&
-            !debugging && step.canCalibrateIcon()) IconCalibration(script, step, store, vision) else null
+        val collectIcon = repair == null && adaptIcons && inject && result != null && !auxiliary && !trialRun &&
+            !debugging && step.canCollectIcon()
+        val calibration = if (collectIcon && step.imageGroup == null) IconCalibration(script, step, store, vision) else null
         var absent = false
         var sawTarget = false
         while (SystemClock.uptimeMillis() < deadline) {
@@ -957,7 +958,7 @@ class Player(
                                 imageHit && recordedReward == null && activePopup == null &&
                                     repair.find(matcher, fresh, live, store, vision) == hit
                             } else if (imageHit && !hit.approval && recordedReward == null && activePopup == null &&
-                                (masked || calibration != null)) {
+                                (masked || collectIcon)) {
                                 // A moving background is expected. Re-match the actual foreground, with
                                 // the original anchor and the same policy checks, in a new capture.
                                 val live = matcher.read(fresh)
@@ -968,7 +969,7 @@ class Player(
                                 val safe = unchanged && safeIconPage(live, hit.x, hit.y) &&
                                     safeIconPage(labels, hit.x, hit.y) &&
                                     (repaired == null || calibration?.confirms(fresh, hit, repaired.enhance) == true)
-                                if (safe && calibration != null) sample = lastFrame
+                                if (safe && collectIcon) sample = lastFrame
                                 unchanged && (repaired == null || safe) && (masked || matcher.sameTarget(bitmap, fresh, hit))
                             } else if (hit.approval || step.modeChange()) {
                                 val live = popupLines ?: matcher.read(fresh)

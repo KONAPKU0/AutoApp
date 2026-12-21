@@ -114,6 +114,8 @@ class Analyzer(private val vision: Vision, private val store: Store, private val
             name = if (text.isBlank()) "点击图标 ${index + 1}" else "点击「$text」",
             kind = if (text.isBlank()) Kind.TAP_IMAGE else Kind.TAP_TEXT,
             text = text, image = image, region = region, threshold = threshold,
+            textAnchor = label?.box?.takeIf { it.contains(x,y) && it.left >= 0 && it.top >= 0 &&
+                it.right <= w && it.bottom <= h }?.let { Region(it.left,it.top,it.right,it.bottom) },
             templateBox = candidate?.box, enhance = candidate?.enhance ?: Enhancement(),
             delayMs = minOf(step.delayMs, 300),
             timeoutMs = maxOf(step.timeoutMs, if (index == 0) 120_000L else 15_000L, step.delayMs * 2).coerceAtMost(3_600_000),
