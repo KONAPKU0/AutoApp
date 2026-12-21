@@ -65,6 +65,9 @@ class AutoApp : Application() {
         private set
     var last by mutableStateOf(emptyMap<String,String>())
     var game by mutableStateOf<Game?>(null)
+    internal var simpleHome by mutableStateOf(true)
+        private set
+    internal val homeScreen get() = if (simpleHome) "今日" else "游戏"
     var screen by mutableStateOf("游戏")
     var editing by mutableStateOf<Script?>(null)
     var busy by mutableStateOf("")
@@ -96,10 +99,18 @@ class AutoApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        simpleHome = displayPrefs.getBoolean("simpleHome",true)
+        screen = homeScreen
         recoverLibraryImport(store.root)
         link.refresh()
         games = store.games()
         refresh()
+    }
+
+    internal fun chooseHome(simple: Boolean) {
+        simpleHome = simple
+        displayPrefs.edit().putBoolean("simpleHome",simple).apply()
+        screen = homeScreen
     }
 
     fun saveGame(g: Game) {
@@ -182,6 +193,7 @@ class AutoApp : Application() {
         screen = when {
             draftFlow != null -> "编排流程"
             editing != null && !active -> "编辑"
+            simpleHome && active && runningFlow != null -> "今日"
             else -> "游戏"
         }
         if (recorder == null) addRecordingAsLaunch = null
@@ -891,7 +903,8 @@ class AutoApp : Application() {
             repairs = RepairSession(source)
             inProgress = single.first().first
             idle.dismiss()
-            if (managed && screen == "托管" && displayPrefs.getBoolean(IDLE_AUTO, false)) {
+            val batchPage = if (screen == "今日") "今日" else "托管"
+            if (managed && screen in setOf("托管","今日") && displayPrefs.getBoolean(IDLE_AUTO, false)) {
                 idle.enter(playing = true, hasGame = game != null, recording = false, paused = false)
             }
             running = ui.launch {
@@ -978,7 +991,7 @@ class AutoApp : Application() {
                         if (interrupted) { cancelBatch=true; break }
                         if (managed) {
                             releaseGame()
-                            screen = "托管"
+                            if (screen == "预览") screen = batchPage
                         }
                     }
                     if (managed && !cancelBatch) status="托管完成 · 已验证 $completed 项 · 失败 $failures 项 · 待核实 $reviews 项" +
@@ -1014,7 +1027,7 @@ class AutoApp : Application() {
                         status, scheduled = alarm != null)
                     refresh()
                     if (game == null) {
-                        if (screen == "预览") screen = if(managed) "托管" else "游戏"
+                        if (screen == "预览") screen = if(managed) batchPage else "游戏"
                         stopService(Intent(this@AutoApp, RunService::class.java))
                     } else service?.update()
                 }

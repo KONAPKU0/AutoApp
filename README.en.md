@@ -6,6 +6,12 @@ AutoApp records and replays Android game routines on a virtual display. Record s
 
 **Android 10+ · ARM64 · Requires [Shizuku](https://shizuku.rikka.app/) · Simplified Chinese interface**
 
+## 3.0 · Today and weekly resets
+
+- Today is the default home screen. Select and order flows in batch management, then run remaining tasks from Today. Progress, incident details and the latest report are grouped by game. Playback keeps the configured order. Estimates use the median of up to five recent successful runs for the same game, script and round count. Incomplete timing data produces no estimate.
+- Expand a flow item's conditions to reset verified progress daily or on a chosen weekday at the game's local reset time. The weekday filter controls eligibility. The reset controls how long a verified result counts. Direct flow runs and Run all still repeat verified tasks.
+- Switch between simple and professional layouts in settings. The professional layout opens the game library and keeps flows and scripts in the main navigation. Switching layouts preserves batch selection.
+
 ## 2.13 · Insert while paused and resume verified progress
 
 For eligible top-level pauses before input, record missing actions in the preview, return to the expected screen and finish the insertion. After verification the current round skips the demonstration and subsequent rounds use the updated script. An optional block can be skipped if its first target is absent for three seconds. Unverified recordings stay separate.

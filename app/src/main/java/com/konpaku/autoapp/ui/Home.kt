@@ -52,9 +52,11 @@ fun AutoTheme(content:@Composable () -> Unit) {
     ),content=content)
 }
 
-private val pages = listOf("游戏" to Icons.Default.Home,"流程" to Icons.Default.PlayArrow,
+private val classicPages = listOf("游戏" to Icons.Default.Home,"流程" to Icons.Default.PlayArrow,
     "托管" to Icons.Default.DateRange,
     "脚本" to Icons.AutoMirrored.Filled.List,"设置" to Icons.Default.Settings)
+private val simplePages = listOf("今日" to Icons.Default.Home,"游戏" to Icons.Default.PlayArrow,
+    "托管" to Icons.Default.DateRange,"设置" to Icons.Default.Settings)
 
 /** Only a visible preview owns the phone orientation. A background game must not rotate the UI. */
 internal fun windowOrientation(preview: Game?, manualLandscape: Boolean?, portrait: Boolean): Int {
@@ -72,6 +74,13 @@ fun AppUi(host:AutoApp,askNotifications:()->Unit) {
     var run by remember { mutableStateOf<Script?>(null) }
     var config by remember { mutableStateOf<Game?>(null) }
     val screen = host.screen
+    val pages = if (host.simpleHome) simplePages else classicPages
+    var requestedCheck by remember { mutableStateOf<TaskRecord?>(null) }
+    var reportOrigin by remember { mutableStateOf("托管") }
+    LaunchedEffect(screen) {
+        if (screen == "托管") requestedCheck = null
+        if (screen != "执行报告") reportOrigin = screen
+    }
     val preview = game?.takeIf { screen == "预览" }
     val activity = LocalContext.current as Activity
     val prefs = host.displayPrefs
@@ -88,9 +97,10 @@ fun AppUi(host:AutoApp,askNotifications:()->Unit) {
         when (screen) {
             "预览" -> host.foldPreview()
             "编排流程" -> host.leaveFlow()
-            "执行报告" -> host.screen="托管"
+            "执行报告" -> host.screen=if (reportOrigin == "今日" && host.simpleHome) "今日" else "托管"
+            "添加游戏" -> host.screen="游戏"
             else -> {
-                host.screen = "游戏"
+                host.screen = host.homeScreen
                 if (screen=="编辑") host.editing = null
             }
         }
@@ -98,7 +108,7 @@ fun AppUi(host:AutoApp,askNotifications:()->Unit) {
     val idle = host.showingIdle
     val warning = host.service?.power?.message.orEmpty()
     val statusLine = if (warning.isEmpty()) host.status else "$warning · ${host.status}"
-    BackHandler(screen!="游戏" && !idle) { back() }
+    BackHandler(screen!=host.homeScreen && !idle) { back() }
     if (preview != null || idle) FullscreenWindow()
     if (idle) {
         // Unmount the game SurfaceView, dialogs and navigation so taps never reach the game.
@@ -135,11 +145,11 @@ fun AppUi(host:AutoApp,askNotifications:()->Unit) {
                             Image(painterResource(R.drawable.autoapp),null, Modifier.size(32.dp))
                             Spacer(Modifier.width(10.dp))
                         }
-                        Text(if(screen=="游戏") "AutoApp" else if(screen=="编辑") "编辑脚本" else screen,
+                        Text(if(screen==host.homeScreen) "AutoApp" else if(screen=="编辑") "编辑脚本" else screen,
                             Modifier.weight(1f), fontWeight=FontWeight.Bold,fontSize=23.sp)
-                        if (host.canIdle && screen in setOf("游戏","托管","流程","脚本")) {
+                        if (host.canIdle && screen in setOf("今日","游戏","托管","流程","脚本")) {
                             FilledTonalButton(onClick = host::enterIdle) { Text("息屏挂机") }
-                        } else if(screen=="游戏") AccessPill(host)
+                        } else if(screen=="游戏" || screen=="今日") AccessPill(host)
                     }
                     if(game!=null) {
                         Row(Modifier.fillMaxWidth().padding(bottom=10.dp).clip(RoundedCornerShape(17.dp))
@@ -165,7 +175,8 @@ fun AppUi(host:AutoApp,askNotifications:()->Unit) {
             }) { insets ->
             Box(Modifier.fillMaxSize().padding(insets)) {
                 when(screen) {
-                    "托管" -> BatchScreen(host,onReport = { host.screen="执行报告" })
+                    "今日" -> TodayScreen(host) { task -> requestedCheck = task; host.screen = "托管" }
+                    "托管" -> BatchScreen(host,initialCheck = requestedCheck,onReport = { host.screen="执行报告" })
                     "执行报告" -> RunReports(host)
                     "流程" -> Flows(host)
                     "编排流程" -> host.draftFlow?.let { FlowEditor(host,it) }
@@ -254,14 +265,15 @@ fun AppUi(host:AutoApp,askNotifications:()->Unit) {
     }
 }
 
-@Composable private fun GameIcon(host:AutoApp,pkg:String) {
+@Composable internal fun GameIcon(host:AutoApp,pkg:String) {
     val icon by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null,pkg) {
         value = withContext(Dispatchers.IO) {
             runCatching { host.packageManager.getApplicationIcon(pkg).toBitmap(156,156).asImageBitmap() }.getOrNull()
         }
     }
     Box(Modifier.size(54.dp).clip(RoundedCornerShape(15.dp))) {
-        icon?.let { Image(it,null,Modifier.fillMaxSize()) }
+        if (icon == null) Icon(Icons.Default.PlayArrow,null,Modifier.align(Alignment.Center))
+        else Image(requireNotNull(icon),null,Modifier.fillMaxSize())
     }
 }
 

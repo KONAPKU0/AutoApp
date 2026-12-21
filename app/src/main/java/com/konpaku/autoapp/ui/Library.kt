@@ -64,30 +64,10 @@ internal data class TodaySummary(
 internal fun todaySummary(
     snapshot: LedgerSnapshot, flows: List<FlowPlan>, scripts: List<Script>, time: Instant,
 ): TodaySummary {
-    val selected = snapshot.ordered(flows).filter { it.id in snapshot.selected }
-    val names = scripts.associate { it.id to it.name }
-    var total = 0
-    var verified = 0
-    var failed = 0
-    var review = 0
-    var next = ""
-    fun attention(state: TaskState?) {
-        if (state == TaskState.FAILED) failed++
-        if (state == TaskState.REVIEW) review++
-    }
-    for (plan in selected) {
-        val day = snapshot.setting(plan.game).dateAt(time)
-        val parts = plan.todaysParts(day)
-        if (parts.isNotEmpty() && plan.launchId.isNotEmpty()) attention(snapshot.record(plan, day, null)?.state)
-        for (part in parts) {
-            val state = snapshot.record(plan, day, part)?.state
-            total++
-            attention(state)
-            if (state == TaskState.VERIFIED) verified++
-            else if (next.isEmpty()) next = plan.game.name + " · " + (names[part.scriptId] ?: "缺少脚本")
-        }
-    }
-    return TodaySummary(selected.size, total, verified, failed, review, next)
+    val board = todayBoard(snapshot,flows,scripts,time)
+    val next = board.rows.firstOrNull { it.part != null && it.state != TaskState.VERIFIED }
+    return TodaySummary(board.selected,board.total,board.verified,board.failures,board.checks.size,
+        next?.let { it.plan.game.name + " · " + it.title }.orEmpty())
 }
 
 @Composable
@@ -165,7 +145,7 @@ internal fun GameLibrary(host: AutoApp, configure: (Game) -> Unit) {
         }
         LazyColumn(state = list,contentPadding = PaddingValues(horizontal = 16.dp,vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (!searching && host.flows.isNotEmpty()) item { TodayCard(host) }
+            if (!host.simpleHome && !searching && host.flows.isNotEmpty()) item { TodayCard(host) }
             item {
                 Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {
                     Text(if (searching) "匹配 ${matches.size} 款" else "我的游戏",

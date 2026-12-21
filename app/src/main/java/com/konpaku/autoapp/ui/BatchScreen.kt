@@ -31,7 +31,7 @@ import kotlinx.coroutines.withContext
 
 /** Only explicit selections are persisted. A newly created flow never joins a batch silently. */
 @Composable
-fun BatchScreen(host: AutoApp, onReport: (() -> Unit)? = null) {
+fun BatchScreen(host: AutoApp, initialCheck: TaskRecord? = null, onReport: (() -> Unit)? = null) {
     val ledger = host.ledger
     val snapshot by ledger.snapshot.collectAsState()
     val scope = rememberCoroutineScope()
@@ -44,7 +44,7 @@ fun BatchScreen(host: AutoApp, onReport: (() -> Unit)? = null) {
     }
     var saving by remember { mutableStateOf(false) }
     var editingDay by remember { mutableStateOf<Game?>(null) }
-    var review by remember { mutableStateOf<TaskRecord?>(null) }
+    var review by remember { mutableStateOf(initialCheck?.takeIf { it.state == TaskState.REVIEW }) }
     var rerun by remember { mutableStateOf<List<BatchRun>?>(null) }
     var preview by remember { mutableStateOf<List<BatchRun>?>(null) }
     val ready = host.busy.isBlank() && !host.active && !saving
@@ -120,7 +120,7 @@ fun BatchScreen(host: AutoApp, onReport: (() -> Unit)? = null) {
                             modifier = Modifier.fillMaxWidth())
                         Text("失败 $errors 项  ·  待核实 $uncertain 项  ·  已选 ${selected.size} 个流程",
                             style = MaterialTheme.typography.bodyMedium)
-                        Text("按顺序逐个运行。建议用「继续未完成」跳过今天已验证的任务。",
+                        Text("按顺序逐个运行。「继续未完成」跳过当前日或周内已验证的任务。",
                             style = MaterialTheme.typography.bodySmall)
                     }
                 }
@@ -194,6 +194,7 @@ fun BatchScreen(host: AutoApp, onReport: (() -> Unit)? = null) {
                                 val dependency = plan.parts.firstOrNull { it.id == part.requiresId }
                                 val title = buildString {
                                     append(name)
+                                    if (part.weeklyReset != 0) append(" · " + resetLabel(part.weeklyReset))
                                     if (part.repeatCount > 1) append(" × ${part.repeatCount}")
                                     if (dependency != null) append(" · 需「${scripts[dependency.scriptId]?.name ?: "前置任务"}」已验证")
                                 }
@@ -298,7 +299,7 @@ fun BatchScreen(host: AutoApp, onReport: (() -> Unit)? = null) {
     }
     rerun?.let { runs ->
         AlertDialog(onDismissRequest = { rerun = null }, title = { Text("重新运行已完成的任务？") },
-            text = { Text("所选流程包含今天已验证的任务。选择「运行全部」会再次执行这些脚本。") },
+            text = { Text("所选流程包含当前日或周内已验证的任务。选择「运行全部」会再次执行这些脚本。") },
             confirmButton = { TextButton(enabled = ready, onClick = {
                 rerun = null
                 try {

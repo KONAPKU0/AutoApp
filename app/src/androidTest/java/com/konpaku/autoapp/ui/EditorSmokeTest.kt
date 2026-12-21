@@ -75,6 +75,44 @@ class EditorSmokeTest {
         test.waitForIdleSync()
     }
 
+    @Test fun todayNavigationAndLayoutsNeverChangeQueueSelection() {
+        val previous = app.screen
+        val edited = app.editing
+        val simple = app.simpleHome
+        val hadPreference = app.displayPrefs.contains("simpleHome")
+        val ledger = app.ledger.snapshot.value
+        check(!app.active && app.busy.isBlank() && app.draftFlow == null)
+        launch()
+        try {
+            test.runOnMainSync { app.chooseHome(true) }
+            node("今日日常",false)
+            node("执行报告",scroll=true)
+            node("执行记录",false)
+            node("返回")
+            node("今日日常",false)
+            node("设置")
+            node("专业模式")
+            node("我的游戏",false)
+            check(!app.simpleHome && app.screen == "游戏")
+            node("设置")
+            node("极简模式")
+            node("今日日常",false)
+            check(app.simpleHome && app.screen == "今日")
+            node("托管")
+            node("今日托管",false)
+            node("今日")
+            node("今日日常",false)
+            check(!app.active && app.ledger.snapshot.value == ledger)
+        } finally {
+            test.runOnMainSync {
+                app.chooseHome(simple)
+                if (!hadPreference) app.displayPrefs.edit().remove("simpleHome").apply()
+                app.editing = edited
+                app.screen = previous
+            }
+        }
+    }
+
     @Test fun stabilityAndGroupToolsStayOnTheSyntheticScript() {
         val script = Script(Game("test.local.reviewtools", "Test"), "复测工具",
             listOf(Step("检查页面",Kind.WAIT_TEXT,text="Tasks")))
@@ -258,7 +296,7 @@ class EditorSmokeTest {
             node("集中检查")
             node("重新检查",false)
             node("关闭")
-            node("第 1 步更多操作")
+            node("第 1 步更多操作", scroll = true)
             node("超时处理")
             node("可选步骤")
             node("3000",false)

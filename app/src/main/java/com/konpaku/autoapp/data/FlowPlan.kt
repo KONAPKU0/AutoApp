@@ -15,7 +15,12 @@ data class FlowPart(
     val calendar: FlowCalendar = FlowCalendar(),
     // Flow position, not script ID: the same recording can be scheduled in multiple places.
     val requiresId: String = "",
+    // Zero resets daily. Other values use the game's business day, Monday = 1.
+    val weeklyReset: Int = 0,
 ) {
+    fun periodStart(day: LocalDate): LocalDate = if (weeklyReset !in 1..7) day
+        else day.minusDays(((day.dayOfWeek.value - weeklyReset + 7) % 7).toLong())
+
     fun eligible(date: LocalDate): Boolean = enabled && date.dayOfWeek.value in days && calendar.matches(date)
 }
 
@@ -62,6 +67,7 @@ data class FlowPlan(
                 return "启动脚本只能放在最前面"
             if (part.days.isEmpty() || part.days.any { it !in 1..7 }) return "请为${label}选择执行星期"
             if (part.repeatCount !in 1..99) return "${label}的运行次数应为 1 到 99"
+            if (part.weeklyReset !in 0..7) return "${label}的重置日无效"
             checkScript(part.scriptId, label)?.let { return it }
         }
         return null

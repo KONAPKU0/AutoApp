@@ -14,12 +14,15 @@ import androidx.compose.ui.unit.dp
 import com.konpaku.autoapp.data.*
 import java.time.LocalDate
 
+internal fun resetLabel(day: Int): String = if (day in 1..7) "每周${"一二三四五六日"[day-1]}重置" else "每日重置"
+
 internal fun FlowPart.conditionLabel(plan: FlowPlan): String {
     val dependency = if (requiresId.isEmpty()) "" else {
         val index = plan.parts.indexOfFirst { it.id == requiresId }
         if (index < 0) "前置任务已移除" else "待第 ${index + 1} 项验证"
     }
-    return listOf(calendar.detail(), dependency).filter(String::isNotEmpty).joinToString(" · ")
+    val weekly = if (weeklyReset > 0) resetLabel(weeklyReset) else ""
+    return listOf(weekly, calendar.detail(), dependency).filter(String::isNotEmpty).joinToString(" · ")
 }
 
 @Composable
@@ -43,7 +46,7 @@ internal fun FlowConditions(
     part: FlowPart, plan: FlowPlan, scripts: Map<String, Script>, today: LocalDate,
     onChange: (FlowPart) -> Unit,
 ) {
-    var expanded by remember(part.id) { mutableStateOf(part.calendar != FlowCalendar() || part.requiresId.isNotEmpty()) }
+    var expanded by remember(part.id) { mutableStateOf(part.calendar != FlowCalendar() || part.requiresId.isNotEmpty() || part.weeklyReset != 0) }
     val earlier = plan.parts.takeWhile { it.id != part.id }
     val calendar = part.calendar
     var days by remember(part.id) { mutableStateOf(calendar.monthDays.sorted().joinToString("、")) }
@@ -55,6 +58,22 @@ internal fun FlowConditions(
         TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起" else "展开") }
     }
     if (expanded) {
+        var resetMenu by remember { mutableStateOf(false) }
+        Box {
+            OutlinedButton(onClick = { resetMenu = true }) { Text("完成进度 · " + resetLabel(part.weeklyReset)) }
+            DropdownMenu(expanded = resetMenu, onDismissRequest = { resetMenu = false }) {
+                for (day in 0..7) {
+                    DropdownMenuItem(text = { Text(resetLabel(day)) }, onClick = {
+                        resetMenu = false
+                        onChange(part.copy(weeklyReset = day))
+                    })
+                }
+            }
+        }
+        if (part.weeklyReset != 0) {
+            Text("本周验证完成后，继续未完成会跳过此项。运行全部或直接运行流程仍会执行。",
+                style = MaterialTheme.typography.bodySmall)
+        }
         Text("所有条件都要满足。日期按游戏刷新时间计算，含首尾两天。",
             style = MaterialTheme.typography.bodySmall)
         DateField("开始", calendar.start, today) { update(calendar.copy(start = it)) }

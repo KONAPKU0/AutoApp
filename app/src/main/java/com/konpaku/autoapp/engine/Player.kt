@@ -853,9 +853,9 @@ class Player(
                             (!attempted || sent != null))
                             pausedPoint = script.livePoint(currentStep-1,step,sent != null)
                         if (targetMiss && !debugging && corrected[step] == null)
-                            insertion = InsertionPoint.at(script,step,currentStep-1,currentRound,sent != null)
+                            insertion = InsertionPoint.at(script,step,currentStep-1,currentRound,attempted)
                         if (targetMiss && !debugging && inject && corrected[step] == null)
-                            missedTemplate = TemplateIncident.at(script, currentStep-1, step, sent != null, failureImage, reason)
+                            missedTemplate = TemplateIncident.at(script, currentStep-1, step, attempted, failureImage, reason)
                         if (!debugging) runCatching { store.recordResult(script, "已暂停 · $reason") }
                         onPause(reason)
                     }

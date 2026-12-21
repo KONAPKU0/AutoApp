@@ -56,6 +56,13 @@ internal fun Settings(host:AutoApp,ask:()->Unit,portrait:Boolean,onPortrait:(Boo
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).imePadding().padding(18.dp),
         verticalArrangement=Arrangement.spacedBy(18.dp)) {
+        Group("首页模式") {
+            Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                FilterChip(host.simpleHome, { host.chooseHome(true) }, { Text("极简模式") })
+                FilterChip(!host.simpleHome, { host.chooseHome(false) }, { Text("专业模式") })
+            }
+            Text("极简模式打开今日进度，专业模式打开游戏库并常驻流程和脚本入口。切换后保留托管选择。",fontSize=14.sp)
+        }
         Group("设备与通知") {
             AccessPill(host)
             Text("后台任务可在通知栏暂停、继续或停止。",fontSize=14.sp)

@@ -109,8 +109,11 @@ data class LedgerSnapshot(
         val id = part?.id ?: LAUNCH
         val scriptId = part?.scriptId ?: plan.launchId
         val date = day.toString()
-        return records.lastOrNull { it.pkg == plan.game.pkg && it.date == date && it.planId == plan.id &&
-            it.partId == id && it.scriptId == scriptId }?.forRequestedRounds(part?.repeatCount ?: 1)
+        val start = part?.periodStart(day)?.toString() ?: date
+        val latest = records.asSequence().filter { it.pkg == plan.game.pkg && it.planId == plan.id &&
+            it.partId == id && it.scriptId == scriptId && it.date >= start && it.date <= date }
+            .maxByOrNull { it.date } ?: return null
+        return latest.forRequestedRounds(part?.repeatCount ?: 1)
     }
 
     internal fun prepare(
@@ -144,7 +147,10 @@ data class LedgerSnapshot(
                     BatchMode.FAILED -> previous?.state == TaskState.FAILED
                 }
                 if (include || previous?.state == TaskState.VERIFIED) possible += part.id
-                if (!include && previous?.state == TaskState.VERIFIED) skipped += previous
+                if (!include && previous?.state == TaskState.VERIFIED) {
+                    // Attribute the skip to this batch day, leaving the original verified event intact.
+                    skipped += previous.copy(date = date.toString())
+                }
                 if (include) BatchItem(part, byId.getValue(part.scriptId), part.repeatCount) else null
             }
             // Retrying a failed launch by itself does not opt in tasks that never ran.
@@ -294,7 +300,7 @@ class DailyLedger(private val root: File, private val clock: () -> Instant = { I
         var history = data.value.history
         for (run in runs) {
             for (previous in run.skipped) {
-                val entry = previous.copy(runId = run.runId, state = TaskState.SKIPPED, reason = "当日已验证",
+                val entry = previous.copy(runId = run.runId, state = TaskState.SKIPPED, reason = "本周期已验证",
                     startedAt = now, updatedAt = now, failureImage = "", step = 0)
                 history = updatedHistory(history, entry)
             }
@@ -355,7 +361,7 @@ class DailyLedger(private val root: File, private val clock: () -> Instant = { I
         if (run.skipped.isNotEmpty() && history.none { it.runId == run.runId }) {
             for (skip in run.skipped) {
                 history = updatedHistory(history, skip.copy(runId = run.runId, state = TaskState.SKIPPED,
-                    startedAt = now, updatedAt = now, reason = "当日已验证", failureImage = "", step = 0))
+                    startedAt = now, updatedAt = now, reason = "本周期已验证", failureImage = "", step = 0))
             }
         }
         commit(old.copy(records = records, history = updatedHistory(history, event)))
