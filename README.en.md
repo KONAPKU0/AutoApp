@@ -6,6 +6,12 @@ AutoApp records and replays Android game routines on a virtual display. Record s
 
 **Android 10+ · ARM64 · Requires [Shizuku](https://shizuku.rikka.app/) · Simplified Chinese interface**
 
+## 2.4 · Post-recording checks
+
+Open **集中检查** (Review) or leave automatic review on after recording. AutoApp checks the recorded action and result, then retests the target on up to two distinct screenshots of the same page. The pass rate excludes the source image. **需核对** flags insufficient evidence, shifted taps and misses. Temporary pre-touch samples stay in memory, capped at 8 MiB.
+
+No game input is sent. Review proposed masks, waits and result checks, deselect unwanted changes and press **一键优化**. A proposed mask must pass on both extra images. Edited and deferred steps stay under your control. Saved changes can be undone in version history.
+
 ## 2.3 · Icons on animated backgrounds
 
 Tap as usual. **设置 → 图片匹配 → 自动蒙版** (Automatic masks) is on by default. AutoApp samples up to four frames from the same scene in the three seconds before touch-down. It aligns the icon, tries several crop sizes and matching methods, and favors stable details and contours over moving pixels. Playback preserves your tap offset within the icon.

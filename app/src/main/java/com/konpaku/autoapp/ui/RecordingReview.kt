@@ -65,7 +65,7 @@ internal fun RecordingReview(host: AutoApp, script: Script, pending: List<Deferr
     LaunchedEffect(script, round) {
         scan = currentCoroutineContext().job
         try {
-            val review = OfflineReview(script, host.store, host.vision, cache)
+            val review = OfflineReview(script, host.store, host.vision, cache, host.assistant.options.mask)
             suspend fun report(row: ReviewItem) {
                 withContext(Dispatchers.Main.immediate) { rows += row }
             }
@@ -86,14 +86,14 @@ internal fun RecordingReview(host: AutoApp, script: Script, pending: List<Deferr
     val revision = remember(script, plan, omitted) {
         if (selection.isEmpty()) null else runCatching { plan?.applyTo(script, selection) }.getOrNull()
     }
-    val flagged = rows.count { it.status >= ReviewStatus.INCOMPLETE }
+    val flagged = rows.count { it.needsReview }
     val colors = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
     val list = rows.filter { row ->
         when (filter) {
             ReviewFilter.DEFERRED -> false
             ReviewFilter.ALL -> true
-            ReviewFilter.ISSUES -> row.status >= ReviewStatus.INCOMPLETE
+            ReviewFilter.ISSUES -> row.needsReview
             ReviewFilter.CHANGES -> proposals.any { it.index == row.index }
         }
     }
@@ -114,7 +114,7 @@ internal fun RecordingReview(host: AutoApp, script: Script, pending: List<Deferr
                 style = typography.labelLarge, color = colors.primary)
             Text(if (deferred) "选用候选会立即保存。编辑时可确认当前项并继续处理下一项。"
                 else if (batch) "按原步骤编号比对本地截图，不点击游戏、不改写规则。"
-                else "仅在本机比对录制截图，不操作游戏。加载时长和连续画面仍需实测。",
+                else "体检 · 复测通过 ${rows.count { !it.needsReview && it.repeat?.reliable == true }} · 待核对 ${rows.count { it.needsReview && it.status != ReviewStatus.PROBLEM }} · 需修正 ${rows.count { it.status == ReviewStatus.PROBLEM }}",
                 style = typography.bodySmall, color = colors.onSurfaceVariant)
             if (notice.isNotBlank()) Text(notice, color = colors.error, style = typography.bodySmall)
             if (!ready) Text(host.busy, style = typography.bodySmall)
@@ -156,6 +156,7 @@ internal fun RecordingReview(host: AutoApp, script: Script, pending: List<Deferr
             plan?.let { result ->
                 item {
                     Text("完成标志 · ${result.finish}", style = typography.bodyMedium)
+                    Text("只读检查 · 通过率只统计额外同页截图，不含模板来源图。加载与实际点击仍需实测。", style = typography.bodySmall)
                     if (result.findings.isNotEmpty()) {
                         TextButton(onClick = { expanded = !expanded }) {
                             Text(if (expanded) "收起提示" else "查看全部录制提示 · ${result.findings.size}")
@@ -181,7 +182,7 @@ internal fun RecordingReview(host: AutoApp, script: Script, pending: List<Deferr
                 val color = when (row.status) {
                     ReviewStatus.PROBLEM -> colors.error
                     ReviewStatus.INCOMPLETE -> colors.tertiary
-                    ReviewStatus.MATCHED -> colors.primary
+                    ReviewStatus.MATCHED -> if (row.needsReview) colors.tertiary else colors.primary
                     ReviewStatus.SKIPPED -> colors.onSurfaceVariant
                 }
                 Card(Modifier.fillMaxWidth()) {
@@ -189,7 +190,8 @@ internal fun RecordingReview(host: AutoApp, script: Script, pending: List<Deferr
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("${index + 1} · ${step.name}", Modifier.weight(1f), maxLines = 2,
                                 overflow = TextOverflow.Ellipsis, style = typography.titleSmall)
-                            Text(row.status.label, style = typography.labelMedium, color = color)
+                            Text(if (row.status == ReviewStatus.MATCHED && row.needsReview) "待复核" else row.status.label,
+                                style = typography.labelMedium, color = color)
                             TextButton(enabled = ready, onClick = { edit(StepAddress(index), false) }) { Text("编辑") }
                         }
                         if (pending.any { it.index == index }) Text("有稍后处理的提示", color = colors.tertiary)
@@ -198,6 +200,7 @@ internal fun RecordingReview(host: AutoApp, script: Script, pending: List<Deferr
                             ReviewPreview(host, script, row.after, "结果画面")
                         }
                         Text(row.detail, style = typography.bodyMedium)
+                        row.repeat?.let { Text(it.text, style = typography.bodySmall, color = color) }
                         if (step.manual) Text("已手动编辑，将保留设置", style = typography.bodySmall)
                         if (advice.isNotEmpty()) Text("AI 提示 · $advice", style = typography.bodySmall,
                             color = colors.primary)
@@ -227,12 +230,12 @@ internal fun RecordingReview(host: AutoApp, script: Script, pending: List<Deferr
             if (revision != null && revision.steps.count { it.lostJump } > script.steps.count { it.lostJump })
                 Text("跳转目标将失效，相关超时会改为暂停。", color = colors.error, style = typography.bodySmall)
             Text(if (selection.isNotEmpty() && revision == null) "所选建议未通过校验，请调整选择"
-                else "仅补充已核对的等待或完成条件，可从脚本历史撤销。", style = typography.bodySmall)
+                else "只应用已勾选的蒙版、等待或完成条件，可从脚本历史撤销。", style = typography.bodySmall)
             Button(enabled = ready && revision != null, onClick = {
                 revision?.let {
                     host.applyRecordingAdvice(script, it)
                 }
-            }, modifier = Modifier.fillMaxWidth()) { Text("应用 ${selection.size} 项建议") }
+            }, modifier = Modifier.fillMaxWidth()) { Text("一键优化 · 应用 ${selection.size} 项建议") }
         }
     }
 }

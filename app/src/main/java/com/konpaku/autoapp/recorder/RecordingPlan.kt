@@ -5,7 +5,7 @@ import com.konpaku.autoapp.engine.*
 import kotlin.math.abs
 
 /** Index-based transformations are only valid for the exact revision the user reviewed. */
-internal enum class RecordingChange { BRANCH, WAIT, FINISH, LOOP }
+internal enum class RecordingChange { BRANCH, WAIT, FINISH, LOOP, MASK }
 internal data class RecordingProposal(
     val index: Int, val kind: RecordingChange, val title: String, val detail: String,
     val replacement: List<Step>, val length: Int = 1
@@ -29,7 +29,7 @@ internal class RecordingPlan(
             result += change.replacement
             val originalPosition = when (change.kind) {
                 RecordingChange.WAIT -> change.replacement.lastIndex
-                RecordingChange.FINISH -> 0
+                RecordingChange.FINISH, RecordingChange.MASK -> 0
                 RecordingChange.BRANCH, RecordingChange.LOOP -> -1
             }
             change.replacement.indices.forEach { pos -> origins.add(if (pos == originalPosition) change.index else null) }

@@ -48,7 +48,7 @@ class Recorder(
 
     internal fun assist(vision: Vision, options: AssistOptions) {
         check(sampler == null && advisor == null && iconSamples == null)
-        if (options.mask) iconSamples = IconSamples()
+        if (options.mask || options.review) iconSamples = IconSamples()
         if (options.realtime) advisor = LiveAdvisor(game, vision, options)
     }
 

@@ -13,6 +13,7 @@ class Store(internal val root: File) {
 
     private val scripts = File(root, "scripts")
     private val plans = File(root, "flows")
+    internal val reviewSamples = ReviewSamples()
     private val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
 
     private fun dir(id: String): File {

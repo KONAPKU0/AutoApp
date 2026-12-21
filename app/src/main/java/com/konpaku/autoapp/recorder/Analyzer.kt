@@ -44,6 +44,10 @@ class Analyzer(private val vision: Vision, private val store: Store, private val
         raw.copy(steps = raw.steps.mapIndexed { index, step ->
             ensureActive()
             if (!step.enabled) return@mapIndexed step
+            val witnesses = samples?.take(index).orEmpty()
+            if (samples != null && step.kind.isTap()) {
+                store.reviewSamples.remember(raw, step, witnesses.map { it.jpeg })
+            }
             val canOptimize = optimizeTargets && !step.manual && step.onTimeout == TimeoutAction.INHERIT
             // Reanalysis may upgrade a generated 2.2 icon, never a hand-picked or edited rule.
             val upgrade = autoMask && step.kind == Kind.TAP_IMAGE && step.image.startsWith("target-") &&
@@ -56,7 +60,7 @@ class Analyzer(private val vision: Vision, private val store: Store, private val
             try {
                 if (frame.width != raw.game.width || frame.height != raw.game.height) return@mapIndexed step
                 val labels = results.labels(step.before, frame)
-                val target = if (needsTarget) optimize(raw, index, step, frame, labels, samples?.take(index).orEmpty()) else step
+                val target = if (needsTarget) optimize(raw, index, step, frame, labels, witnesses) else step
                 if (!infer) return@mapIndexed target
                 ensureActive()
                 val result = results.find(index, frame, labels) ?: return@mapIndexed target

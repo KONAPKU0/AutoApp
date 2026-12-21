@@ -14,8 +14,9 @@ import kotlinx.coroutines.*
 internal class OfflineReview(
     private val script: Script,
     private val store: Store,
-    vision: Vision,
+    private val vision: Vision,
     private val cache: Cache? = null,
+    private val masks: Boolean = true,
 ) {
     private val matcher = FrameMatcher(script, store, vision, LineCache())
     private val extractor = OutcomeExtractor(script, store, vision)
@@ -138,7 +139,13 @@ internal class OfflineReview(
             when {
                 step.kind == Kind.LOOP -> ReviewItem(i, ReviewStatus.SKIPPED, "按一轮检查")
                 before.isEmpty() -> ReviewItem(i, ReviewStatus.INCOMPLETE, "缺少用于核对目标的画面")
-                else -> validate(group, i, before, after, proposal, suggest)
+                else -> {
+                    val row = validate(group, i, before, after, proposal, suggest)
+                    if (row.status == ReviewStatus.MATCHED && step.kind in setOf(Kind.TAP_IMAGE, Kind.TAP_TEXT,
+                            Kind.WAIT_IMAGE, Kind.WAIT_TEXT))
+                        repeatCheck(group, i, before, row, suggest && masks)
+                    else row
+                }
             }
         } catch (e: CancellationException) {
             throw e
@@ -152,7 +159,7 @@ internal class OfflineReview(
             val nested = group.copy(steps = items)
             for (j in items.indices) children += ChildReview(positive, inspect(nested, j))
         }
-        val flagged = children.filter { it.item.status >= ReviewStatus.INCOMPLETE }
+        val flagged = children.filter { it.item.needsReview }
         val summary = if (flagged.isEmpty()) "子步骤检查完毕" else
             "${flagged.size} 个子步骤待核对，展开可逐项编辑"
         return own.copy(detail = own.detail + "\n" + summary, children = children, status = maxOf(own.status,
@@ -204,6 +211,64 @@ internal class OfflineReview(
                 !verifies(recommendation?.replacement?.last(), image, labels)) recommendation = null
             ReviewItem(i, ReviewStatus.MATCHED, "$target · 完成标志已匹配", proposal = recommendation)
         }
+    }
+
+    private suspend fun repeatCheck(
+        group: Script, index: Int, before: String, row: ReviewItem, suggest: Boolean,
+    ): ReviewItem {
+        val step = group.steps[index]
+        val previous = group.steps.getOrNull(index - 1)
+        val linked = previous != null && previous.enabled && previous.kind.isTap() && !previous.breakAfter &&
+            (OutcomeExtractor.follows(previous, step) || (!step.kind.isTap() && step.before.isEmpty()))
+        val samples = sequence {
+            yieldAll(store.reviewSamples.forStep(group, step))
+            val files = store.iconSamples(group, step).toMutableList()
+            if (linked) resultFrames(group, index - 1).map { it.first }.filter { it != before }
+                .forEach { files += store.file(group, it) }
+            for (file in files.distinct().take(5)) if (file.length() in 1..8_388_608)
+                yield(runCatching { file.readBytes() }.getOrNull() ?: continue)
+        }
+        val box = step.templateBox ?: Region(step.x - 32,step.y - 32,step.x + 32,step.y + 32)
+        val calibration = if (suggest && step.canCalibrateIcon()) IconCalibration(group,step,store,vision) else null
+        var tested = 0
+        var passed = 0
+        var shifted = false
+        var improvement: Step? = null
+        val seen = mutableSetOf<Int>()
+        val source = BitmapFactory.decodeFile(store.file(group, before).path) ?: return row
+        try {
+            for (bytes in samples) {
+                currentCoroutineContext().ensureActive()
+                if (!seen.add(bytes.contentHashCode())) continue
+                val image = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: continue
+                try {
+                    if (image.sameAs(source) || !sameIconPage(source, image, box)) continue
+                    val labels = matcher.read(image)
+                    if (labels.any { isLoadingLabel(it.text) || Safety.approval(it.text) }) continue
+                    val match = matcher.find(step, image, labels)
+                    tested++
+                    if (match?.positive == true) {
+                        if (step.kind.isTap() && (kotlin.math.abs(match.x - step.x) > 24 ||
+                                kotlin.math.abs(match.y - step.y) > 24)) shifted = true
+                        else passed++
+                    }
+                    if (calibration != null && tested <= 2) {
+                        val proposed = calibration.propose(image, bytes, labels)
+                        if (proposed != null && matcher.find(proposed, image, labels)?.positive == true)
+                            improvement = step.copy(enhance = proposed.enhance)
+                    }
+                } catch (e: CancellationException) { throw e }
+                catch (_: ManualScreen) { continue }
+                finally { image.recycle() }
+                if (tested == 2) break
+            }
+        } finally { source.recycle() }
+        val evidence = RepeatEvidence(tested, passed, shifted)
+        val change = improvement?.takeIf { !shifted && passed < tested && it.enhance != step.enhance }?.let {
+            RecordingProposal(index, RecordingChange.MASK, "优化动态背景蒙版",
+                "原规则通过 $passed/$tested，蒙版通过 $tested/$tested。保留原触点、阈值与完成条件。", listOf(it))
+        }
+        return row.copy(repeat = evidence, proposal = change ?: row.proposal.takeUnless { shifted || passed < tested })
     }
 
     private fun missingResult(index: Int, after: String): RecordingProposal? {

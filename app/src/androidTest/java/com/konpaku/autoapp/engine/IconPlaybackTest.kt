@@ -29,7 +29,7 @@ class IconPlaybackTest {
     private val box = Region(96, 110, 184, 178)
     private val area = Region(40, 60, 330, 228)
     private val step = Step("打开图标", Kind.TAP_IMAGE, x = 151, y = 137, image = "icon.png",
-        before = "source.png", templateBox = box, region = area, timeoutMs = 9000,
+        before = "source.png", after = "destination.png", templateBox = box, region = area, timeoutMs = 9000,
         outcome = Outcome(image = "end.png", region = Region(343, 12, 464, 122), threshold = .95f))
     private val script = Script(game, "Icons", listOf(step))
     private val vision get() = app.vision
@@ -101,6 +101,7 @@ class IconPlaybackTest {
             store.snapshot(script, "source.png",source.png())
             store.snapshot(script, "icon.png",icon.png())
             store.snapshot(script, "end.png",result.png())
+            store.snapshot(script, "destination.png",end.png())
             val profile = requireNotNull(vision.optimizeIcon(source,box,listOf(a,b),area))
             val actual = if (dx == 0) script else script.copy(steps = listOf(step.copy(enhance = profile.settings)))
             store.save(actual)
@@ -113,6 +114,25 @@ class IconPlaybackTest {
         assertEquals("已完成 1 轮",player.play(actual))
         assertEquals(listOf(156 to 137),device.touches)
         assertTrue(store.iconSamples(actual,actual.steps.single()).isEmpty())
+    }
+
+    @Test fun reviewChecksIndependentFramesAndCanApplyOnlyTheVerifiedMask() = fixture(0) { device, actual ->
+        val initial = mutableListOf<ReviewItem>()
+        OfflineReview(actual, store, vision).run { initial += it }
+        assertTrue(initial.single().needsReview)
+        assertNull(initial.single().repeat?.score)
+        store.reviewSamples.remember(actual,step,device.frames)
+        val rows = mutableListOf<ReviewItem>()
+        val plan = OfflineReview(actual, store, vision).run { rows += it }
+        assertEquals(rows.single().detail, 2, rows.single().repeat?.tested)
+        assertFalse(rows.single().repeat!!.reliable)
+        assertEquals(1, plan.proposals.size)
+        val better = plan.applyTo(actual,setOf(0))
+        assertTrue(better.steps.single().enhance.weighted)
+        assertEquals(step,better.steps.single().copy(enhance = step.enhance))
+        OfflineReview(better, store, vision).run { assertEquals(100,it.repeat?.score) }
+        assertEquals(actual,store.scripts().single())
+        assertTrue(device.touches.isEmpty())
     }
 
     @Test fun rawMismatchCanLearnOnlyAfterVerifiedResult() = fixture(0) { device, actual ->
