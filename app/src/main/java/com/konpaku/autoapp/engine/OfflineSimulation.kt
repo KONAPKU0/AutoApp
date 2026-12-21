@@ -1,0 +1,226 @@
+package com.konpaku.autoapp.engine
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import com.konpaku.autoapp.data.*
+import com.konpaku.autoapp.recorder.resultFrames
+import com.konpaku.autoapp.vision.Label
+import com.konpaku.autoapp.vision.LineCache
+import com.konpaku.autoapp.vision.Vision
+import java.security.MessageDigest
+import kotlin.math.abs
+import kotlinx.coroutines.*
+
+/** Isolated from Player and IGameDevice. Keep only verdicts, never screenshots or extracted OCR lines. */
+internal class OfflineSimulation(
+    private val script: Script,
+    private val store: Store,
+    vision: Vision,
+    private val records: List<TaskRecord> = emptyList(),
+) {
+    private val cache = LineCache()
+    private val matcher = FrameMatcher(script,store,vision,cache)
+
+    suspend fun run(progress: suspend (Int,Int,SimulationRow) -> Unit = { _,_,_ -> }): SimulationReport =
+        withContext(Dispatchers.Default) {
+            try {
+                ensureActive()
+                val positions = script.simulationPositions()
+                val audit = script.audit { runCatching { store.file(script,it).length() > 0L }.getOrDefault(false) }
+                val warnings = audit.issues.map {
+                    (if (it.index >= 0) "第 ${it.index+1} 步 · " else "") + it.reason
+                }
+                val history = SimulationHistory(script,store,records)
+                val stats = Stability(store,script,0)
+                val rows = mutableListOf<SimulationRow>()
+                for (address in positions) {
+                    ensureActive()
+                    val row = try {
+                        inspect(address,history,stats)
+                    } catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { SimulationRow(address,failed("素材或配置无法读取，请补拍或检查历史版本")) }
+                    ensureActive()
+                    rows += row
+                    progress(rows.size,positions.size,row)
+                }
+                ensureActive()
+                SimulationReport(rows,warnings)
+            } finally { cache.clear() }
+        }
+
+    private suspend fun inspect(address: StepAddress, history: SimulationHistory, stats: Stability): SimulationRow {
+        val group = address.block(script)
+        val i = address.index
+        val step = group.steps[i]
+        if (step.pageRoutes.isNotEmpty()) return SimulationRow(address,SimulationProbe(
+            SimulationStatus.CONTROL,"按 ${step.pageRoutes.size} 种页面选择。分别核对子步骤，现场仍需两帧确认页面。"))
+        if (step.kind == Kind.LOOP || step.kind == Kind.STOP) {
+            val text = if (step.kind == Kind.LOOP) "计划循环 ${step.count} 次，离线只检查一轮" else "到此停止，其余步骤单独检查"
+            return SimulationRow(address,SimulationProbe(SimulationStatus.CONTROL,text))
+        }
+        val routed = address.parent?.step(script)?.pageRoutes?.isNotEmpty() == true
+        val previous = group.steps.getOrNull(i-1).takeUnless { routed }
+        val waiting = step.kind == Kind.WAIT_TEXT || step.kind == Kind.WAIT_IMAGE
+        val before = step.before.ifBlank {
+            previous?.takeIf { waiting && it.enabled && !it.breakAfter && it.kind.isTap() }?.after.orEmpty()
+        }
+        val frames = if (routed) resultFrames(group.copy(steps=listOf(step)),0) else resultFrames(group,i)
+        val after = frames.firstOrNull()
+        val marker = step.resultMarker(group.steps.getOrNull(i+1).takeUnless { routed })?.takeIf { step.verifyResult }
+        val track = stats.track(step)
+        val seen = mutableSetOf<List<Byte>>()
+        val digest = MessageDigest.getInstance("SHA-256")
+        fun fingerprint(bytes: ByteArray) = digest.digest(bytes).toList()
+        fun load(name: String): ByteArray? = name.takeIf { it.isNotBlank() }?.let {
+            SimulationSample("",SampleKind.TARGET,store.file(script,it)).bytes()
+        }
+        val beforeBytes = load(before)
+        val original = beforeBytes?.let { seen += fingerprint(it); decode(it) }
+        try {
+            val target = when {
+                before.isBlank() -> review("缺少目标画面，请补拍")
+                original == null -> failed("目标画面损坏、过大或分辨率不符")
+                else -> probe(original) { lines -> checkTarget(step,marker,original,lines) }
+            }
+            val finish = when {
+                !step.kind.isTap() || target.status == SimulationStatus.SKIP -> null
+                !step.verifyResult -> review("已关闭完成检查")
+                marker == null -> review("未设置完成条件")
+                after == null -> review("没有操作后画面，请补拍")
+                else -> {
+                    val data = load(after.first)
+                    val image = data?.let { seen += fingerprint(it); decode(it) }
+                    if (image == null) failed("结果画面损坏、过大或分辨率不符")
+                    else try {
+                        val result = probe(image) { lines -> checkResult(marker,image,lines) }
+                        result.copy(detail = after.second + " · " + result.detail)
+                    } finally { image.recycle() }
+                }
+            }
+            val notes = step.simulationNotes(track).toMutableList()
+            // A loading frame may have been chosen as the result. Offer a specific captured
+            // alternative, without promoting a broken primary result or changing its script.
+            if (marker != null && finish != null && finish.status != SimulationStatus.MATCH) {
+                for ((name,label) in frames.drop(1).take(3)) {
+                    currentCoroutineContext().ensureActive()
+                    val data = load(name) ?: continue
+                    if (!seen.add(fingerprint(data))) continue
+                    val image = decode(data) ?: continue
+                    try {
+                        val check = probe(image) { lines -> checkResult(marker,image,lines) }
+                        if (check.status == SimulationStatus.MATCH) {
+                            notes += "「$label」能命中完成条件，可在步骤编辑中核对这张画面"
+                            break
+                        }
+                    } finally { image.recycle() }
+                }
+            }
+            val witnesses = mutableListOf<TestedFrame>()
+            val box = step.templateBox ?: Region(step.x-32,step.y-32,step.x+32,step.y+32)
+            for (sample in history.samples(address)) {
+                currentCoroutineContext().ensureActive()
+                val incident = sample.kind == SampleKind.INCIDENT
+                val bytes = runCatching { sample.bytes() }.getOrNull() ?: continue
+                if (!seen.add(fingerprint(bytes))) {
+                    if (incident) witnesses += TestedFrame(sample.source,review("与已有画面重复，未重复计分"),true)
+                    continue
+                }
+                val image = decode(bytes) ?: continue
+                try {
+                    if (sample.kind == SampleKind.TARGET && (original == null || original.sameAs(image) ||
+                        !sameIconPage(original,image,box))) continue
+                    if (sample.kind == SampleKind.RESULT && (marker == null || target.status == SimulationStatus.SKIP)) continue
+                    val trial = probe(image) { lines ->
+                        when (sample.kind) {
+                            SampleKind.INCIDENT -> checkIncident(step,marker,image,lines)
+                            SampleKind.RESULT -> checkResult(requireNotNull(marker),image,lines)
+                            SampleKind.TARGET -> {
+                                val observation = checkTarget(step,marker,image,lines)
+                                if (step.kind == Kind.IF && observation.side != null && observation.side != target.side)
+                                    review("命中另一分支，请核对条件") else observation
+                            }
+                        }
+                    }
+                    witnesses += TestedFrame(sample.source,trial,incident)
+                } finally { image.recycle() }
+            }
+            if (step.before.isBlank() && before.isNotBlank()) notes += "借用上一步的结果截图"
+            if (step.kind == Kind.IF) notes += "两侧子步骤分别检查，不据此推断实际执行路径"
+            return SimulationRow(address,target,finish,witnesses,notes,track.unstable || step.lostJump)
+        } finally { original?.recycle() }
+    }
+
+    private fun decode(bytes: ByteArray): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes,0,bytes.size,bounds)
+        if (bounds.outWidth != script.game.width || bounds.outHeight != script.game.height ||
+            bounds.outWidth.toLong() * bounds.outHeight !in 1..10_000_000L) return null
+        return BitmapFactory.decodeByteArray(bytes,0,bytes.size)
+    }
+
+    private suspend inline fun probe(image: Bitmap, block: (List<Label>) -> SimulationProbe): SimulationProbe {
+        currentCoroutineContext().ensureActive()
+        return try {
+            val lines = matcher.read(image)
+            currentCoroutineContext().ensureActive()
+            if (lines.any { it.score >= .70f && isLoadingLabel(it.text) }) review("仍在加载，请改用稳定画面")
+            else block(lines)
+        } catch (e: CancellationException) { throw e }
+        catch (_: ManualScreen) { review("需要人工处理的画面，已停止分析此帧") }
+        catch (e: IllegalStateException) { failed(e.message?.take(120) ?: "匹配异常") }
+        catch (_: Exception) { failed("请检查目标模板和画面素材") }
+    }
+
+    private fun checkTarget(step: Step, marker: Outcome?, image: Bitmap, lines: List<Label>): SimulationProbe {
+        val hit = matcher.find(step,image,lines)
+        val evidence = confidence()
+        val rejected = matcher.vetoed
+        if (step.kind == Kind.IF && hit != null)
+            return SimulationProbe(SimulationStatus.MATCH,if (hit.positive) "命中匹配分支" else "命中否则分支",hit.positive)
+        if (hit?.positive == false) return SimulationProbe(SimulationStatus.SKIP,"只命中跳过条件，未验证点击")
+        if (marker != null && matcher.arrived(marker,image,lines,beforeTap=true)) {
+            return if (matcher.vetoed) failed("点击前完成标志存在视觉冲突，请核对反例")
+            else failed("点击前已命中完成条件，请改用点击后才出现的标志")
+        }
+        if (hit == null) return when {
+            rejected -> failed("目标存在视觉冲突，请核对模板和反例")
+            step.onTimeout.skips -> review("目标未出现，单帧不能证明超时或跳过")
+            else -> failed("未命中目标$evidence")
+        }
+        if (hit.approval) return review("涉及确认操作，请人工核实")
+        if (step.kind in setOf(Kind.SWIPE,Kind.TRACE,Kind.LONG_PRESS))
+            return review("起始画面一致，离线无法验证手势效果")
+        if (step.kind.isTap() && (abs(hit.x-step.x)>24 || abs(hit.y-step.y)>24))
+            return review("距录制位置超过 24 像素，请核对重复目标")
+        return SimulationProbe(SimulationStatus.MATCH,"目标命中$evidence")
+    }
+
+    private fun checkResult(marker: Outcome, image: Bitmap, lines: List<Label>): SimulationProbe {
+        val arrived = matcher.arrived(marker,image,lines)
+        return when {
+            arrived -> SimulationProbe(SimulationStatus.MATCH,"完成条件命中" + confidence())
+            matcher.vetoed -> failed("完成条件存在视觉冲突")
+            else -> failed("完成条件未命中，请换帧或编辑条件")
+        }
+    }
+
+    private fun checkIncident(step: Step, marker: Outcome?, image: Bitmap, lines: List<Label>): SimulationProbe {
+        val hit = matcher.find(step,image,lines)
+        val arrived = marker != null && matcher.arrived(marker,image,lines)
+        return review(when {
+            hit?.positive == true && arrived -> "目标和完成条件同时命中，请排查误判"
+            hit?.positive == true -> "当前规则能找到目标，仍需确认当时操作阶段"
+            hit != null -> if (step.kind == Kind.IF) "命中否则分支" else "命中跳过条件"
+            arrived -> "只命中完成条件，请核对当时是否已操作"
+            else -> "当前规则仍未命中，可能停在其他页面"
+        })
+    }
+
+    private fun confidence(): String {
+        val match = matcher.evidence ?: matcher.testedImage ?: return ""
+        val type = if (match.text.isBlank()) "图片" else "文字"
+        return " · $type ${(match.score.coerceIn(0f,1f)*100).toInt()}%"
+    }
+    private fun failed(message: String) = SimulationProbe(SimulationStatus.FAILED,message)
+    private fun review(message: String) = SimulationProbe(SimulationStatus.CHECK,message)
+}

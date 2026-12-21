@@ -59,6 +59,7 @@ fun Editor(host: AutoApp, script: Script) {
     val usedBy = host.flows.filter { it.uses(script.id) }
     var dialog by rememberSaveable(script.id) { mutableStateOf("") }
     var reviewing by rememberSaveable(script.id) { mutableStateOf(false) }
+    var simulating by rememberSaveable(script.id) { mutableStateOf(false) }
     var batch by rememberSaveable(script.id) { mutableStateOf<IntArray?>(null) }
     var bulkSelection by rememberSaveable(script.id) { mutableStateOf<IntArray?>(null) }
     var location by rememberSaveable(script.id) { mutableStateOf<StepAddress?>(null) }
@@ -198,6 +199,9 @@ fun Editor(host: AutoApp, script: Script) {
                             OutlinedButton(enabled = ready, onClick = { dialog = "stability" }, modifier = Modifier.fillMaxWidth()) {
                                 Text("运行稳定性与更新检查")
                             }
+                            OutlinedButton(enabled = ready, onClick = { simulating = true }, modifier = Modifier.fillMaxWidth()) {
+                                Text("模拟运行与历史回测")
+                            }
                             if (!script.shared) TextButton(onClick = { dialog = "groups" },
                                 modifier = Modifier.fillMaxWidth(), enabled = ready) { Text("引用公共步骤") }
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -313,6 +317,7 @@ fun Editor(host: AutoApp, script: Script) {
         }
     }
     // Keep the review underneath the step dialog, including while the edit is being saved.
+    if (simulating) SimulationDialog(host,script,{ simulating = false },::openAt)
     if (reviewing) RecordingReview(host, script, queue, selected, close = {
         reviewing = false
         if (batch != null) {

@@ -1,0 +1,128 @@
+package com.konpaku.autoapp.engine
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import androidx.test.platform.app.InstrumentationRegistry
+import com.konpaku.autoapp.AutoApp
+import com.konpaku.autoapp.data.*
+import java.io.File
+import java.util.UUID
+import kotlinx.coroutines.*
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Test
+
+/** Synthetic frames only. No device service, game or test account is required. */
+class OfflineSimulationDeviceTest {
+    private val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as AutoApp
+    private val root = File(app.cacheDir,"simulation-${UUID.randomUUID()}")
+    private val store = Store(root)
+    private val game = Game("example.simulation","Demo",480,288)
+    private val frame = Region(0,0,480,288)
+    private val crop = Region(40,40,120,80)
+    private val area = Region(28,30,132,90)
+    private val target = Step("目标",Kind.TAP_IMAGE,x=80,y=60,image="button.png",templateBox=crop,
+        region=area,threshold=.97f,before="before-0.jpg",after="after-0-900.jpg",
+        outcome=Outcome(image="finished.png",region=area,threshold=.97f))
+    @After fun cleanup() { root.deleteRecursively() }
+
+    private fun save(script: Script, end: Boolean, variant: Boolean = false): ByteArray {
+        val picture = Bitmap.createBitmap(480,288,Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = Canvas(picture)
+            canvas.drawColor(Color.rgb(155,168,135))
+            val p = Paint()
+            for (i in 0..11) for (j in 0..7) if ((i+j)%2 == 0)
+                canvas.drawCircle(20f + i*40,18f + j*36,3f,p)
+            if (end) {
+                p.color = Color.RED
+                canvas.drawRect(45f,43f,75f,77f,p)
+                p.color = Color.WHITE
+                canvas.drawCircle(95f,60f,13f,p)
+            } else {
+                p.color = Color.YELLOW
+                canvas.drawCircle(78f,60f,19f,p)
+                p.color = Color.BLUE
+                canvas.drawRect(73f,46f,86f,66f,p)
+            }
+            if (variant) canvas.drawRect(307f,216f,324f,239f,p)
+            else {
+                store.snapshot(script,if (end) "finished.png" else target.image,picture.cropPng(crop))
+                store.snapshot(script,if (end) target.after else target.before,picture.cropPng(frame))
+            }
+            return picture.cropPng(frame)
+        } finally { picture.recycle() }
+    }
+
+    @Test fun findsPreexistingCompletionAndTestsBothNestedBranchesWithoutWritingResults() = runBlocking {
+        val wrong = target.copy(outcome=Outcome(image="button.png",region=area,threshold=.97f))
+        val conditional = Step("分支",Kind.IF,before=target.before,image=target.image,otherwiseImage="finished.png",
+            region=area,threshold=.97f,yes=listOf(Step("循环",Kind.LOOP,count=5,yes=listOf(target))),
+            no=listOf(wrong))
+        val script = Script(game,"模拟",listOf(conditional))
+        save(script,false)
+        save(script,true)
+        store.save(script)
+        val report = OfflineSimulation(script,store,app.vision).run()
+        assertEquals(4,report.rows.size)
+        assertEquals(true,report.rows.first().source.side)
+        assertEquals(SimulationStatus.CONTROL,report.rows[1].status)
+        assertEquals(SimulationStatus.MATCH,report.rows[2].status)
+        assertEquals(SimulationStatus.FAILED,report.rows.last().status)
+        assertTrue(report.rows.last().source.detail.contains("点击前"))
+        assertEquals(script,store.scripts().single())
+        assertFalse(store.file(script,"history.txt").exists())
+    }
+
+    @Test fun deduplicatesWitnessesAndDoesNotScoreFailureAsProof() = runBlocking {
+        val script = Script(game,"历史",listOf(target))
+        save(script,false)
+        save(script,true)
+        store.save(script)
+        val good = save(script,false,true)
+        store.reviewSamples.remember(script,target,listOf(good,good))
+        store.failure(script,1,"模拟用例",save(script,true,true))
+        val report = OfflineSimulation(script,store,app.vision).run()
+        assertEquals(1,report.tested)
+        assertEquals(1,report.passed)
+        assertEquals(1,report.incidents)
+        assertEquals(SimulationStatus.CHECK,report.rows.single().status)
+    }
+
+    @Test fun clearerLateFrameIsOfferedButDoesNotRewriteTheWrongPrimaryResult() = runBlocking {
+        val changed = target.copy(after="after-0-300.jpg",frames=listOf(target.after))
+        val script = Script(game,"卡顿",listOf(changed))
+        val prior = save(script,false)
+        save(script,true)
+        store.snapshot(script,changed.after,prior)
+        store.save(script)
+        val row = OfflineSimulation(script,store,app.vision).run().rows.single()
+        assertEquals(SimulationStatus.MATCH,row.source.status)
+        assertEquals(SimulationStatus.FAILED,row.result?.status)
+        assertTrue(row.notes.any { "关键帧" in it })
+        assertEquals(changed,store.scripts().single().steps.single())
+    }
+
+    @Test fun cancellationStopsAtFrameBoundaryAndAllowsFreshInspection() = runBlocking {
+        val script = Script(game,"中止",listOf(target,target.copy(before="missing.jpg")))
+        save(script,false)
+        save(script,true)
+        store.save(script)
+        val sim = OfflineSimulation(script,store,app.vision)
+        val visited = mutableListOf<Int>()
+        val task = launch {
+            sim.run { count,_,_ ->
+                visited += count
+                cancel()
+            }
+        }
+        task.join()
+        assertTrue(task.isCancelled)
+        assertEquals(listOf(1),visited)
+        val report = sim.run()
+        assertEquals(SimulationStatus.MATCH,report.rows.first().status)
+        assertEquals(SimulationStatus.FAILED,report.rows.last().status)
+    }
+}

@@ -230,6 +230,23 @@ class EditorSmokeTest {
         }
     }
 
+    @Test fun simulationStaysOfflineAndReturnsAfterOpeningAStep() {
+        val script = Script(Game("example.simulation.editor","Demo"),"模拟检查",
+            listOf(Step("等待示例",Kind.WAIT_TEXT,text="Menu")))
+        withScript(script) {
+            node("重新分析、历史与更多",scroll=true)
+            node("模拟运行与历史回测",scroll=true)
+            node("脚本健康报告",false)
+            node("编辑这一步",scroll=true)
+            node("取消")
+            node("重新模拟")
+            node("脚本健康报告",false)
+            node("关闭")
+            check(app.screen=="编辑" && app.editing==script && !app.active)
+            check(!app.store.file(script,"history.txt").exists())
+        }
+    }
+
     @Test fun saveNextMovesBetweenBranchesAndBackToThePendingList() {
         val step = Step("子按钮", Kind.TAP_TEXT, x = 70, y = 45, text = "Go",
             outcome = Outcome(text = "Inbox"), reviewHint = ReviewHint("检查此处"))
