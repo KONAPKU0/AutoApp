@@ -904,6 +904,7 @@ class AutoApp : Application() {
         val run = tracker?.run
         lateinit var p: Player
         p = Player(requireNotNull(link.device),vision,store,
+            versionFor = { pkg -> installedVersion(pkg) },
             adaptIcons = assistant.options.mask && assistant.options.adaptIcons,
             onProgress = { round,step,name ->
             tracker?.step(step)

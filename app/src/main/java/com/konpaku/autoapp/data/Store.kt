@@ -14,6 +14,8 @@ class Store(internal val root: File) {
     private val scripts = File(root, "scripts")
     private val plans = File(root, "flows")
     internal val reviewSamples = ReviewSamples()
+    internal fun stabilityFile(script: Script) = File(dir(script.id), "stability.json")
+    internal fun saveStability(script: Script, bytes: ByteArray) = write(stabilityFile(script), bytes)
     private val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
 
     private fun dir(id: String): File {

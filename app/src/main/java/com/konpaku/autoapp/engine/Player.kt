@@ -17,6 +17,8 @@ import com.konpaku.autoapp.data.PopupRule
 import com.konpaku.autoapp.data.compatibleWith
 import com.konpaku.autoapp.data.Enhancement
 import com.konpaku.autoapp.data.rememberIcon
+import com.konpaku.autoapp.data.AttemptResult
+import com.konpaku.autoapp.data.Stability
 import com.konpaku.autoapp.device.IGameDevice
 import com.konpaku.autoapp.vision.Label
 import com.konpaku.autoapp.vision.Vision
@@ -41,11 +43,29 @@ class Player(
     private val skipMaintenance: Boolean = false,
     private val shouldRun: (Int) -> Boolean = { true },
     private val adaptIcons: Boolean = true,
+    private val versionFor: ((String) -> Long)? = null,
     private val onResult: (segment: Int, verified: Boolean, failure: String, step: Int, file: String, acted: Boolean) -> Unit =
         { _, _, _, _, _, _ -> },
 ) {
     private class Miss(message: String, val absent: Boolean = false) : Exception(message)
     private class SkipSteps(val additional: Int) : Exception()
+    private var currentBook: Pair<Script,Stability>? = null
+    private fun book(script: Script, step: Step): Stability? {
+        val version = versionFor ?: return null
+        if (debugging || trialRun || auxiliary ||
+            step.kind in setOf(Kind.LOOP,Kind.IF,Kind.STOP)) return null
+        currentBook?.takeIf { it.first === script }?.let { return it.second }
+        return runCatching { Stability(store,script,version(script.game.pkg)) }
+            .getOrNull()?.also { currentBook = script to it }
+    }
+
+    private fun pace(script: Script, step: Step, result: Boolean): ObservationPace {
+        val stats = book(script,step)
+        val typical = if (stats != null && vision.adaptivePoll) runCatching {
+            stats.track(step).typical(stats.version,result)
+        }.getOrDefault(0L) else 0L
+        return ObservationPace(typical)
+    }
     private class SkipScript(val reason: String, val viaHome: Boolean) : Exception()
     internal var skippedByRule = false
         private set
@@ -541,6 +561,7 @@ class Player(
         val calibration: Enhancement? = null,
     ) {
         val watch = OutcomeWatch(SystemClock.uptimeMillis(), reference != null)
+        var interrupted = false
     }
 
     /** Keep the pending action outside the pause/resume loop. Once dispatched, a timeout, manual
@@ -550,6 +571,17 @@ class Player(
     ): Hit {
         val result = if (step.verifyResult) step.resultMarker(next?.let(::observation)) else null
         var sent: Target? = null
+        val stats = book(script,step)
+        val start = SystemClock.uptimeMillis()
+        var locatedAt = 0L
+        var recorded = false
+        fun mark(status: AttemptResult) {
+            if (stats == null || recorded || sent?.interrupted == true || gate.state != State.RUNNING) return
+            recorded = true
+            val now = SystemClock.uptimeMillis()
+            val found = if (locatedAt == 0L) now else locatedAt
+            runCatching { stats.record(step,status,found-start,now-found) }
+        }
         try {
             while (true) {
                 awaitRunning(sent)
@@ -570,6 +602,7 @@ class Player(
                     val previous = sent
                     if (previous != null) {
                         confirm(script, matcher, step, next, requireNotNull(result), previous, progress)
+                        mark(AttemptResult.VERIFIED)
                         previous.iconSample?.let { sample ->
                             // A failed save must never result in dispatching this tap a second time.
                             runCatching { store.rememberIcon(script, step, sample, previous.calibration) }
@@ -578,6 +611,9 @@ class Player(
                         return previous.hit
                     }
                     val target = locate(script, matcher, step, inject, result, progress)
+                    locatedAt = SystemClock.uptimeMillis()
+                    if (!inject || !target.hit.positive)
+                        mark(if (target.hit.positive) AttemptResult.VERIFIED else AttemptResult.OPTIONAL)
                     if (!inject || !target.hit.positive) return target.hit
                     if (result != null) sent = target
                     if (!auxiliary) {
@@ -594,6 +630,7 @@ class Player(
                 } catch (e: Finished) {
                     throw e
                 } catch (_: Interrupted) {
+                    recorded = true
                     sent?.iconSample = null
                     sent?.watch?.suspendRetries()
                     if (debug?.point?.dispatched == false) {
@@ -605,6 +642,7 @@ class Player(
                     sent?.watch?.suspendRetries()
                     release()
                     if (auxiliary) throw e
+                    if (e !is Miss) recorded = true
                     var reason = "${step.name} · ${e.message ?: "服务已断开"}"
                     val targetMiss = !trialRun && e is Miss && sent == null && gate.state == State.RUNNING
                     if (targetMiss && step.lostJump) reason += "，原跳转目标已失效，请重新设置超时处理"
@@ -618,6 +656,7 @@ class Player(
                             viaHome && !assist.ready -> reason += "，请先在预览中设为主页"
                             viaHome && risky && !confirmed -> reason += "，未确认前一步结果，无法自动返回主页"
                             else -> {
+                                mark(AttemptResult.OPTIONAL)
                                 pausedPoint = null
                                 failureImage = ""
                                 lastFailure = ""
@@ -634,6 +673,7 @@ class Player(
                             }
                         }
                     }
+                    if (e is Miss) mark(if (sent == null) AttemptResult.TARGET_MISS else AttemptResult.RESULT_MISS)
                     saveFailure(script,reason,e is ManualScreen)
                     if (skipMaintenance && e is ManualScreen && e.maintenance && !acted && sent == null)
                         throw Finished("维护跳过 · $reason")
@@ -676,7 +716,7 @@ class Player(
         script: Script, matcher: FrameMatcher, step: Step, inject: Boolean,
         result: Outcome?, progress: (String) -> Unit,
     ): Target {
-        val cadence = ObservationPace()
+        val cadence = pace(script,step,result = false)
         val deadline = SystemClock.uptimeMillis() + step.timeoutMs
         var loadingUntil = 0L
         val stableObservation = if (!inject && step.stableObservation) StableObservation() else null
@@ -828,7 +868,7 @@ class Player(
         sent: Target, progress: (String) -> Unit,
     ) {
         val watch = sent.watch
-        val cadence = ObservationPace()
+        val cadence = pace(script,step,result = true)
         val timeout = if (step.outcome == null) maxOf(step.timeoutMs, next?.timeoutMs ?: 0L) else step.timeoutMs
         val deadline = SystemClock.uptimeMillis() + timeout
         var loadingUntil = 0L
@@ -974,6 +1014,7 @@ class Player(
                 }
                 State.STOPPED -> throw Finished("已停止")
                 State.PAUSING -> {
+                    sent?.interrupted = true
                     sent?.iconSample = null
                     sent?.watch?.suspendRetries()
                     release()

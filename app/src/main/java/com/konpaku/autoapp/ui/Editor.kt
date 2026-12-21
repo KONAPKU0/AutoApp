@@ -186,6 +186,9 @@ fun Editor(host: AutoApp, script: Script) {
                         }
                         if (tools) {
                             HorizontalDivider()
+                            OutlinedButton(enabled = ready, onClick = { dialog = "stability" }, modifier = Modifier.fillMaxWidth()) {
+                                Text("运行稳定性与更新检查")
+                            }
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 TextButton(onClick = { dialog = "analyze" }, enabled = ready) { Text("重新分析") }
                                 TextButton(onClick = { dialog = "history" }, enabled = ready) { Text("历史版本") }
@@ -390,6 +393,8 @@ fun Editor(host: AutoApp, script: Script) {
                 }) { Text("删除") } })
         }
         "history", "undo" -> Versions(host, script, dialog == "undo", dismiss)
+        "stability" -> StabilityDialog(host, script, dismiss, edit = { openAt(it,false) },
+            inspect = { batch = it.toIntArray(); dialog = ""; reviewing = true })
         "replace", "condition" -> EditRange(host, script, index, dialog == "condition", dismiss)
         "from" -> AlertDialog(onDismissRequest = dismiss, title = { Text("从第 ${index + 1} 步开始") },
             text = { Text("请先将游戏切到该步骤的起始页面。将实际执行从此处到结尾的已启用步骤。") },

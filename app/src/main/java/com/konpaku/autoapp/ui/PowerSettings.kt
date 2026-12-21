@@ -26,7 +26,7 @@ internal fun PowerSettings(host: AutoApp) {
     var adaptive by remember { mutableStateOf(prefs.getBoolean(ADAPTIVE_POLL,true)) }
     var alerts by remember { mutableStateOf(prefs.getBoolean(POWER_ALERTS,true)) }
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Text("长时间等待时降低识别频率",Modifier.weight(1f))
+        Text("按历史用时和加载状态调整识别频率",Modifier.weight(1f))
         Switch(adaptive,{
             adaptive=it
             prefs.edit().putBoolean(ADAPTIVE_POLL,it).apply()

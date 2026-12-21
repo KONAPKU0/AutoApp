@@ -110,10 +110,14 @@ class IconPlaybackTest {
     }
 
     @Test fun freshFrameUsesMaskedLocationAndOriginalOffset() = fixture(5) { device, actual ->
-        val player = Player(device,vision,store,onPause = { error(it) },adaptIcons = false)
+        val player = Player(device,vision,store,onPause = { error(it) },adaptIcons = false,versionFor = { 7L })
         assertEquals("已完成 1 轮",player.play(actual))
         assertEquals(listOf(156 to 137),device.touches)
         assertTrue(store.iconSamples(actual,actual.steps.single()).isEmpty())
+        val track = Stability(store,actual,7L).track(actual.steps.single())
+        assertEquals(1,track.passed)
+        assertTrue(track.outdated(8L))
+        assertTrue(track.samples.single().confirm > 0)
     }
 
     @Test fun reviewChecksIndependentFramesAndCanApplyOnlyTheVerifiedMask() = fixture(0) { device, actual ->

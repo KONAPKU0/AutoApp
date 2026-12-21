@@ -6,6 +6,12 @@ AutoApp records and replays Android game routines on a virtual display. Record s
 
 **Android 10+ · ARM64 · Requires [Shizuku](https://shizuku.rikka.app/) · Simplified Chinese interface**
 
+## 2.7 · Playback stability
+
+Choose **重新分析、历史与更多 → 运行稳定性与更新检查** to review the last 20 observations per tap or wait, including children. Target and result timeouts are counted separately. Optional skips do not affect the pass rate. Inspect a step to edit its rule or see guidance about verified local samples. You can retest steps affected by failures or a changed game version. Retests use saved screenshots. Use the live display to check the updated game.
+
+After at least three consecutive verified runs on the same game version, adaptive polling uses the median of up to seven recent successes. The first check is immediate. Your timeout, skip and result rules still apply. Turn adaptive polling off in power settings or clear a script's statistics in the stability view. Rule and position changes use separate histories.
+
 ## 2.6 · Multiple templates and nearby text
 
 Select **图片** for a tap or wait, draw the primary template and choose **添加同位置模板** to add up to three appearances from the same page. All share the crop size, mask, threshold and tap offset. Choose **关联附近文字** to pair an icon with a distinctive label or row title. Both must match within 16 pixels of their recorded relative positions. Conflicting locations pause playback.
