@@ -60,6 +60,7 @@ fun Editor(host: AutoApp, script: Script) {
     var dialog by rememberSaveable(script.id) { mutableStateOf("") }
     var reviewing by rememberSaveable(script.id) { mutableStateOf(false) }
     var simulating by rememberSaveable(script.id) { mutableStateOf(false) }
+    var finding by rememberSaveable(script.id) { mutableStateOf(false) }
     var batch by rememberSaveable(script.id) { mutableStateOf<IntArray?>(null) }
     var bulkSelection by rememberSaveable(script.id) { mutableStateOf<IntArray?>(null) }
     var location by rememberSaveable(script.id) { mutableStateOf<StepAddress?>(null) }
@@ -181,6 +182,14 @@ fun Editor(host: AutoApp, script: Script) {
                                 Text(if (pending.isEmpty()) "集中检查" else "集中检查 · 待办 ${pending.size}")
                             }
                             FilledTonalButton(onClick = { dialog = "debug" }, enabled = ready) { Text("断点调试") }
+                        }
+                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(enabled=ready,onClick={finding=true},modifier=Modifier.weight(1f)) {
+                                Text("找步骤")
+                            }
+                            OutlinedButton(enabled=ready,onClick={simulating=true},modifier=Modifier.weight(1f)) {
+                                Text("离线试跑")
+                            }
                         }
                         TextButton(modifier = Modifier.fillMaxWidth(), onClick = { tools = !tools }) {
                             Text(if (tools) "收起工具" else "重新分析、历史与更多")
@@ -329,6 +338,7 @@ fun Editor(host: AutoApp, script: Script) {
             host.screen = "编排流程"
         }
     }, edit = ::openAt, update = ::update)
+    if (finding) StepFinder(script,ready,{ finding=false }) { openAt(it,false) }
     if (!ready) return
     val dismiss = { dialog = "" }
     when (dialog) {

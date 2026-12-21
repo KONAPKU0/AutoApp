@@ -104,6 +104,7 @@ private fun PreviewControls(host: AutoApp, onRotate:(Boolean)->Unit) {
     var drag by remember { mutableFloatStateOf(0f) }
     val paused = host.paused
     val recording = host.recorder != null
+    var flagged by remember(host.recorder,host.steps) { mutableStateOf("") }
     val insertion = host.canInsert
     var liveEdit by remember(paused) { mutableStateOf<com.konpaku.autoapp.engine.InsertionPoint?>(null) }
     var keepEdit by remember(paused) { mutableStateOf(false) }
@@ -179,6 +180,12 @@ private fun PreviewControls(host: AutoApp, onRotate:(Boolean)->Unit) {
                     if (point != null) Control("调试",{debugOpen=true})
                     else if (debugPlayer == null && paused && !recording && host.player?.lastFailure?.isNotBlank()==true)
                         Control("诊断",{review=true})
+                    if (recording && !host.inserting && host.steps > 0) {
+                        Control(flagged.ifEmpty { "标记上一步" }, {
+                            val n=host.recorder?.flagLastTap() ?: 0
+                            flagged=if (n>0) "已标记第 ${n} 步" else "仅支持点击"
+                        })
+                    }
                     Control(if(paused) "继续" else "暂停", { host.togglePause(); expanded = !paused })
                     if (insertion != null) {
                         Control("修复",{ liveEdit=insertion })

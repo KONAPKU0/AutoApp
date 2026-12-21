@@ -839,6 +839,7 @@ class Player(
                         attempt < script.recovery.limit && script.steps.getOrNull(currentStep-1) === step) {
                         val point = journal?.read(script)
                         if (point != null && point.next == currentStep-1 && point.round == currentRound) {
+                            if (targetMiss) mark(AttemptResult.TARGET_MISS)
                             recovering = point
                             restartRequested = true
                             continue

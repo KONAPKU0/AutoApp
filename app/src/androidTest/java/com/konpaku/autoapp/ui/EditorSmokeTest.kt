@@ -247,6 +247,23 @@ class EditorSmokeTest {
         }
     }
 
+    @Test fun findAndReturnToANestedPendingStep() {
+        val child=Step("待看入口",Kind.TAP_TEXT,text="Open",x=55,y=45,outcome=Outcome("Opened"),
+            reviewHint=ReviewHint("标记"))
+        val script=Script(Game("example.find","Demo"),"查找",listOf(
+            Step("条件",Kind.IF,text="Menu",otherwiseText="Other",yes=listOf(child))))
+        withScript(script) {
+            node("找步骤",scroll=true)
+            node("待处理")
+            node("待看入口",false)
+            node("编辑")
+            node("取消")
+            node("待看入口",false)
+            node("完成")
+            check(app.screen=="编辑" && app.editing==script && !app.active)
+        }
+    }
+
     @Test fun saveNextMovesBetweenBranchesAndBackToThePendingList() {
         val step = Step("子按钮", Kind.TAP_TEXT, x = 70, y = 45, text = "Go",
             outcome = Outcome(text = "Inbox"), reviewHint = ReviewHint("检查此处"))

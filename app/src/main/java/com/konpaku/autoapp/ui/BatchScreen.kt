@@ -120,7 +120,7 @@ fun BatchScreen(host: AutoApp, initialCheck: TaskRecord? = null, onReport: (() -
                             modifier = Modifier.fillMaxWidth())
                         Text("失败 $errors 项  ·  待核实 $uncertain 项  ·  已选 ${selected.size} 个流程",
                             style = MaterialTheme.typography.bodyMedium)
-                        Text("按顺序逐个运行。「继续未完成」跳过当前日或周内已验证的任务。",
+                        Text("一次只运行一个游戏。先释放当前虚拟屏，再启动下一款。「继续未完成」跳过当前日或周内已验证的任务。",
                             style = MaterialTheme.typography.bodySmall)
                     }
                 }

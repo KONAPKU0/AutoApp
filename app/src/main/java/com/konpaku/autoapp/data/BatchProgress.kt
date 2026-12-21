@@ -7,6 +7,8 @@ internal class BatchProgress(val ledger: DailyLedger, val run: BatchRun) {
     private var open = false
     var verified = 0
         private set
+    var completedTasks = 0
+        private set
     var review = 0
         private set
     var failed = 0
@@ -68,8 +70,11 @@ internal class BatchProgress(val ledger: DailyLedger, val run: BatchRun) {
                     else -> TaskDetail.AUTOMATIC
                 }
                 ledger.mark(run,index,TaskState.VERIFIED,step=step,detail=source,optionalSteps=optionalSteps)
-                if (source == TaskDetail.ASSISTED) assisted++
-                if (source == TaskDetail.CONDITION) satisfied++
+                if (run.items[index].part != null) {
+                    completedTasks++
+                    if (source == TaskDetail.ASSISTED) assisted++
+                    if (source == TaskDetail.CONDITION) satisfied++
+                }
                 verified++
             }
             skippedByRule && !acted -> {
@@ -97,7 +102,7 @@ internal class BatchProgress(val ledger: DailyLedger, val run: BatchRun) {
             open = false
         } else end(current,false,reason,0,image,!safeFailure)
     }
-    fun summary(): String = listOfNotNull("已验证 $verified 项",
+    fun summary(): String = listOfNotNull("已验证 $completedTasks 项",
         if (assisted>0) "人工协助 $assisted 项" else null,
         if (satisfied>0) "条件已满足 $satisfied 项" else null,
         if (skipped>0) "超时跳过 $skipped 项" else null,

@@ -998,7 +998,7 @@ class AutoApp : Application() {
                         }
                         val interrupted = result.startsWith("已停止") || result=="脚本已结束"
                         val stats = requireNotNull(tracker)
-                        completed += stats.verified
+                        completed += stats.completedTasks
                         assisted += stats.assisted
                         conditions += stats.satisfied
                         failures += stats.failed

@@ -75,6 +75,25 @@ class RecorderPlaybackTest {
         root.deleteRecursively()
     }
 
+    @Test fun markingATapSurvivesAnalysisWithoutASecondGesture() = runBlocking {
+        withTimeout(30_000) {
+            device.jpg = render(true)
+            val recorder=Recorder(game,device,store)
+            recorder.start()
+            assertEquals(0,recorder.flagLastTap())
+            while(device.frames.get()<2) delay(30)
+            recorder.touch(0,x,y,0)
+            delay(60)
+            recorder.touch(1,x,y,0)
+            assertEquals(1,recorder.flagLastTap())
+            assertEquals(1,recorder.flagLastTap())
+            val raw=recorder.finish("标记")
+            val analyzed=Analyzer(vision,store).analyze(raw)
+            assertTrue(analyzed.steps.single().reviewHint!=null)
+            assertEquals(raw,store.raw(raw))
+        }
+    }
+
     @Test fun captureAnalyzeBranchRepeatAndStop() = runBlocking {
         withTimeout(60_000) {
             device.jpg = render(true)

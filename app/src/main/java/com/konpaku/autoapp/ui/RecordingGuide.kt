@@ -33,6 +33,7 @@ internal fun RecordingGuide(host: AutoApp, close: () -> Unit, preview: (() -> Un
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("一次演示一件事。日常建议从主页开始，做完回到主页。多个脚本可在「流程」中排序。")
                 Text("等页面加载完成再操作。轻点右侧浮标，可以开始、暂停、继续和结束录制。")
+                Text("对刚才的点击没把握时，用「标记上一步」。录完后会在集中检查里列出。")
                 Text("操作前后的画面会保存在手机里。登录、支付和查看私人消息前请暂停录制。",
                     color = MaterialTheme.colorScheme.error)
                 Text(if (host.assistant.postEnabled) "已开启 AI 辅助。录制中仅本地分析。录后按设置发送允许的文字或截图给 DeepSeek。"

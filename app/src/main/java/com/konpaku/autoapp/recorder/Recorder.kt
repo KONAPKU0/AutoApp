@@ -59,6 +59,14 @@ class Recorder(
     @Volatile private var finishing = false
     val size: Int get() = synchronized(this) { steps.size }
 
+    @Synchronized fun flagLastTap(): Int {
+        val step = steps.lastOrNull() ?: return 0
+        if (step.kind != Kind.TAP) return 0
+        steps[steps.lastIndex] = step.copy(reviewHint = step.reviewHint ?:
+            com.konpaku.autoapp.data.ReviewHint("录制时标记了这次点击，请核对目标和结果"))
+        return steps.size
+    }
+
     @Synchronized
     fun start() {
         check(sampler == null)
