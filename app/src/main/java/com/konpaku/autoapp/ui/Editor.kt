@@ -143,6 +143,7 @@ fun Editor(host: AutoApp, script: Script) {
             contentPadding = PaddingValues(horizontal = 18.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            if (ready) item { ProgressPanel(host,script) }
             if (host.recentRecordingId == script.id && ready) item {
                 RecordingSaved(script.steps.size) { host.recentRecordingId = null }
             }

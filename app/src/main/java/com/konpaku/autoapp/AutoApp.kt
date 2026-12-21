@@ -11,6 +11,10 @@ import com.konpaku.autoapp.engine.Player
 import com.konpaku.autoapp.engine.DebugPoint
 import com.konpaku.autoapp.engine.RepairSession
 import com.konpaku.autoapp.engine.TemplateCorrection
+import com.konpaku.autoapp.engine.InsertionPoint
+import com.konpaku.autoapp.engine.ProgressJournal
+import com.konpaku.autoapp.engine.VerifiedProgress
+import com.konpaku.autoapp.engine.prepare
 import com.konpaku.autoapp.engine.startingAt
 import com.konpaku.autoapp.engine.learnState
 import com.konpaku.autoapp.recorder.Analyzer
@@ -69,6 +73,10 @@ class AutoApp : Application() {
     var paused by mutableStateOf(false)
     var steps by mutableIntStateOf(0)
     var recorder by mutableStateOf<Recorder?>(null)
+    private var supplement by mutableStateOf<InsertionPoint?>(null)
+    internal val inserting get() = supplement != null
+    internal val canInsert get() = player?.insertionPoint?.takeIf { paused && !switching && busy.isBlank() &&
+        recorder == null && it.script === inProgress && repairs.baseline(it.script) == it.script }
     var player by mutableStateOf<Player?>(null)
     var inProgress by mutableStateOf<Script?>(null, referentialEqualityPolicy())
     private var repairs = RepairSession()
@@ -84,7 +92,7 @@ class AutoApp : Application() {
     fun enterIdle() {
         if (canIdle) idle.enter(inProgress != null,game != null,recorder != null,paused)
     }
-    val canTouch get() = !switching && busy.isBlank() && (inProgress == null || paused) && game != null
+    val canTouch get() = !switching && busy.isBlank() && (inProgress == null || paused || inserting) && game != null
 
     override fun onCreate() {
         super.onCreate()
@@ -396,6 +404,23 @@ class AutoApp : Application() {
 
     internal fun checkpointSource(script: Script) = repairs.baseline(script)
 
+    internal fun journal() = ProgressJournal(store) { ledger.dateFor(it).toString() }
+    internal fun resumeProgress(script: Script, point: VerifiedProgress) {
+        if (active || busy.isNotBlank()) return
+        val remote = link.device ?: return
+        val display = displayId
+        task("核对断点与下一步") {
+            cancelTouch()
+            withContext(input) { /* Drain queued gestures. */ }
+            withContext(Dispatchers.IO) {
+                check(journal().read(script) == point) { "断点已过期，请重新运行" }
+            }
+            check(!active && game == script.game && display > 0 && displayId == display && remote === link.device)
+            launchQueue(listOf(script to point.rounds),null,emptyList(),false,null,null,
+                expectedDisplay = display, resume = point)
+        }
+    }
+
     private fun beginService() {
         startForegroundService(Intent(this,RunService::class.java))
     }
@@ -405,10 +430,11 @@ class AutoApp : Application() {
         cancelTouch()
         val draft = recorder
         recorder = null
+        supplement = null
         editCapture = null
         draft?.pause()
         cancelBatch = true
-        player?.stop()
+        player?.disconnected()
         game = null
         surface = null
         displayId = -1
@@ -488,10 +514,15 @@ class AutoApp : Application() {
         val remote = link.device ?: return
         val epoch = inputEpoch.get()
         val current = recorder
+        val retire = action == 0 && inProgress != null && paused && current == null
         current?.touch(action,x,y,id)
         if (current != null) steps = current.size
         ui.launch(input) {
             if(epoch != inputEpoch.get()) return@launch
+            if (retire && runCatching { journal().invalidate() }.isFailure) {
+                withContext(Dispatchers.Main) { notice = "断点无法清除，请先停止脚本" }
+                return@launch
+            }
             val ok = runCatching { remote.touch(action,x,y,id) }.getOrDefault(false)
             if(!ok && action == 0) withContext(Dispatchers.Main) {
                 if (current != null && current === recorder && !paused) togglePause()
@@ -510,26 +541,67 @@ class AutoApp : Application() {
     fun beginRecording() {
         val g = game ?: return
         if (active) return
+        startRecorder(g)
+    }
+
+    internal fun recordMissing(point: InsertionPoint) {
+        if (canInsert !== point) return
+        val remote = link.device ?: return
+        val display = displayId
+        task("准备现场补录") {
+            cancelTouch()
+            withContext(input) { /* Drain manual input. */ }
+            withContext(Dispatchers.IO) {
+                check(remote.valid(point.script.game.pkg) && store.scripts().singleOrNull {
+                    it.id == point.script.id } == point.script) { "原脚本或虚拟屏已变化" }
+                journal().invalidate()
+            }
+            check(point === player?.insertionPoint && paused && display == displayId &&
+                remote === link.device && point.script === inProgress && !cancelBatch) { "暂停已结束" }
+            supplement = point
+            startRecorder(point.script.game)
+        }
+    }
+
+    private fun startRecorder(g: Game) {
         val remote = link.device ?: return
         idle.dismiss()
         steps = 0
         paused = false
-        status = "正在录制"
-        recorder = Recorder(g,remote,store) { problem ->
+        status = if (inserting) "补录中，回到原目标后结束" else "正在录制"
+        lateinit var current: Recorder
+        current = Recorder(g,remote,store) { problem ->
             ui.launch {
-                if (recorder != null) {
+                if (recorder === current) {
                     paused = true
                     status = problem
                     notice = problem
                     service?.update()
                 }
             }
-        }.also { it.assist(vision, assistant.options); it.start() }
+        }
+        recorder = current
+        current.assist(vision,assistant.options)
+        current.start()
         service?.update()
     }
 
     fun togglePause() {
         if (savingDebugEdit || !active || switching || (player == null && recorder == null)) return
+        if (inserting) {
+            val r = recorder ?: return
+            if (paused) {
+                cancelTouch()
+                r.resume()
+                status = "正在补录"
+            } else {
+                r.pause()
+                status = "补录已暂停"
+            }
+            paused = !paused
+            service?.update()
+            return
+        }
         val p = player
         val r = recorder
         switching = true
@@ -557,7 +629,68 @@ class AutoApp : Application() {
         }
     }
 
+    internal fun finishSupplement(optional: Boolean, saveOnly: Boolean = false) {
+        val point = supplement ?: return
+        val r = recorder ?: return
+        val p = player ?: return
+        val remote = link.device ?: return
+        val display = displayId
+        val session = repairs
+        fun current() = paused && !cancelBatch && !switching && p === player && point === p.insertionPoint &&
+            inProgress === point.script && display > 0 && displayId == display && remote === link.device && session === repairs
+        task("核对补录与现场") {
+            savingDebugEdit = true
+            val source = point.script
+            cancelTouch()
+            recorder = null
+            supplement = null
+            paused = true
+            status = "原任务仍暂停 · 第 ${point.index+1} 步"
+            service?.update()
+            try {
+                withContext(input) { /* Wait for touch release. */ }
+                val raw = r.finish("现场补录 · ${source.name.take(40)}")
+                if (raw.steps.isEmpty()) {
+                    status = "未录到操作，原任务仍暂停"
+                    return@task
+                }
+                withContext(Dispatchers.IO) { store.save(raw) }
+                status = "补录已独立保存 · 原任务仍暂停"
+                if (saveOnly) return@task
+                val updated = withContext(Dispatchers.IO) {
+                    val analyzed = Analyzer(vision, store, assistant.options.mask).analyze(raw,r.iconSamples)
+                    point.prepare(analyzed,optional,store,vision,remote)
+                }
+                check(current()) { "暂停位置已变化" }
+                withContext(Dispatchers.IO) {
+                    synchronized(store) {
+                        check(store.scripts().singleOrNull { it.id == source.id } == source) { "原脚本已变更" }
+                        store.save(updated)
+                    }
+                    runCatching { store.delete(raw) }
+                }
+                session.saved(source, updated)
+                edits.record(source,updated)
+                if (editing?.id == source.id) editing = updated
+                check(current()) { "已保存补录，任务已结束" }
+                p.applyInsertion(point,updated)
+                inProgress = updated
+                notice = "已插入 ${raw.steps.size} 步，本轮不重复刚才的操作"
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                if (p === player) status = status + " · " + (e.message ?: "补录未能合并")
+                throw e
+            } finally {
+                savingDebugEdit = false
+                refresh()
+                service?.update()
+            }
+            togglePause()
+        }
+    }
+
     fun finishRecording() {
+        if (inserting) { finishSupplement(false,true); return }
         val r = recorder ?: return
         val edit = editCapture
         val target = addRecordingAsLaunch
@@ -738,7 +871,8 @@ class AutoApp : Application() {
 
     private suspend fun launchQueue(single: List<Pair<Script, Int>>, trial: Int?, runs: List<BatchRun>,
                                     managed: Boolean, source: Script?, alarm: AlarmTicket?, expectedDisplay: Int? = null,
-                                    append: EditCapture? = null, debug: DebugRequest? = null) {
+                                    append: EditCapture? = null, debug: DebugRequest? = null,
+                                    resume: VerifiedProgress? = null) {
             if (runs.isNotEmpty()) ledger.validate(runs, flows, scripts, managed)
             val all = if (runs.isEmpty()) single else runs.flatMap { it.queue }
             for ((s, n) in all) com.konpaku.autoapp.engine.checkScript(s,n,trial)
@@ -772,7 +906,7 @@ class AutoApp : Application() {
                     for (n in 0 until count) {
                         if (cancelBatch) break
                         val run = runs.getOrNull(n)
-                        if (alarm != null && run != null) ledger.checkScheduledDay(run)
+                        if (managed && run != null && run.mode == BatchMode.REMAINING) ledger.checkScheduledDay(run)
                         val queue = run?.queue ?: single
                         val s = queue.first().first
                         if (s.game.pkg in skippedGames) {
@@ -810,7 +944,7 @@ class AutoApp : Application() {
                             continue
                         }
                         if (cancelBatch) break
-                        val result = runGame(queue,trial,tracker,prefix,managed,alarm != null,debug)
+                        val result = runGame(queue,trial,tracker,prefix,managed,alarm != null,debug,resume)
                         if (run == null) {
                             status = result
                             if (append != null && !cancelBatch && result.startsWith("已完成 1 轮") && game == append.script.game) {
@@ -961,7 +1095,7 @@ class AutoApp : Application() {
     private var endpointVerified = false
     private suspend fun runGame(
         queue: List<Pair<Script,Int>>, trial: Int?, tracker: BatchProgress?, prefix: String, managed: Boolean,
-        scheduled: Boolean, debug: DebugRequest?
+        scheduled: Boolean, debug: DebugRequest?, resume: VerifiedProgress?
     ): String {
         var rounds = queue.first().second
         var position = prefix
@@ -985,13 +1119,21 @@ class AutoApp : Application() {
             service?.update()
         } }, relaunch = { restart(it) }, skipMaintenance = managed && run?.skipGameOnError == true,
             shouldRun = { i ->
-                if (scheduled && run != null) ledger.checkScheduledDay(run)
+                if (managed && run != null && run.mode == BatchMode.REMAINING) ledger.checkScheduledDay(run)
                 tracker?.mayBegin(i) != false
             },
             onResult = { i,ok,reason,step,image,acted -> tracker?.end(i,ok,reason,step,image,acted,p.skippedByRule) })
         queue.forEach { (script,_) ->
             val saved = repairs.baseline(script)
             if (script !== saved) p.learnForResume(script,saved)
+        }
+        val plans = flows.toList()
+        p.trackProgress({ ledger.dateFor(it).toString() }, resume) { script, point ->
+            val record = checkNotNull(point.queueRecord(script, ledger.snapshot.value, plans)) {
+                "该托管任务已核实或流程已改变，请检查当前进度"
+            }
+            // Use the same single-use token as the report's recovery action.
+            store.claimResume(script,record)
         }
         player=p
         var result = "意外中断"
@@ -1000,10 +1142,11 @@ class AutoApp : Application() {
                 else if (tracker == null) p.play(queue.first().first,rounds,trial) else
                 p.playQueue(queue) { i,script,repeatCount ->
                     tracker.begin(i,script,repeatCount)
+                    val live = p.scheduledVersion(script)
                     ui.launch {
                         position = prefix+"${i+1}/${queue.size} ${script.name} · "
                         rounds = repeatCount
-                        inProgress=script
+                        inProgress=live
                     }
                 }
             return result
@@ -1020,7 +1163,11 @@ class AutoApp : Application() {
     fun stopAction() {
         if (preparingAlarm && !active) { alarmCancelled = true; return }
         idle.dismiss()
-        if (recorder != null) { finishRecording(); return }
+        if (recorder != null) {
+            val supplementing = inserting
+            finishRecording()
+            if (!supplementing) return
+        }
         cancelBatch = true
         player?.stop()
         cancelTouch()

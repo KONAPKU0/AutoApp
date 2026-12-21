@@ -46,7 +46,7 @@ fun Preview(host:AutoApp, g:Game, onRotate:(Boolean)->Unit) {
                         override fun surfaceCreated(holder:SurfaceHolder) = host.attach(holder.surface)
                         override fun surfaceChanged(holder:SurfaceHolder,format:Int,w:Int,h:Int) = host.attach(holder.surface)
                         override fun surfaceDestroyed(holder:SurfaceHolder) {
-                            if(host.player==null || host.paused) host.cancelTouch()
+                            if(host.player==null || host.paused || host.inserting) host.cancelTouch()
                             host.attach(null)
                         }
                     })
@@ -104,6 +104,30 @@ private fun PreviewControls(host: AutoApp, onRotate:(Boolean)->Unit) {
     var drag by remember { mutableFloatStateOf(0f) }
     val paused = host.paused
     val recording = host.recorder != null
+    val insertion = host.canInsert
+    var finish by remember(host.inserting) { mutableStateOf(false) }
+    if (finish && host.inserting) {
+        var optional by remember { mutableStateOf(true) }
+        AlertDialog(
+            onDismissRequest = { finish = false },
+            title = { Text("把补录插入暂停步骤之前？") },
+            text = {
+                Column {
+                    Text("请先回到原步骤的目标画面。合并后本轮不会重放刚才的操作，后续轮次会使用新步骤。核对失败时补录独立保存。")
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(optional, onCheckedChange = { optional = it })
+                        Text("以后等 3 秒仍未出现首个目标，就跳过这段补录")
+                    }
+                }
+            },
+            confirmButton = {
+                Button({ finish = false; host.finishSupplement(optional) }) { Text("核对并继续") }
+            },
+            dismissButton = {
+                TextButton({ finish = false; host.finishSupplement(false,saveOnly=true) }) { Text("仅另存，保持暂停") }
+            },
+        )
+    }
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val dot = when {
         paused -> Color(0xffffc569)
@@ -146,7 +170,9 @@ private fun PreviewControls(host: AutoApp, onRotate:(Boolean)->Unit) {
                     else if (debugPlayer == null && paused && !recording && host.player?.lastFailure?.isNotBlank()==true)
                         Control("诊断",{review=true})
                     Control(if(paused) "继续" else "暂停", { host.togglePause(); expanded = !paused })
-                    Control(if(recording) "结束录制" else "停止",host::stopAction,true)
+                    if (insertion != null) Control("补录",{ host.recordMissing(insertion); expanded=false })
+                    if (host.inserting) Control("结束补录",{ finish = true },true)
+                    else Control(if(recording) "结束录制" else "停止",host::stopAction,true)
                 } else {
                     Control("设为主页",host::learnHome)
                     Control("页面库",{ pages = true })

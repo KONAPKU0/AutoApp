@@ -48,6 +48,7 @@ class Player(
         { _, _, _, _, _, _ -> },
 ) {
     private class Miss(message: String, val absent: Boolean = false) : Exception(message)
+    private class GameLeftScreen : IllegalStateException("游戏不在目标虚拟屏上，请检查 Shizuku 和游戏状态")
     private class SkipSteps(val additional: Int) : Exception()
     private var currentBook: Pair<Script,Stability>? = null
     private fun book(script: Script, step: Step): Stability? {
@@ -90,6 +91,45 @@ class Player(
     private class DebugChange(val command: DebugRun.Command) : Exception()
     private var currentStep = 0
     private var currentRound = 0
+    private var totalRounds = 1
+    private var queued = false
+    private var journal: ProgressJournal? = null
+    private var resumeBoundary: VerifiedProgress? = null
+    @Volatile private var connectionLost = false
+    private val revised = mutableMapOf<String, Script>()
+    internal fun scheduledVersion(script: Script) = revised[script.id] ?: script
+    private class ResumeInsertion(val script: Script, val index: Int) : Exception()
+    @Volatile private var insertion: InsertionPoint? = null
+    @Volatile private var inserted: ResumeInsertion? = null
+    internal val insertionPoint get() = insertion?.takeIf { gate.state == State.PAUSED && !debugging }
+
+    private var claimQueuePoint: ((Script, VerifiedProgress) -> Unit)? = null
+    internal fun trackProgress(day: (com.konpaku.autoapp.data.Game) -> String, boundary: VerifiedProgress? = null,
+                               claim: ((Script, VerifiedProgress) -> Unit)? = null) {
+        claimQueuePoint = claim
+        journal = ProgressJournal(store,day)
+        resumeBoundary = boundary
+    }
+
+    internal fun disconnected() {
+        connectionLost = true
+        stop()
+    }
+
+    /** Resume at the original target, never by replaying the manual demonstration. */
+    internal fun applyInsertion(point: InsertionPoint, update: Script) {
+        val count = update.steps.size - point.script.steps.size
+        val at = point.index + count
+        check(insertionPoint === point && count > 0 && update.id == point.script.id &&
+            update.game == point.script.game && update.steps.drop(at) == point.script.steps.drop(point.index)) {
+            "原脚本或暂停位置已改变"
+        }
+        checkScript(update,totalRounds,null)
+        inserted = ResumeInsertion(update,at)
+        insertion = null
+        missedTemplate = null
+        pausedPoint = null
+    }
     var failureImage = ""
         private set
     var acted = false
@@ -218,7 +258,17 @@ class Player(
         var skippedActions = 0
         gate.begin()
         try {
-            queue.forEachIndexed { index, (script, rounds) ->
+            val bookmark = resumeBoundary
+            if (bookmark == null) journal?.invalidate() else {
+                val script = queue.single().first
+                check(!trialRun && onSegment == null && queue.single().second == bookmark.rounds)
+                bookmark.verify(script,device,store,vision)
+                checkRunning()
+                if (bookmark.fromQueue) checkNotNull(claimQueuePoint)(script,bookmark)
+                checkNotNull(journal).consume(script,bookmark)
+            }
+            queue.forEachIndexed { index, (scheduled, rounds) ->
+                val script = revised[scheduled.id] ?: scheduled
                 budget = null
                 awaitRunning()
                 if (onSegment != null && !shouldRun(index)) {
@@ -243,7 +293,9 @@ class Player(
                 popupBudget.reset()
                 lines.clear()
                 val matcher = FrameMatcher(script, store, vision,lines)
-                onSegment?.invoke(index, script, rounds)
+                onSegment?.invoke(index, scheduled, rounds)
+                totalRounds = rounds
+                queued = onSegment != null || bookmark?.fromQueue == true
                 budget = script.recovery.maxMinutes.takeIf { it > 0 }?.let {
                     PlaybackBudget(it, SystemClock.elapsedRealtime())
                 }
@@ -254,6 +306,7 @@ class Player(
                 }
                 try {
                     val ok = runScript(script,matcher,rounds,onSegment != null)
+                    journal?.invalidate()
                     awaitRunning()
                     debug?.let {
                         return@withContext if (it.skipped == 0) "调试结束" else "调试结束 · 已手动跳过 ${it.skipped} 步"
@@ -278,9 +331,15 @@ class Player(
             }
             status + skipSummary(skippedActions)
         } catch (done: Finished) {
+            if (!connectionLost) runCatching { journal?.invalidate() }
             done.status
         } finally {
             release()
+            if (!connectionLost && gate.state == State.STOPPED) runCatching { journal?.invalidate() }
+            insertion = null
+            inserted = null
+            resumeBoundary = null
+            revised.clear()
             lastFrame = null
             budget = null
             gate.end()
@@ -302,15 +361,31 @@ class Player(
         }.getOrDefault("")
     }
 
-    private suspend fun runScript(script: Script, matcher: FrameMatcher, rounds: Int, flow: Boolean): Boolean {
+    private suspend fun runScript(original: Script, initial: FrameMatcher, rounds: Int, flow: Boolean): Boolean {
+        var script = original
+        var matcher = initial
         var allVerified = true
-        for (round in 1..rounds) {
-            risky = false
+        val start = resumeBoundary
+        for (round in (start?.round ?: 1)..rounds) {
+            var offset = if (start != null && start.round == round) start.next else 0
+            risky = offset > 0
             confirmed = false
             while (true) {
                 try {
-                    executeSteps(script,matcher,script.steps,round)
+                    executeSteps(script,matcher,script.steps,round,offset = offset)
                     break
+                } catch (revision: ResumeInsertion) {
+                    script = revision.script
+                    revised[script.id] = script
+                    offset = revision.index
+                    lines.clear()
+                    matcher = FrameMatcher(script,store,vision,lines)
+                    risky = true
+                    acted = true
+                    confirmed = false
+                    lastFailure = ""
+                    failureImage = ""
+                    journal?.invalidate()
                 } catch (skip: SkipScript) {
                     checkRunningOrPause()
                     if (skip.viaHome) restoreHome(script,matcher)
@@ -461,15 +536,17 @@ class Player(
 
     /** Every loop iteration or branch owns its cursor. A skip cannot consume a parent step. */
     private suspend fun executeSteps(
-        script: Script, matcher: FrameMatcher, items: List<Step>, round: Int, parent: Int? = null
+        script: Script, matcher: FrameMatcher, items: List<Step>, round: Int, parent: Int? = null,
+        offset: Int = 0,
     ) {
-        var i = if (parent == null) debug?.start ?: 0 else 0
+        var i = if (parent == null) debug?.start ?: offset else 0
         while (i < items.size) {
             val index = parent ?: (i + 1)
             try {
                 execute(script, matcher, items[i], round, index, items.getOrNull(i+1), nested = parent != null)
                 i++
             } catch (skip: SkipSteps) {
+                journal?.invalidate()
                 val count = minOf(skip.additional + 1, items.size - i)
                 skippedSteps += count
                 confirmed = false
@@ -565,9 +642,14 @@ class Player(
                     trace.addLast("${System.currentTimeMillis()}\t$round\t$index\tRESULT\t$phase")
                 }
                 if (!auxiliary) {
+                    if (!hit.positive) journal?.invalidate()
                     matchedAnyTarget = true
                     confirmed = !hit.positive || step.kind == Kind.WAIT_TEXT ||
                         step.kind == Kind.WAIT_IMAGE || (step.verifyResult && step.resultMarker(next) != null)
+                    if (!trialRun && script.steps.getOrNull(index - 1) === step && hit.positive &&
+                        confirmed && !unverifiedAction && !hit.approval) {
+                        runCatching { journal?.save(script,round,totalRounds,index,queued) }
+                    }
                 }
             }
         }
@@ -591,6 +673,9 @@ class Player(
     ): Hit {
         val result = if (step.verifyResult) step.resultMarker(next?.let(::observation)) else null
         var sent: Target? = null
+        var attempted = false
+        var recovering: VerifiedProgress? = null
+        var restartRequested = false
         val stats = book(script,step)
         val start = SystemClock.uptimeMillis()
         var locatedAt = 0L
@@ -605,8 +690,16 @@ class Player(
         try {
             while (true) {
                 awaitRunning(sent)
+                insertion = null
+                inserted?.let { revision ->
+                    check(sent == null && !trialRun && !auxiliary && revision.script.id == script.id)
+                    inserted = null
+                    throw revision
+                }
                 if (sent == null && debug?.point?.dispatched == true)
                     throw Finished("触控已尝试发送，缺少结果标志，调试已停止以避免重复操作")
+                if (sent == null && attempted)
+                    throw Finished("已停止 · 触控可能已发送且没有结果标志，请手动核对，避免重复操作")
                 try {
                     val arrival = reached
                     reached = null
@@ -630,6 +723,32 @@ class Player(
                         }
                         return previous.hit
                     }
+                    recovering?.let { last ->
+                        if (restartRequested) {
+                            checkRunning()
+                            restartRequested = false
+                            checkNotNull(journal).consume(script,last)
+                            attempt++
+                            risky = true
+                            lastFrame = null
+                            progress("重启并核对断点 $attempt/${script.recovery.limit}")
+                            checkNotNull(relaunch).invoke(script)
+                        }
+                        val deadline = SystemClock.uptimeMillis() + step.timeoutMs.coerceIn(3_000L,30_000L)
+                        while (true) {
+                            checkRunning()
+                            try {
+                                last.verify(script,device,store,vision)
+                                break
+                            } catch (pending: ScenePending) {
+                                if (SystemClock.uptimeMillis() >= deadline) throw pending
+                                waitWhileRunning(500)
+                            }
+                        }
+                        checkRunning()
+                        lines.clear()
+                        recovering = null
+                    }
                     val target = locate(script, matcher, step, inject, result, progress)
                     locatedAt = SystemClock.uptimeMillis()
                     if (!inject || !target.hit.positive)
@@ -642,7 +761,7 @@ class Player(
                         if (result == null && (target.hit.approval ||
                                 consequential.containsMatchIn(step.text + step.name))) unverifiedAction = true
                     }
-                    gesture(script, step, target.hit)
+                    gesture(script, step, target.hit) { attempted = true }
                     if (result == null) return target.hit
                     target.watch.defer(SystemClock.uptimeMillis())
                 } catch (e: CancellationException) {
@@ -665,6 +784,18 @@ class Player(
                     if (e !is Miss) recorded = true
                     var reason = "${step.name} · ${e.message ?: "服务已断开"}"
                     val targetMiss = !trialRun && e is Miss && sent == null && gate.state == State.RUNNING
+                    if (!attempted && sent == null && !trialRun && !unverifiedAction && recovering == null &&
+                        (e is GameLeftScreen || (targetMiss && risky && e.absent)) &&
+                        gate.state == State.RUNNING && step.onTimeout == TimeoutAction.INHERIT &&
+                        script.recovery.mode == FailureMode.RESTART && relaunch != null &&
+                        attempt < script.recovery.limit && script.steps.getOrNull(currentStep-1) === step) {
+                        val point = journal?.read(script)
+                        if (point != null && point.next == currentStep-1 && point.round == currentRound) {
+                            recovering = point
+                            restartRequested = true
+                            continue
+                        }
+                    }
                     if (targetMiss && step.lostJump) reason += "，原跳转目标已失效，请重新设置超时处理"
                     if (targetMiss && step.onTimeout.skips) {
                         // A transition, a late match, and an unconfirmed dispatch are not absence.
@@ -718,8 +849,11 @@ class Player(
                     }
                     if (e is ManualScreen) debug?.restrict()
                     if (gate.acknowledged(State.RUNNING)) {
-                        if (!trialRun && e !is ManualScreen && currentStep > 0)
+                        if (!trialRun && e !is ManualScreen && currentStep > 0 && recovering == null &&
+                            (!attempted || sent != null))
                             pausedPoint = script.livePoint(currentStep-1,step,sent != null)
+                        if (targetMiss && !debugging && corrected[step] == null)
+                            insertion = InsertionPoint.at(script,step,currentStep-1,currentRound,sent != null)
                         if (targetMiss && !debugging && inject && corrected[step] == null)
                             missedTemplate = TemplateIncident.at(script, currentStep-1, step, sent != null, failureImage, reason)
                         if (!debugging) runCatching { store.recordResult(script, "已暂停 · $reason") }
@@ -961,7 +1095,7 @@ class Player(
     }
 
     private fun verify(script: Script) {
-        check(device.valid(script.game.pkg)) { "游戏不在目标虚拟屏上，请检查 Shizuku 和游戏状态" }
+        if (!device.valid(script.game.pkg)) throw GameLeftScreen()
     }
 
     private fun capture(): android.graphics.Bitmap {
@@ -971,7 +1105,9 @@ class Player(
         return BitmapFactory.decodeByteArray(data, 0, data.size) ?: error("画面解码失败")
     }
 
-    private suspend fun gesture(script: Script, step: Step, hit: Hit) {
+    private suspend fun gesture(script: Script, step: Step, hit: Hit, dispatch: () -> Unit = {}) {
+        // Retire the prior boundary before a DOWN can reach the device, including popup helpers.
+        journal?.invalidate()
         val trace = if (step.kind == Kind.SWIPE || step.kind == Kind.TRACE || step.kind == Kind.LONG_PRESS) {
             step.events
         } else emptyList()
@@ -999,6 +1135,7 @@ class Player(
                 checkRunning()
                 if (first) {
                     debug?.dispatch()
+                    dispatch()
                     first = false
                 }
                 check(device.touch(event.action, event.x, event.y, event.contact)) { "触控发送失败" }

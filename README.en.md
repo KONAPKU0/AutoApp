@@ -6,6 +6,12 @@ AutoApp records and replays Android game routines on a virtual display. Record s
 
 **Android 10+ · ARM64 · Requires [Shizuku](https://shizuku.rikka.app/) · Simplified Chinese interface**
 
+## 2.13 · Insert while paused and resume verified progress
+
+For eligible top-level pauses before input, record missing actions in the preview, return to the expected screen and finish the insertion. After verification the current round skips the demonstration and subsequent rounds use the updated script. An optional block can be skipped if its first target is absent for three seconds. Unverified recordings stay separate.
+
+After interruption, return to the expected screen and confirm recovery in the editor. A checkpoint requires the same game day, an unchanged script and two matching frames. Only this script and its remaining rounds resume. Check the rest of the queue separately. Consumed or manually resolved batch checkpoints cannot be reused. Automatic relaunch requires an enabled restart policy, a valid checkpoint and no pending input for this step.
+
 ## 2.12 · Recorded loops
 
 Open smart loops in the editor after demonstrating at least two rounds of two to six text actions. The app suggests matching navigation or claim-and-return patterns with verified outcomes. Set a cap within the recorded rounds. Each keeps its own position, delay and result. Missing exact text pauses the run. No retries or extra taps are added.
