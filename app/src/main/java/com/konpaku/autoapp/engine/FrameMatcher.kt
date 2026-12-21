@@ -31,7 +31,13 @@ internal class FrameMatcher(
     private val vision: Vision,
     private val lines: LineCache? = null,
     private val drafts: Map<String,ByteArray> = emptyMap(),
+    private val inspectModel: Boolean = false,
 ) {
+    private val visual = VisualCheck(vision)
+    internal var similarity: com.konpaku.autoapp.vision.IconSimilarity? = null
+        private set
+    internal var vetoed = false
+        private set
     internal var evidence: Label? = null
         private set
     internal var matchCount = 0
@@ -40,6 +46,8 @@ internal class FrameMatcher(
         private set
 
     private fun resetEvidence() {
+        similarity = null
+        vetoed = false
         evidence = null
         matchCount = 0
         testedImage = null
@@ -171,17 +179,27 @@ internal class FrameMatcher(
     private fun matchImage(image: String, threshold: Float, bitmap: Bitmap, region: Rect?,
                            enhance: Enhancement = Enhancement(), group: ImageGroup? = null,
                            labels: List<Label> = emptyList()): Rect? {
+        fun accepted(hit: Label, ref: Bitmap? = null): Boolean {
+            if (hit.score < threshold) return false
+            if (!vision.useEmbedding || !inspectModel && (group?.negative.isNullOrEmpty() && hit.score >= .94f))
+                return true
+            val result = visual.check(bitmap,hit.box,image,group,ref,::loadImage) ?: return true
+            similarity = result
+            vetoed = result.reject || (result.ambiguous && result.negative != null && result.negative >= result.positive) ||
+                (hit.score < .94f && result.positive < .25f)
+            return !vetoed
+        }
         if (group != null) {
             val best = group.locate(image, bitmap, labels, region, enhance, threshold, vision, ::loadImage)
             testedImage = best
-            return best?.takeIf { it.score >= threshold }?.also { evidence = it }?.box
+            return best?.takeIf { accepted(it) }?.also { evidence = it }?.box
         }
         val template = loadImage(image)
         return try {
             val best = if (enhance.imageActive)
                 vision.matchEnhanced(bitmap, template, region, enhance, threshold) else vision.match(bitmap, template, region)
             testedImage = best
-            best?.takeIf { it.score >= threshold }?.also { evidence = it }?.box
+            best?.takeIf { accepted(it,template) }?.also { evidence = it }?.box
         } finally {
             template.recycle()
         }

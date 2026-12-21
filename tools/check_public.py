@@ -22,7 +22,10 @@ def require(condition, message):
 
 
 def verify_assets(names, read):
-    require(set(names) == {"ocr/" + name for name in OCR}, "Unexpected or missing assets")
+    require(set(names) == {"ocr/" + name for name in OCR} | {"visual/icon.bin"}, "Unexpected or missing assets")
+    require(hashlib.sha256(read("visual/icon.bin")).hexdigest() ==
+            "1cc8ce4c70b91438e2ec5280724c2e6c70bf66756cc4c575ed82bad630e560f7",
+            "Check synthetic icon model and training script")
     hashes = re.findall(r"^([a-f0-9]{64})  (.+)$", read("ocr/NOTICE.txt").decode().replace("\r", ""), re.M)
     require({name for _, name in hashes} == {"det.onnx", "rec.onnx", "keys.txt"}, "Check OCR manifest")
     for digest, name in hashes:

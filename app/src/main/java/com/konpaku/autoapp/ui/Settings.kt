@@ -82,6 +82,13 @@ internal fun Settings(host:AutoApp,ask:()->Unit,portrait:Boolean,onPortrait:(Boo
         Group("图片匹配") {
             var confirmClear by remember { mutableStateOf(false) }
             AssistSwitch("自动蒙版", options.mask) { change(options.copy(mask = it)) }
+            var embedding by remember { mutableStateOf(host.vision.useEmbedding) }
+            AssistSwitch("本地视觉模型",embedding) {
+                embedding = it
+                host.displayPrefs.edit().putBoolean("iconEmbedding",it).apply()
+            }
+            Text("试识别会比较图标的视觉特征。回放仅复核低分或有反例的候选，拒绝近似错误目标。模型离线运行。",
+                style = MaterialTheme.typography.bodySmall)
             Text("录制、重新识别和框选模板时，优先保留稳定的图标轮廓，忽略动态背景。关闭后仍使用已保存的模板。", style = MaterialTheme.typography.bodySmall)
             if (options.mask) {
                 AssistSwitch("回放时校准图标", options.adaptIcons) { change(options.copy(adaptIcons = it)) }

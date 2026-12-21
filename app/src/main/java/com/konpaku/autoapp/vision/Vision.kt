@@ -31,6 +31,8 @@ class Vision(context: Context) : AutoCloseable {
     private val assets = context.applicationContext.assets
     private val preferences = context.applicationContext.getSharedPreferences("display",Context.MODE_PRIVATE)
     internal val adaptivePoll get() = preferences.getBoolean(ADAPTIVE_POLL,true)
+    internal val embedding by lazy { IconEmbedding.load(context.applicationContext) }
+    internal val useEmbedding get() = preferences.getBoolean("iconEmbedding",true)
     private var confidenceBuffer = FloatArray(0)
     private var maskBuffer = ByteArray(0)
     private val decoder by lazy {

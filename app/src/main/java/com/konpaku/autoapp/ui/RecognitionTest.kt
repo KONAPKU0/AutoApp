@@ -27,7 +27,7 @@ internal suspend fun inspectFrame(
     checkedLabels: List<Label>? = null,
 ): FrameInspection = withContext(Dispatchers.Default) {
     val start = SystemClock.elapsedRealtime()
-    val matcher = FrameMatcher(script, host.store, host.vision, drafts = drafts)
+    val matcher = FrameMatcher(script, host.store, host.vision, drafts = drafts, inspectModel = true)
     var words = emptyList<Label>()
     try {
         words = checkedLabels ?: matcher.read(frame)
@@ -79,6 +79,12 @@ internal suspend fun inspectFrame(
                 append(" · ${(evidence.score * 100).toInt()}%")
             }
             append(" · ${SystemClock.elapsedRealtime()-start} ms")
+            matcher.similarity?.let { model ->
+                append("\n视觉相似度  正样本 ${(100 * model.positive).toInt()}%")
+                model.negative?.let { append("  反例 ${(100 * it).toInt()}%") }
+                if (matcher.vetoed) append("  已排除")
+                else if (model.ambiguous) append("  请核对外观")
+            }
         }
         val tap = hit?.takeIf { it.positive && step.kind.isTap() }
         FrameInspection(ok,details,evidence?.box?.let { Region(it.left,it.top,it.right,it.bottom) },tap?.x,tap?.y,words)

@@ -6,6 +6,12 @@ AutoApp records and replays Android game routines on a virtual display. Record s
 
 **Android 10+ · ARM64 · Requires [Shizuku](https://shizuku.rikka.app/) · Simplified Chinese interface**
 
+## 2.10 · On-device icon verification
+
+Local vision is on by default. Test an image step to compare its crop with positive and negative samples. Playback checks only candidates scoring below 94% or with explicit negatives. Reference vectors are cached. The model can veto a match but cannot initiate a tap. Regular image checks remain active if the model is disabled or unavailable.
+
+The bundled 113 KiB network was trained on procedural shapes only. It runs offline. Run `python tools/train_icon.py --evaluate` with NumPy and OpenCV for the synthetic benchmark. These results do not predict accuracy in a specific game.
+
 ## 2.9 · Image matching and exclusions
 
 Choose **对比识别算法** to test template matching, ORB, AKAZE and multiple scales on other images of the same page. Only methods that locate the correct target in every sample qualify. Faster methods take priority. Recording skips extra comparisons when the original rule is stable. Playback tries the backup only on a miss. Descriptor matches must also pass color and position checks. Small icons may lack distinctive features.
