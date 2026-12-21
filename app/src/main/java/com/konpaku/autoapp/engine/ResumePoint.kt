@@ -22,7 +22,7 @@ private fun Outcome.usable(): Boolean {
 
 private fun Step.waitMarker(): Outcome? {
     if (!enabled || kind != Kind.WAIT_TEXT && kind != Kind.WAIT_IMAGE) return null
-    return Outcome(if (kind == Kind.WAIT_TEXT) text else "", image, region, threshold, alternate, variants)
+    return Outcome(if (kind == Kind.WAIT_TEXT) text else "", image, region, threshold, alternate, variants, enhance, imageGroup)
         .takeIf { it.usable() }
 }
 

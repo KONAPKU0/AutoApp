@@ -532,7 +532,7 @@ private fun EditAction(host: AutoApp, script: Script, originalMarker: Outcome?, 
         },
         confirmButton = { TextButton(enabled = validNumbers && timeout.valid && !branchError, onClick = {
             val base = if (conditionChanged) edited.copy(text = first.trim(), otherwiseText = second.trim(), stableObservation = false,
-                image = "", otherwiseImage = "", region = null, alternate = null, variants = emptyList()) else edited
+                image = "", otherwiseImage = "", region = null, alternate = null, variants = emptyList(), imageGroup = null) else edited
             onSave(timeout.applyTo(base).copy(name = name.trim(), delayMs = delay.toLong(),
                 count = count.toInt(), threshold = threshold, manual = true))
         }) { Text("保存") } },

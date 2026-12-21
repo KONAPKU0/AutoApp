@@ -16,7 +16,7 @@ private fun Step.adviceKey(): String {
         name = "", kind = kind, x = x, y = y, text = text, image = image,
         region = region, templateBox = templateBox, fuzzy = fuzzy, threshold = threshold,
         enhance = enhance, before = before, after = after, frames = frames,
-        outcome = outcome, verifyResult = verifyResult,
+        outcome = outcome, verifyResult = verifyResult, imageGroup = imageGroup,
         otherwiseText = otherwiseText, otherwiseImage = otherwiseImage,
     )
     return MessageDigest.getInstance("SHA-256").digest(Json.encodeToString(rule).toByteArray())

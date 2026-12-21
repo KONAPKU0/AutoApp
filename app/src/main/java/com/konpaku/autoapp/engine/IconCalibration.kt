@@ -11,7 +11,7 @@ import kotlin.math.abs
 /** A failed lookup may change how an existing icon is weighed, never what the step does. */
 internal fun Step.canCalibrateIcon(): Boolean {
     val anchor = templateBox ?: return false
-    return kind == Kind.TAP_IMAGE && image.isNotBlank() && before.isNotBlank() && region != null &&
+    return kind == Kind.TAP_IMAGE && imageGroup == null && image.isNotBlank() && before.isNotBlank() && region != null &&
         verifyResult && outcome != null && otherwiseText.isEmpty() && otherwiseImage.isEmpty() &&
         reviewHint == null && !enhance.autoMaskDisabled && (enhance.mask.isEmpty() || enhance.weighted) &&
         x in anchor.left until anchor.right && y in anchor.top until anchor.bottom &&

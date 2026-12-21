@@ -50,7 +50,7 @@ class Analyzer(private val vision: Vision, private val store: Store, private val
             }
             val canOptimize = optimizeTargets && !step.manual && step.onTimeout == TimeoutAction.INHERIT
             // Reanalysis may upgrade a generated 2.2 icon, never a hand-picked or edited rule.
-            val upgrade = autoMask && step.kind == Kind.TAP_IMAGE && step.image.startsWith("target-") &&
+            val upgrade = autoMask && step.kind == Kind.TAP_IMAGE && step.imageGroup == null && step.image.startsWith("target-") &&
                 step.enhance == Enhancement() && step.text.isEmpty() && step.reviewHint == null
             val needsTarget = canOptimize && (step.kind == Kind.TAP || upgrade)
             val infer = step.kind.isTap() && step.verifyResult &&

@@ -33,7 +33,7 @@ class OutcomeExtractorDeviceTest {
     private val next = Step("点击", x = 386, y = 180, before = "before-1.jpg", delayMs = 65_000)
     private val raw = Script(game, "加载测试", listOf(first, next))
 
-    private fun frame(title: String = "", icon: Boolean = false): ByteArray {
+    private fun frame(title: String = "", icon: Boolean = false, loading: Boolean = false): ByteArray {
         val bitmap = Bitmap.createBitmap(game.width, game.height, Bitmap.Config.ARGB_8888)
         try {
             val canvas = Canvas(bitmap)
@@ -44,6 +44,7 @@ class OutcomeExtractorDeviceTest {
                 textAlign = Paint.Align.CENTER
             }
             canvas.drawText(title, 256f, 66f, paint)
+            if (loading) canvas.drawText("Loading", 256f, 177f, paint)
             canvas.drawCircle(80f, 245f, 24f, paint)
             if (icon) canvas.drawCircle(386f, 180f, 22f, paint)
             val output = ByteArrayOutputStream()
@@ -128,6 +129,18 @@ class OutcomeExtractorDeviceTest {
         assertNotNull(analyzer.inferOutcomes(sample).steps.first().outcome)
         store.snapshot(sample, current.after, frame("Loading"))
         assertNull(analyzer.inferOutcomes(sample).steps.first().outcome)
+    }
+
+    @Test fun persistentPageTitleDuringLoadingIsNotAnIndependentWitness() = runBlocking {
+        val current = first.copy(frames=listOf("frame-0-550.jpg"))
+        val sample = raw.copy(steps=listOf(current))
+        store.snapshot(sample,current.before,frame())
+        store.snapshot(sample,current.after,frame("REWARDS"))
+        store.snapshot(sample,current.frames.single(),frame("REWARDS",loading=true))
+        assertNull(analyzer.inferOutcomes(sample).steps.first().outcome)
+        store.snapshot(sample,current.frames.single(),frame("REWARDS"))
+        val candidate = OutcomeExtractor(sample,store,vision).review(0).candidates.first { it.automatic }
+        assertTrue(candidate.corroborated)
     }
 
     @Test fun duplicateAfterAndNextBeforeCannotConfirmAnIcon() = runBlocking {

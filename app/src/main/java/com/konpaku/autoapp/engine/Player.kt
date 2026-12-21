@@ -752,7 +752,7 @@ class Player(
                                     "录制的奖励弹窗已变化，请手动核对"
                                 }
                             }
-                            val masked = chosen.enhance.weighted || chosen.enhance.mask.isNotEmpty()
+                            val masked = chosen.enhance.weighted || chosen.enhance.mask.isNotEmpty() || chosen.imageGroup != null
                             if (repair != null) {
                                 // The user may have navigated after diagnosis. Never use the incident as a tap.
                                 val live = matcher.read(fresh)

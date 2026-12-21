@@ -26,7 +26,8 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.*
 
 internal enum class FrameTool(val caption: String) {
-    SUGGEST("推荐"), WORDS("选字"), TEMPLATE("框模板"), AREA("搜索范围"), POINT("设触点"), TEST("试识别")
+    SUGGEST("推荐"), WORDS("选字"), TEMPLATE("框模板"), AREA("搜索范围"), POINT("设触点"), TEST("试识别"),
+    EXTRA("添加同位置模板"), ANCHOR("选择定位文字")
 }
 
 internal data class SampleSource(
@@ -70,7 +71,10 @@ internal fun FrameWorkbench(
     val scope = rememberCoroutineScope()
     val game = script.game
     val sources = remember(capture) {
-        val recorded = sampleSources(script, index, result)
+        val recorded = if (initial == FrameTool.EXTRA || initial == FrameTool.ANCHOR)
+            script.templateFrames(index, false).mapIndexed { i, file -> SampleSource("参考画面 ${i+1}",file) } +
+                SampleSource("补拍虚拟屏")
+            else sampleSources(script, index, result)
         if (capture == null) recorded else if (result) listOf(capture) + recorded else recorded + capture
     }
     var source by remember { mutableStateOf(previous ?: sources.first()) }
@@ -99,11 +103,11 @@ internal fun FrameWorkbench(
     }
     val frame = bitmap
     LaunchedEffect(frame, tool) {
-        if (frame == null || tool !in listOf(FrameTool.WORDS, FrameTool.TEST, FrameTool.SUGGEST)) return@LaunchedEffect
+        if (frame == null || tool !in listOf(FrameTool.WORDS, FrameTool.TEST, FrameTool.SUGGEST,FrameTool.ANCHOR)) return@LaunchedEffect
         analyzing = true
         try {
             if (tool == FrameTool.TEST) {
-                val drafts = rule.crop?.let { mapOf(it.name to it.bytes) }.orEmpty()
+                val drafts = rule.draftImages
                 inspection = inspectFrame(host, script, draft, frame, result, drafts)
             } else if (tool == FrameTool.SUGGEST) {
                 review = withContext(Dispatchers.Default) {
@@ -114,7 +118,7 @@ internal fun FrameWorkbench(
                     else analyzer.review(index, source.path)
                 }
             } else words = withContext(Dispatchers.Default) {
-                if (rule.enhance.filtersActive) host.vision.readEnhanced(frame,
+                if (rule.enhance.filtersActive && tool != FrameTool.ANCHOR) host.vision.readEnhanced(frame,
                     rule.region?.let { android.graphics.Rect(it.left,it.top,it.right,it.bottom) },rule.enhance)
                 else host.vision.read(frame)
             }
@@ -122,7 +126,19 @@ internal fun FrameWorkbench(
         catch (e: Exception) { issue = e.message ?: "识别失败" }
         finally { analyzing = false }
     }
+    fun addGroup(label: Label?) {
+        if (frame == null || cropBusy) return
+        cropBusy = true
+        scope.launch {
+            try {
+                apply(rule.extendGroup(host,script,index,draft,frame,label))
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { issue = e.message ?: "无法使用该模板" }
+            finally { cropBusy = false }
+        }
+    }
     fun useWord(label: Label) {
+        if (tool == FrameTool.ANCHOR) return addGroup(label)
         val area = with(label.box) { Region(left, top, right, bottom) }
         apply(rule.withText(label.text, area, game))
     }
@@ -130,6 +146,8 @@ internal fun FrameWorkbench(
     fun accept() {
         val box = candidate?.box ?: selected ?: return
         if (tool == FrameTool.AREA) return apply(rule.copy(region = box))
+        if (candidate?.textOnly == true)
+            return apply(rule.withText(candidate.text, box, game).copy(mode = MatchMode.TEXT))
         if (frame == null) return
         cropBusy = true
         scope.launch {
@@ -166,6 +184,8 @@ internal fun FrameWorkbench(
         }
     }
     FullEditorDialog(close = { if (!cropBusy) close() }) {
+        if (rule.group != null && tool == FrameTool.TEMPLATE)
+            Text("重框主模板会清除附加模板和定位文字。",Modifier.padding(horizontal=12.dp))
         if (rule.enhance.manualMask && (tool == FrameTool.TEMPLATE || tool == FrameTool.SUGGEST) &&
             (candidate?.box ?: selected) != rule.imageBox)
             Text("更换选区会替换原模板和手绘蒙版。", Modifier.padding(horizontal = 12.dp),
@@ -177,6 +197,8 @@ internal fun FrameWorkbench(
                 Button(enabled = !cropBusy && (selected != null || candidate != null), onClick = ::accept) {
                     Text(if (cropBusy) "核对中" else if (tool == FrameTool.SUGGEST) "使用建议" else "使用选区")
                 }
+            } else if (tool == FrameTool.EXTRA) {
+                Button(enabled = frame != null && !cropBusy, onClick = { addGroup(null) }) { Text("添加图中模板") }
             } else Text("只识别，不点击", style = MaterialTheme.typography.labelMedium)
         }
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
@@ -191,6 +213,7 @@ internal fun FrameWorkbench(
             if (frame != null) {
                 val hit = inspection
                 val overlay = when (tool) {
+                    FrameTool.EXTRA, FrameTool.ANCHOR -> rule.imageBox
                     FrameTool.SUGGEST -> candidate?.box
                     FrameTool.TEST -> hit?.box
                     FrameTool.WORDS -> null
@@ -200,7 +223,7 @@ internal fun FrameWorkbench(
                 }
                 val x = if (tool == FrameTool.TEST) hit?.x else rule.x.takeIf { tap }
                 val y = if (tool == FrameTool.TEST) hit?.y else rule.y.takeIf { tap }
-                FrameSurface(frame, tool, words, overlay, x, y, onWord = ::useWord,
+                FrameSurface(frame, if (tool == FrameTool.ANCHOR) FrameTool.WORDS else tool, words, overlay, x, y, onWord = ::useWord,
                     onBox = { if (!cropBusy) { selected = it; issue = "" } },
                     onPoint = { px, py -> apply(rule.copy(x = px, y = py)) })
             } else if (issue.isEmpty()) CircularProgressIndicator()
@@ -209,7 +232,11 @@ internal fun FrameWorkbench(
         Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 14.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                FrameTool.entries.filter { (it != FrameTool.POINT || tap) && (it != FrameTool.SUGGEST || result) }.forEach { option ->
+                FrameTool.entries.filter {
+                    if (initial == FrameTool.EXTRA || initial == FrameTool.ANCHOR) it == initial
+                    else it != FrameTool.EXTRA && it != FrameTool.ANCHOR &&
+                        (it != FrameTool.POINT || tap) && (it != FrameTool.SUGGEST || result)
+                }.forEach { option ->
                     FilterChip(tool == option, { tool = option }, label = { Text(option.caption) },
                         enabled = frame != null && !cropBusy && (option != FrameTool.TEST || enabledTest))
                 }
@@ -223,6 +250,8 @@ internal fun FrameWorkbench(
                 TextButton(enabled = !cropBusy, onClick = ::replaceAfter) { Text("将此帧设为操作后画面") }
             }
             Text(when (tool) {
+                FrameTool.EXTRA -> "切换到同一页面的另一张截图。确认绿框内是同一个可操作目标，位置和尺寸应与主模板一致。"
+                FrameTool.ANCHOR -> "点选图标附近稳定的文字。回放时必须同时匹配文字、图标和相对位置。"
                 FrameTool.SUGGEST -> review?.reason ?: if (analyzing) "正在比较操作前后的画面…" else "选一帧查看推荐"
                 FrameTool.WORDS -> "点选图中文字或下方识别结果，返回后可逐字取消。"
                 FrameTool.AREA -> "拖动框选要搜索的区域，范围必须能容纳整个目标。"
@@ -256,7 +285,7 @@ internal fun FrameWorkbench(
                 val y = if (result) area?.let { (it.top + it.bottom) / 2 } ?: 0 else rule.y
                 kotlin.math.abs(label.box.centerX() - x) + kotlin.math.abs(label.box.centerY() - y)
             }.forEach { line ->
-                Row(Modifier.fillMaxWidth().clickable(enabled = tool == FrameTool.WORDS) { useWord(line) }
+                Row(Modifier.fillMaxWidth().clickable(enabled = tool == FrameTool.WORDS || tool == FrameTool.ANCHOR) { useWord(line) }
                     .padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(line.text, Modifier.weight(1f))
                     Text("${(line.score*100).roundToInt()}%", style = MaterialTheme.typography.labelMedium)

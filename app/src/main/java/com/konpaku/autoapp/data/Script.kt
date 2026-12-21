@@ -53,6 +53,14 @@ data class Region(val left: Int, val top: Int, val right: Int, val bottom: Int)
 @Serializable
 data class ImageMarker(val image: String, val region: Region, val threshold: Float = .92f)
 
+/** A nearby OCR line is a constraint on image location and never a press target. */
+@Serializable
+data class WordAnchor(val text: String, val dx: Int, val dy: Int)
+
+/** Alternate artwork for the same target. All crops share the exact size and press offset. */
+@Serializable
+data class ImageGroup(val box: Region, val extra: List<String> = emptyList(), val anchor: WordAnchor? = null)
+
 /** A destination marker. Never used to generate a touch. */
 @Serializable
 data class Outcome(
@@ -63,6 +71,7 @@ data class Outcome(
     val alternate: ImageMarker? = null,
     val variants: List<ImageMarker> = emptyList(),
     val enhance: Enhancement = Enhancement(),
+    val imageGroup: ImageGroup? = null,
 )
 
 /**
@@ -118,4 +127,5 @@ data class Step(
     // Review metadata never supplies playback actions.
     val reviewHint: ReviewHint? = null,
     val aiNote: AiNote? = null,
+    val imageGroup: ImageGroup? = null,
 )

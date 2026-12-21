@@ -61,6 +61,8 @@ internal fun RecognitionEditor(
             try {
                 withContext(Dispatchers.IO) {
                     capture?.bytes?.let { host.store.snapshot(script, capture.path, it) }
+                    for (extra in target.extras) if (extra.name in modified.imageGroup?.extra.orEmpty())
+                        host.store.snapshot(script, extra.name, extra.bytes)
                     listOfNotNull(target.crop, result.crop).forEach {
                         if (it.name == modified.image || it.name == modified.outcome?.image)
                             host.store.snapshot(script, it.name, it.bytes)
@@ -190,6 +192,8 @@ private fun RulePanel(
                 }, label = { Text(mode.title) })
             }
             if (rule.mode == MatchMode.FALLBACK) Text("文字未命中时尝试图片模板。触点在文字框外时，文字命中会点文字中心。", style = MaterialTheme.typography.bodySmall)
+            if (rule.group != null && rule.mode != MatchMode.IMAGE)
+                Text("保存此模式将移除附加模板和定位文字。", color = MaterialTheme.colorScheme.tertiary)
             if (rule.mode.words) {
                 OutlinedTextField(rule.text, { onChange(rule.copy(text = it.take(160))) },
                     label = { Text(if (result) "完成后才出现的文字" else "匹配文字") },
@@ -218,6 +222,8 @@ private fun RulePanel(
                 Threshold("图片相似度", rule.threshold) { onChange(rule.copy(threshold = it)) }
                 if (rule.activeImage.isNotBlank()) TemplateMaskPanel(host, script, index, rule, result,
                     capture, generateMask, { generateMask = it }, onChange)
+                if (!result && rule.mode == MatchMode.IMAGE && rule.activeImage.isNotBlank())
+                    GroupControls(host,script,rule,onChange) { tool = it }
             }
             if (empty && ruleError == null) Text("尚无完成标志，只点击一次。可从操作后画面选字或框选图片。",
                 style = MaterialTheme.typography.bodySmall)

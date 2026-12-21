@@ -1,6 +1,8 @@
 package com.konpaku.autoapp.engine
 
 import com.konpaku.autoapp.data.Game
+import com.konpaku.autoapp.data.ImageGroup
+import com.konpaku.autoapp.data.Region
 import com.konpaku.autoapp.data.Kind
 import com.konpaku.autoapp.data.Script
 import com.konpaku.autoapp.data.Step
@@ -126,7 +128,28 @@ private fun checkSiblings(game: Game, steps: List<Step>, depth: Int) {
     }
 }
 
+private fun ImageGroup.validate(game: Game, main: String, region: Region?) {
+    require(extra.size <= 3 && (extra.isNotEmpty() || anchor != null) && extra.distinct().size == extra.size &&
+        main !in extra && extra.all { it.matches(Regex("[A-Za-z0-9_-]{1,150}[.](png|jpg)")) }) { "附加模板无效，最多可添加 3 张" }
+    val width = box.right - box.left
+    val height = box.bottom - box.top
+    require(box.left >= 0 && box.top >= 0 && box.right <= game.width && box.bottom <= game.height &&
+        width in 12..game.width && height in 8..game.height && (region == null ||
+        region.right - region.left >= width && region.bottom - region.top >= height)) { "搜索区域无法容纳模板" }
+    anchor?.let {
+        require(it.text.isNotBlank() && it.text.length <= 80 && '|' !in it.text &&
+            !isLoadingLabel(it.text) && !Safety.blocked(it.text) && !Safety.approval(it.text) &&
+            it.dx in -400..400 && it.dy in -400..400) { "请选择图标附近的稳定文字" }
+    }
+}
+
 private fun checkStep(game: Game, step: Step, depth: Int) {
+    step.imageGroup?.let {
+        require(step.kind == Kind.WAIT_IMAGE || (step.kind == Kind.TAP_IMAGE && step.templateBox == it.box)) {
+            "附加模板与识别目标不一致"
+        }
+        it.validate(game, step.image, step.region)
+    }
     step.reviewHint?.let { hint ->
         require(step.kind.isTap() && hint.detail.isNotBlank() && hint.detail.length <= 256 &&
             hint.choices.size <= 3) { "无效的录制提示" }
@@ -161,6 +184,10 @@ private fun checkStep(game: Game, step: Step, depth: Int) {
             it.left < it.right && it.top < it.bottom) { "识别区域超出画面" }
     }
     step.outcome?.let { result ->
+        result.imageGroup?.let {
+            require(result.image.isNotBlank() && result.text.isBlank()) { "联合定位需要图片条件" }
+            it.validate(game, result.image, result.region)
+        }
         require(step.kind.isTap() && (result.text.isNotBlank() || result.image.isNotBlank()) &&
             result.threshold in .5f..1f) { "无效的点击结果条件" }
         require(result.text.split('|').none(::isLoadingLabel)) { "加载提示不能作为成功条件" }

@@ -66,6 +66,10 @@ internal class OutcomeExtractor(
         val destination = load(review.file) ?: return null
         try {
             val box = choice.box
+            if (choice.textOnly) {
+                val area = padded(Rect(box.left,box.top,box.right,box.bottom),destination,24)
+                return Outcome(text = choice.text,region = Region(area.left,area.top,area.right,area.bottom))
+            }
             val crop = Bitmap.createBitmap(destination, box.left, box.top, box.right - box.left, box.bottom - box.top)
             val data = try {
                 val bytes = ByteArrayOutputStream()
@@ -115,6 +119,13 @@ internal class OutcomeExtractor(
             val tap = next?.takeIf { terminal && it.kind.isTap() }
             if (witnessName != file) witness = load(witnessName)
             val words = old.map { normalized(it.text) }
+            // A title can already be visible while the game is loading. A matching crop from
+            // that intermediate frame cannot independently confirm that the page is ready.
+            val corroboration by lazy(LazyThreadSafetyMode.NONE) { witness?.let { vision.read(it) }.orEmpty() }
+            val blockedWitness by lazy(LazyThreadSafetyMode.NONE) {
+                Safety.screenWarning(corroboration.map { it.text }) ||
+                    corroboration.any { isLoadingLabel(it.text) || Safety.approval(it.text) }
+            }
             val results = mutableListOf<OutcomeCandidate>()
             var existed = false
             fun consider(text: String, box: Rect, basis: String, canAuto: Boolean) {
@@ -141,14 +152,34 @@ internal class OutcomeExtractor(
                                 vision.matchEnhanced(before, crop, roi, profile.settings)?.let { it.score < .65f } == true
                         }?.settings
                     }
-                    val repeated = masked != null || witness?.let { (vision.match(it, crop, roi)?.score ?: 0f) >= .90f } == true
-                    val automatic = terminal && canAuto && repeated
+                    val repeated = masked != null || witness?.let { other ->
+                        val prior = vision.match(other, crop, roi) ?: return@let false
+                        prior.score >= .90f && kotlin.math.abs(prior.box.left - box.left) <= 6 &&
+                            kotlin.math.abs(prior.box.top - box.top) <= 6
+                    } == true
+                    val nearby = if (text.isNotBlank()) corroboration.filter {
+                        it.score >= .83f && roi.contains(it.box.centerX(), it.box.centerY())
+                    } else emptyList()
+                    val sameText = nearby.singleOrNull()?.let {
+                        normalized(it.text) == normalized(text) &&
+                            kotlin.math.abs(it.box.centerX() - box.centerX()) <= 10 &&
+                            kotlin.math.abs(it.box.centerY() - box.centerY()) <= 10
+                    } == true
+                    val conflict = text.isNotBlank() && (nearby.isNotEmpty() && !sameText ||
+                        found.count { normalized(it.text) == normalized(text) &&
+                            roi.contains(it.box.centerX(),it.box.centerY()) } != 1)
+                    val automatic = terminal && canAuto && !blockedWitness && !conflict && (repeated || sameText)
                     val reason = when {
                         !terminal -> "历史画面，请核实是否已结束加载"
+                        blockedWitness -> "佐证帧仍在加载或有警告，仅供手动核对"
+                        conflict -> "多帧文字或位置不一致，请重新选择"
+                        sameText && repeated -> "$basis · 文字和图片均已跨帧核对"
+                        sameText -> "$basis · 多帧文字和位置一致"
                         repeated -> "$basis · 多帧出现"
                         else -> "$basis · 缺少另一帧佐证"
                     }
-                    results += OutcomeCandidate(text, bounds, reason, automatic, masked ?: Enhancement())
+                    results += OutcomeCandidate(text, bounds, reason, automatic, masked ?: Enhancement(),
+                        corroborated = sameText && repeated, textOnly = sameText && !repeated)
                 } finally {
                     if (crop !== destination) crop.recycle()
                 }
@@ -185,7 +216,8 @@ internal class OutcomeExtractor(
                 if (!icon.isEmpty && !icon.contains(step.x, step.y) && found.none { Rect.intersects(it.box, icon) })
                     consider("", icon, "下一步图标", canAuto = true)
             }
-            val ranked = results.sortedByDescending { it.automatic }
+            val ranked = results.sortedWith(compareByDescending<OutcomeCandidate> { it.automatic }
+                .thenByDescending { it.corroborated })
             val reason = when {
                 ranked.any { it.automatic } -> "已排除操作前出现的标志，优先推荐页面标题和状态变化"
                 ranked.isNotEmpty() -> "以下候选需要核实，请点选或换一帧"

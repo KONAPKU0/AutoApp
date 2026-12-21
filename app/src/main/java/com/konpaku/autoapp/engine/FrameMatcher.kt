@@ -6,6 +6,7 @@ import android.graphics.Rect
 import com.konpaku.autoapp.data.Kind
 import com.konpaku.autoapp.data.Enhancement
 import com.konpaku.autoapp.data.ImageMarker
+import com.konpaku.autoapp.data.ImageGroup
 import com.konpaku.autoapp.data.Outcome
 import com.konpaku.autoapp.data.Script
 import com.konpaku.autoapp.data.Step
@@ -66,8 +67,9 @@ internal class FrameMatcher(
                 return yes ?: no?.copy(positive = false)
             }
             Kind.WAIT_IMAGE -> findTarget(step, "", step.image, bitmap, labels, region)
-                ?: step.alternate?.let { matchAlternate(it, bitmap) }
-                ?: step.variants.firstNotNullOfOrNull { matchAlternate(it, bitmap) }
+                ?: if (step.imageGroup?.anchor != null) null else
+                    step.alternate?.let { matchAlternate(it, bitmap) }
+                        ?: step.variants.firstNotNullOfOrNull { matchAlternate(it, bitmap) }
             Kind.TAP_IMAGE -> findTarget(step, "", step.image, bitmap, labels, region)
             Kind.WAIT_TEXT -> findTarget(step, step.text, step.image, bitmap, labels, region)
                 ?: step.variants.firstNotNullOfOrNull { matchAlternate(it, bitmap) }
@@ -150,7 +152,9 @@ internal class FrameMatcher(
                 return true
             }
         }
-        if (result.image.isNotBlank() && matchImage(result.image, result.threshold, bitmap, region, result.enhance) != null) return true
+        if (result.image.isNotBlank() && matchImage(result.image, result.threshold, bitmap, region,
+                result.enhance, result.imageGroup, labels) != null) return true
+        if (result.imageGroup?.anchor != null) return false
         return result.alternate?.let { matchAlternate(it, bitmap) } != null ||
             result.variants.any { matchAlternate(it, bitmap) != null }
     }
@@ -160,10 +164,19 @@ internal class FrameMatcher(
         return matchImage(marker.image, marker.threshold, bitmap, bounds)?.let { Hit(it.centerX(), it.centerY()) }
     }
 
-    private fun matchImage(image: String, threshold: Float, bitmap: Bitmap, region: Rect?, enhance: Enhancement = Enhancement()): Rect? {
-        val template = (drafts[image]?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+    private fun loadImage(image: String) = (drafts[image]?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
             ?: BitmapFactory.decodeFile(store.file(script, image).path))
             ?: error("脚本缺少模板图片")
+
+    private fun matchImage(image: String, threshold: Float, bitmap: Bitmap, region: Rect?,
+                           enhance: Enhancement = Enhancement(), group: ImageGroup? = null,
+                           labels: List<Label> = emptyList()): Rect? {
+        if (group != null) {
+            val best = group.locate(image, bitmap, labels, region, enhance, threshold, vision, ::loadImage)
+            testedImage = best
+            return best?.takeIf { it.score >= threshold }?.also { evidence = it }?.box
+        }
+        val template = loadImage(image)
         return try {
             val best = if (enhance.imageActive)
                 vision.matchEnhanced(bitmap, template, region, enhance) else vision.match(bitmap, template, region)
@@ -199,7 +212,8 @@ internal class FrameMatcher(
         }
         if (image.isBlank()) return null
         val box = matchImage(image, step.threshold, bitmap, region,
-            if (image == step.image) step.enhance else Enhancement()) ?: return null
+            if (image == step.image) step.enhance else Enhancement(),
+            if (image == step.image) step.imageGroup else null, labels) ?: return null
         if (step.kind.isTap() && step.templateBox != null && image == step.image) return relativeHit(step, box)
         // A crop at the border is clamped, so its centre need not be the original press point.
         if (step.before.isNotBlank() && step.events.isNotEmpty() && step.image == image) {

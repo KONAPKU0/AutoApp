@@ -15,7 +15,7 @@ private fun Store.iconKey(script: Script, step: Step): String {
     val folder = iconDirectory(script).parentFile!!
     val identity = Step("", step.kind, step.x, step.y, text = step.text, image = step.image,
         before = step.before, outcome = step.outcome, region = step.region, threshold = step.threshold,
-        enhance = step.enhance, templateBox = step.templateBox, verifyResult = step.verifyResult)
+        enhance = step.enhance, templateBox = step.templateBox, verifyResult = step.verifyResult, imageGroup = step.imageGroup)
     val digest = MessageDigest.getInstance("SHA-256")
     digest.update(codec.encodeToString(identity).toByteArray())
     for (path in listOf(step.image, step.before)) {

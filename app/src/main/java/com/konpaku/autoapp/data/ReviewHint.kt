@@ -58,7 +58,7 @@ data class ReviewChoice(
         validate(step)
         return step.copy(
             kind = if (image.isEmpty()) Kind.TAP_TEXT else Kind.TAP_IMAGE,
-            text = text, image = image, region = area, templateBox = box,
+            text = text, image = image, region = area, templateBox = box, imageGroup = null,
             threshold = .90f, fuzzy = fuzzy, enhance = enhance,
             manual = true, allowRetry = false, reviewHint = null,
         )

@@ -6,6 +6,12 @@ AutoApp records and replays Android game routines on a virtual display. Record s
 
 **Android 10+ · ARM64 · Requires [Shizuku](https://shizuku.rikka.app/) · Simplified Chinese interface**
 
+## 2.6 · Multiple templates and nearby text
+
+Select **图片** for a tap or wait, draw the primary template and choose **添加同位置模板** to add up to three appearances from the same page. All share the crop size, mask, threshold and tap offset. Choose **关联附近文字** to pair an icon with a distinctive label or row title. Both must match within 16 pixels of their recorded relative positions. Conflicting locations pause playback.
+
+Automatic result checks compare the original screen with later frames and prioritize stable text and position. When the artwork moves, corroborated text can stand alone. Loading, warnings and conflicting evidence require review.
+
 ## 2.5 · Repair a missed image tap while paused
 
 Open **异常诊断 → 图标匹配诊断** to compare the original template, the failed crop and match scores. When **应用推荐并继续** is available, AutoApp verifies two live frames, saves a revision and resumes the queue. Stop and undo in the editor to restore the earlier version.

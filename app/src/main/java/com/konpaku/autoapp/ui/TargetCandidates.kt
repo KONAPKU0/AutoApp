@@ -63,7 +63,7 @@ internal suspend fun compareTargets(
         labels.none { Safety.approval(it.text) }) { "涉及确认或受限操作，请手动查看原图" }
     suspend fun trial(rule: RecognitionRule, original: Boolean = false): FrameInspection {
         val draft = rule.applyTarget(step)
-        val inputs = rule.crop?.let { mapOf(it.name to it.bytes) }.orEmpty()
+        val inputs = rule.draftImages
         // An alternate appearance on a wait must not be mistaken for the new candidate.
         return inspectFrame(host, script, if (original) draft else draft.copy(alternate = null, variants = emptyList()),
             frame, result = false, drafts = inputs, checkedLabels = labels)

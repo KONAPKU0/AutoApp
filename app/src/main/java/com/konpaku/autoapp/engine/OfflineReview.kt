@@ -63,6 +63,7 @@ internal class OfflineReview(
                     val names = listOfNotNull(item.before, item.after, item.image, item.otherwiseImage,
                         item.alternate?.image, result?.image, result?.alternate?.image) + item.frames +
                         (item.variants + result?.variants.orEmpty()).map { it.image } +
+                        item.imageGroup?.extra.orEmpty() + result?.imageGroup?.extra.orEmpty() +
                         item.reviewHint?.choices.orEmpty().map { it.image }
                     for (name in names) if (name.isNotBlank()) assets[name] = fingerprint(name)
                     item.yes.forEach(::collect)

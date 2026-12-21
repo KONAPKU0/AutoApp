@@ -27,12 +27,24 @@ internal data class RecognitionRule(
     val enhance: Enhancement = Enhancement(),
     // Source-image scores belong to this draft only. A step stores only the chosen settings.
     val maskReport: MaskReport? = null,
+    val group: ImageGroup? = null,
+    val extras: List<Replacement> = emptyList(),
 ) {
     val activeText get() = if (mode.words) text.trim() else ""
     val activeImage get() = if (mode.pixels) image else ""
+    val draftImages get() = (extras + listOfNotNull(crop)).associate { it.name to it.bytes }
+    private val activeGroup get() = group?.takeIf { mode == MatchMode.IMAGE }
+
+    fun withGroup(images: List<String>, anchor: WordAnchor?) = copy(
+        group = if (images.isEmpty() && anchor == null) null else ImageGroup(requireNotNull(imageBox), images, anchor),
+        extras = extras.filter { it.name in images }
+    )
 
     fun error(result: Boolean): String? = when {
         mode.pixels && image.isEmpty() -> "请先框选模板"
+        activeGroup != null && region != null && imageBox != null &&
+            (region.right - region.left < imageBox.right - imageBox.left ||
+                region.bottom - region.top < imageBox.bottom - imageBox.top) -> "搜索范围小于模板"
         !mode.words || (result && mode == MatchMode.TEXT && activeText.isBlank()) -> null
         activeText.split('|').any { it.isBlank() } -> "请选取或填写匹配文字"
         result && activeText.split('|').any { isLoadingLabel(it) || Safety.approval(it) || Safety.blocked(it) } ->
@@ -55,7 +67,7 @@ internal data class RecognitionRule(
     fun withImage(replacement: Replacement, box: Region) = copy(
         mode = if (mode == MatchMode.FALLBACK) mode else MatchMode.IMAGE,
         enhance = if (enhance.manualMask && imageBox == box) enhance else enhance.withoutAutoMask(),
-        maskReport = null, imageBox = box, image = replacement.name, region = if (mode == MatchMode.FALLBACK && text.isNotBlank())
+        maskReport = null, group = null, extras = emptyList(), imageBox = box, image = replacement.name, region = if (mode == MatchMode.FALLBACK && text.isNotBlank())
             combined(replacement.region, textBox ?: region) else replacement.region, crop = replacement
     )
 
@@ -73,6 +85,7 @@ internal data class RecognitionRule(
             else -> if (mode.words) Kind.WAIT_TEXT else Kind.WAIT_IMAGE
         }
         val anchor = when {
+            kind == Kind.WAIT_IMAGE -> imageBox
             !tap || mode == MatchMode.ORIGINAL -> null
             mode.pixels -> imageBox
             else -> textBox
@@ -81,6 +94,7 @@ internal data class RecognitionRule(
         val label = if (kind == Kind.TAP_IMAGE && base.kind == kind && base.image == activeImage) base.text
             else activeText
         return base.copy(kind = kind, text = label, image = activeImage, threshold = threshold,
+            imageGroup = activeGroup,
             enhance = activeEnhancement(), fuzzy = fuzzy, region = region, templateBox = anchor, x = x, y = y,
             alternate = base.alternate.takeIf { kind == Kind.WAIT_IMAGE })
     }
@@ -94,7 +108,7 @@ internal data class RecognitionRule(
     fun applyResult(previous: Outcome?): Outcome? {
         if (activeText.isBlank() && activeImage.isBlank()) return null
         return (previous ?: Outcome()).copy(text = activeText, image = activeImage,
-            region = region, threshold = threshold, enhance = activeEnhancement())
+            region = region, threshold = threshold, enhance = activeEnhancement(), imageGroup = activeGroup)
     }
 
     companion object {
@@ -110,13 +124,15 @@ internal data class RecognitionRule(
                 Kind.TAP_IMAGE, Kind.WAIT_IMAGE -> MatchMode.IMAGE
                 else -> mode(step.text, step.image)
             }, step.text, step.image, step.region, step.threshold, step.fuzzy, step.x, step.y,
-            enhance = step.enhance, imageBox = step.templateBox.takeIf { step.image.isNotBlank() },
+            enhance = step.enhance, group = step.imageGroup,
+            imageBox = step.imageGroup?.box ?: step.templateBox.takeIf { step.image.isNotBlank() },
             textBox = step.templateBox.takeIf { step.image.isBlank() }
         )
 
         fun result(marker: Outcome?) = RecognitionRule(
             mode(marker?.text.orEmpty(), marker?.image.orEmpty()), marker?.text.orEmpty(),
-            marker?.image.orEmpty(), marker?.region, marker?.threshold ?: .9f, enhance = marker?.enhance ?: Enhancement()
+            marker?.image.orEmpty(), marker?.region, marker?.threshold ?: .9f, enhance = marker?.enhance ?: Enhancement(),
+            group = marker?.imageGroup, imageBox = marker?.imageGroup?.box
         )
     }
 }
