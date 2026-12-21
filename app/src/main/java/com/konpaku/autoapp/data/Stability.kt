@@ -11,6 +11,7 @@ internal enum class AttemptResult { VERIFIED, TARGET_MISS, RESULT_MISS, OPTIONAL
 @Serializable
 internal data class Observation(
     val result: AttemptResult, val lookup: Long = 0, val confirm: Long = 0, val version: Long = 0,
+    val extraMs: Long = 0,
 )
 
 internal class Track(val samples: List<Observation>) {
@@ -26,11 +27,22 @@ internal class Track(val samples: List<Observation>) {
         samples.none { it.version == version && it.result == AttemptResult.VERIFIED }
     // Require three recent, uninterrupted, verified observations of this exact version.
     fun typical(version: Long, result: Boolean): Long {
-        if (unstable || version == 0L) return 0
+        if (unstable || version <= 0L) return 0
         val times = samples.asReversed().takeWhile { it.result == AttemptResult.VERIFIED && it.version == version }
             .take(7).map { if (result) it.confirm else it.lookup }.filter { it in 1..3_600_000L }.sorted()
         return if (times.size < 3) 0 else times[times.size / 2]
     }
+
+    fun timing(version: Long): Timing {
+        val added = samples.filter { version > 0 && it.version == version && it.extraMs in 1..20_000L }
+        return Timing(typical(version,false), typical(version,true), added.size,
+            added.count { it.result == AttemptResult.VERIFIED }, added.lastOrNull()?.extraMs ?: 0L)
+    }
+}
+
+internal data class Timing(val lookup: Long, val confirm: Long, val added: Int, val passed: Int, val latest: Long) {
+    val slowest get() = maxOf(lookup,confirm)
+    val phase get() = if (confirm > lookup) "点击结果" else "查找目标"
 }
 
 /** Only aggregate bounded histories of the same rule. A rename does not change recognition. */
@@ -67,9 +79,10 @@ internal class Stability(private val store: Store, private val script: Script, v
             .take(16).joinToString("") { (it.toInt() and 255).toString(16).padStart(2,'0') }
     }
     fun track(step: Step) = Track(history[key(step)].orEmpty())
-    fun record(step: Step, result: AttemptResult, lookup: Long, confirm: Long = 0) {
+    fun record(step: Step, result: AttemptResult, lookup: Long, confirm: Long = 0, extraMs: Long = 0) {
         val key = key(step)
-        val entry = Observation(result, lookup.coerceIn(0,3_600_000), confirm.coerceIn(0,3_600_000), version)
+        val entry = Observation(result, lookup.coerceIn(0,3_600_000), confirm.coerceIn(0,3_600_000), version,
+            extraMs.coerceIn(0L,20_000L))
         history[key] = (history.remove(key).orEmpty().takeLast(19) + entry)
         while (history.size > 512) history.remove(history.keys.first())
         store.saveStability(script,json.encodeToString(history).toByteArray())

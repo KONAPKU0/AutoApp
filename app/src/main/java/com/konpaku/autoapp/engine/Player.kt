@@ -60,13 +60,6 @@ class Player(
             .getOrNull()?.also { currentBook = script to it }
     }
 
-    private fun pace(script: Script, step: Step, result: Boolean): ObservationPace {
-        val stats = book(script,step)
-        val typical = if (stats != null && vision.adaptivePoll) runCatching {
-            stats.track(step).typical(stats.version,result)
-        }.getOrDefault(0L) else 0L
-        return ObservationPace(typical)
-    }
     private class SkipScript(val reason: String, val viaHome: Boolean) : Exception()
     internal var skippedByRule = false
         private set
@@ -460,6 +453,7 @@ class Player(
 
     private suspend fun popup(
         script: Script, labels: List<Label>, pending: Boolean = false,
+        window: AdaptiveWait? = null,
         belongsToScript: (PopupRule) -> Boolean = { false },
     ): Boolean {
         if (auxiliary) {
@@ -470,6 +464,10 @@ class Player(
         if (trialRun || rule.scriptId == script.id) return false
         if (labels.loading()) { waitWhileRunning(350); return true }
         if (belongsToScript(rule)) return false
+        fun guardExtraWait() = check(window?.extraPhase(SystemClock.uptimeMillis()) != true) {
+            "已进入额外等待，出现弹窗，请手动处理"
+        }
+        guardExtraWait()
         rule.requireHelper(helpers[rule.scriptId])
         val n = popupBudget.take(rule,pending || unverifiedAction || (acted && !confirmed))
         val label = "${rule.kind.label} · ${rule.title} · $n/${rule.limit}"
@@ -477,6 +475,7 @@ class Player(
         if (trace.size >= 160) trace.removeFirst()
         trace.addLast("${System.currentTimeMillis()}\t$currentRound\t$currentStep\tPOPUP\t$label")
         if (rule.kind == PopupKind.NETWORK) waitWhileRunning(1_000L * n)
+        guardExtraWait()
         runHelper(rule.scriptId,rule)
         waitWhileRunning(if (rule.kind == PopupKind.NETWORK) 1_500L else 500L)
         return true
@@ -692,6 +691,17 @@ class Player(
         var recovering: VerifiedProgress? = null
         var restartRequested = false
         val stats = book(script,step)
+        // The same history is used for pacing and deadlines. Trials and helper scripts have no book.
+        val track = stats?.let { runCatching { it.track(step) }.getOrNull() }
+        var seconds = if (stats != null) vision.adaptiveWaitSeconds else 0
+        var observed: AdaptiveWait? = null
+        fun window(verifying: Boolean): AdaptiveWait {
+            val timeout = if (verifying && step.outcome == null) maxOf(step.timeoutMs,next?.timeoutMs ?: 0L)
+                else step.timeoutMs
+            val typical = track?.typical(stats?.version ?: 0L,verifying) ?: 0L
+            val cap = step.extraWaitLimit(seconds,script.recovery.mode,verifying)
+            return AdaptiveWait(SystemClock.uptimeMillis(),timeout,cap,typical).also { observed = it }
+        }
         val start = SystemClock.uptimeMillis()
         var locatedAt = 0L
         var recorded = false
@@ -700,7 +710,8 @@ class Player(
             recorded = true
             val now = SystemClock.uptimeMillis()
             val found = if (locatedAt == 0L) now else locatedAt
-            runCatching { stats.record(step,status,found-start,now-found) }
+            val verificationTime = if (sent != null) now-found else 0L
+            runCatching { stats.record(step,status,found-start,verificationTime,observed?.extraUsed(now) ?: 0L) }
         }
         try {
             while (true) {
@@ -729,7 +740,7 @@ class Player(
                     }
                     val previous = sent
                     if (previous != null) {
-                        confirm(script, matcher, step, next, requireNotNull(result), previous, progress)
+                        confirm(script, matcher, step, next, requireNotNull(result), previous, window(true), progress)
                         mark(AttemptResult.VERIFIED)
                         previous.iconSample?.let { sample ->
                             // A failed save must never result in dispatching this tap a second time.
@@ -764,7 +775,7 @@ class Player(
                         lines.clear()
                         recovering = null
                     }
-                    val target = locate(script, matcher, step, inject, result, progress)
+                    val target = locate(script, matcher, step, inject, result, window(false), progress)
                     locatedAt = SystemClock.uptimeMillis()
                     if (!inject || !target.hit.positive)
                         mark(if (target.hit.positive) AttemptResult.VERIFIED else AttemptResult.OPTIONAL)
@@ -784,6 +795,7 @@ class Player(
                 } catch (e: Finished) {
                     throw e
                 } catch (_: Interrupted) {
+                    seconds = 0
                     recorded = true
                     sent?.iconSample = null
                     sent?.watch?.suspendRetries()
@@ -792,6 +804,7 @@ class Player(
                         sent = null
                     }
                 } catch (e: Exception) {
+                    seconds = 0
                     sent?.iconSample = null
                     sent?.watch?.suspendRetries()
                     release()
@@ -883,10 +896,9 @@ class Player(
 
     private suspend fun locate(
         script: Script, matcher: FrameMatcher, step: Step, inject: Boolean,
-        result: Outcome?, progress: (String) -> Unit,
+        result: Outcome?, window: AdaptiveWait, progress: (String) -> Unit,
     ): Target {
-        val cadence = pace(script,step,result = false)
-        val deadline = SystemClock.uptimeMillis() + step.timeoutMs
+        val cadence = ObservationPace(window.typical)
         var loadingUntil = 0L
         val stableObservation = if ((!inject && step.stableObservation) || step.modeChange()) StableObservation() else null
         val repair = corrected[step]?.takeIf { it.incident.script === script && inject && !auxiliary }
@@ -895,7 +907,7 @@ class Player(
         val calibration = if (collectIcon && step.imageGroup == null) IconCalibration(script, step, store, vision) else null
         var absent = false
         var sawTarget = false
-        while (SystemClock.uptimeMillis() < deadline) {
+        while (SystemClock.uptimeMillis() < window.deadline) {
             checkRunning()
             absent = false
             verify(script)
@@ -903,12 +915,14 @@ class Player(
             try {
                 val labels = matcher.read(bitmap)
                 checkRunning()
+                val loading = labels.loading()
+                window.observe(SystemClock.uptimeMillis(),loading)?.let(progress)
                 val matched by lazy(LazyThreadSafetyMode.NONE) {
                     if (repair == null) matcher.find(observation(step), bitmap, labels)
                     else repair.find(matcher, bitmap, labels, store, vision)
                 }
                 var recordedReward: PopupRule? = null
-                if (popup(script,labels) { rule ->
+                if (popup(script,labels,window=window) { rule ->
                     rule.belongsToScript(inject, observed = { matched != null }, recordedTitle = {
                         matcher.recordedTitle(step,rule.title).also { if (it) recordedReward = rule }
                     })
@@ -918,7 +932,7 @@ class Player(
                 }
                 val now = SystemClock.uptimeMillis()
                 // Manual observations can still explicitly wait for Loading.
-                if ((inject || stableObservation != null || step.onTimeout.skips) && labels.loading()) {
+                if ((inject || stableObservation != null || step.onTimeout.skips || window.extraPhase(now)) && loading) {
                     stableObservation?.observe(null)
                     if (loadingUntil == 0L) progress("等待加载结束")
                     loadingUntil = now + 500
@@ -940,10 +954,10 @@ class Player(
                     val chosen = repair?.revised ?: repaired ?: step
                     val imageHit = candidate?.positive == true && matcher.evidence?.text?.isEmpty() == true
                     if (candidate != null) sawTarget = true
-                    absent = !sawTarget && !labels.loading()
+                    absent = !sawTarget && !loading
                     val hit = if (stableObservation?.observe(candidate?.positive, candidate?.page) == false) null else candidate
                     checkRunning()
-                    if (SystemClock.uptimeMillis() >= deadline) break
+                    if (SystemClock.uptimeMillis() >= window.deadline) break
                     if (hit != null) {
                         if (!inject || !hit.positive) return Target(hit)
                         guardPopupTap(labels,hit)
@@ -955,9 +969,11 @@ class Player(
                         val fresh = capture()
                         var sample: ByteArray? = null
                         val stable = try {
-                            val popupLines = activePopup?.let { matcher.read(fresh).also { guardPopupTap(it,hit) } }
+                            // Only share within this exact capture, never across frames or actions.
+                            val freshLabels by lazy(LazyThreadSafetyMode.NONE) { matcher.read(fresh) }
+                            val popupLines = activePopup?.let { freshLabels.also { guardPopupTap(it,hit) } }
                             if (recordedReward != null) {
-                                val current = matcher.read(fresh)
+                                val current = freshLabels
                                 check(!current.loading() && identifyPopup(current) == recordedReward) {
                                     "录制的奖励弹窗已变化，请手动核对"
                                 }
@@ -969,14 +985,14 @@ class Player(
                                     !matcher.arrived(result,fresh,popupLines,beforeTap = true)
                             } else if (repair != null) {
                                 // The user may have navigated after diagnosis. Never use the incident as a tap.
-                                val live = matcher.read(fresh)
+                                val live = freshLabels
                                 imageHit && recordedReward == null && activePopup == null &&
                                     repair.find(matcher, fresh, live, store, vision) == hit
                             } else if (imageHit && !hit.approval && recordedReward == null && activePopup == null &&
                                 (masked || collectIcon)) {
                                 // A moving background is expected. Re-match the actual foreground, with
                                 // the original anchor and the same policy checks, in a new capture.
-                                val live = matcher.read(fresh)
+                                val live = freshLabels
                                 val unchanged = !live.loading() && identifyPopup(live) == null &&
                                     live.none { Safety.approval(it.text) } &&
                                     matcher.find(chosen, fresh, live) == hit && matcher.evidence?.text?.isEmpty() == true &&
@@ -987,7 +1003,7 @@ class Player(
                                 if (safe && collectIcon) sample = lastFrame
                                 unchanged && (repaired == null || safe) && (masked || matcher.sameTarget(bitmap, fresh, hit))
                             } else if (hit.approval || step.modeChange()) {
-                                val live = popupLines ?: matcher.read(fresh)
+                                val live = freshLabels
                                 !live.loading() && matcher.sameTarget(bitmap, fresh, hit) &&
                                     matcher.find(chosen, fresh, live) == hit &&
                                     (result == null || !matcher.arrived(result, fresh, live, beforeTap = true))
@@ -996,7 +1012,7 @@ class Player(
                         if (stable) {
                             checkRunning()
                             verify(script)
-                            if (SystemClock.uptimeMillis() >= deadline) break
+                            if (!window.dispatchAllowed(SystemClock.uptimeMillis())) break
                             if (repaired != null) progress("已在新画面复核图标蒙版，等待点击结果")
                             if (debugging || result == null || repaired != null || repair != null || !matcher.navigationVisible(step, hit, labels))
                                 return Target(hit, iconSample = sample, calibration = repaired?.enhance)
@@ -1005,7 +1021,7 @@ class Player(
                     }
                 }
             } finally { bitmap.recycle() }
-            pollDelay(cadence,loadingUntil,deadline,verifying = false)
+            pollDelay(cadence,loadingUntil,window.pollUntil(SystemClock.uptimeMillis()),verifying = false)
         }
         checkRunning()
         verify(script)
@@ -1044,31 +1060,31 @@ class Player(
 
     private suspend fun confirm(
         script: Script, matcher: FrameMatcher, step: Step, next: Step?, result: Outcome,
-        sent: Target, progress: (String) -> Unit,
+        sent: Target, window: AdaptiveWait, progress: (String) -> Unit,
     ) {
         val watch = sent.watch
-        val cadence = pace(script,step,result = true)
-        val timeout = if (step.outcome == null) maxOf(step.timeoutMs, next?.timeoutMs ?: 0L) else step.timeoutMs
-        val deadline = SystemClock.uptimeMillis() + timeout
+        val cadence = ObservationPace(window.typical)
         var loadingUntil = 0L
         progress("等待点击结果")
-        while (SystemClock.uptimeMillis() < deadline) {
+        while (SystemClock.uptimeMillis() < window.deadline) {
             checkRunning()
             verify(script)
             val bitmap = capture()
             try {
                 val labels = matcher.read(bitmap)
                 checkRunning()
+                val loading = labels.loading()
+                window.observe(SystemClock.uptimeMillis(),loading)?.let(progress)
                 val reached by lazy(LazyThreadSafetyMode.NONE) {
                     if (step.modeChange()) matcher.find(step,bitmap,labels)?.positive == false
                     else matcher.arrived(result, bitmap, labels)
                 }
-                if (popup(script,labels,pending=true) { rule ->
+                if (popup(script,labels,pending=true,window=window) { rule ->
                     rule.belongsToScript(inject = false, observed = { reached })
                 }) { watch.suspendRetries(); continue }
                 val now = SystemClock.uptimeMillis()
-                if (now >= deadline) break
-                if (labels.loading()) {
+                if (now >= window.deadline) break
+                if (loading) {
                     watch.defer(now)
                     loadingUntil = now + 500
                 } else if (now >= loadingUntil) {
@@ -1081,11 +1097,11 @@ class Player(
                             "验证时出现陌生确认弹窗，请手动处理"
                         }
                     }
-                    val original = !arrived && sent.reference != null &&
+                    val original = !arrived && window.dispatchAllowed(now) && sent.reference != null &&
                         matcher.samePage(sent.reference, bitmap, sent.hit) &&
                         matcher.sameLabels(sent.labels, labels) && matcher.navigationVisible(step, sent.hit, labels)
                     checkRunning()
-                    if (SystemClock.uptimeMillis() >= deadline) break
+                    if (SystemClock.uptimeMillis() >= window.deadline) break
                     when (watch.inspect(now, arrived, original)) {
                         OutcomeWatch.Decision.VERIFIED -> {
                             verify(script)
@@ -1093,22 +1109,27 @@ class Player(
                             return
                         }
                         OutcomeWatch.Decision.RETRY -> {
-                            if (!safeToRetry(matcher, step, result, sent, bitmap, labels)) {
+                            if (!window.dispatchAllowed(SystemClock.uptimeMillis()) ||
+                                !safeToRetry(matcher, step, result, sent, bitmap, labels)) {
                                 watch.suspendRetries()
                             } else {
                                 verify(script)
                                 checkRunning()
-                                if (SystemClock.uptimeMillis() >= deadline) break
+                                if (!window.dispatchAllowed(SystemClock.uptimeMillis())) {
+                                    watch.suspendRetries()
+                                    continue
+                                }
                                 progress("原页面未响应，重试 ${watch.retries + 1}/${OutcomeWatch.MAX_RETRIES}")
-                                gesture(script, step, sent.hit)
-                                watch.retried(SystemClock.uptimeMillis())
+                                if (gesture(script, step, sent.hit, retryWindow=window))
+                                    watch.retried(SystemClock.uptimeMillis())
+                                else watch.suspendRetries()
                             }
                         }
                         OutcomeWatch.Decision.WAIT -> Unit
                     }
                 }
             } finally { bitmap.recycle() }
-            pollDelay(cadence,loadingUntil,deadline,verifying = true)
+            pollDelay(cadence,loadingUntil,window.pollUntil(SystemClock.uptimeMillis()),verifying = true)
         }
         throw Miss(if (step.modeChange()) "未确认切到自动，请核对开关后继续，不会重复点击"
             else "等待点击结果超时，继续时只检查结果")
@@ -1125,7 +1146,8 @@ class Player(
         return BitmapFactory.decodeByteArray(data, 0, data.size) ?: error("画面解码失败")
     }
 
-    private suspend fun gesture(script: Script, step: Step, hit: Hit, dispatch: () -> Unit = {}) {
+    private suspend fun gesture(script: Script, step: Step, hit: Hit,
+                                retryWindow: AdaptiveWait? = null, dispatch: () -> Unit = {}): Boolean {
         // Retire the prior boundary before a DOWN can reach the device, including popup helpers.
         journal?.invalidate()
         val trace = if (step.kind == Kind.SWIPE || step.kind == Kind.TRACE || step.kind == Kind.LONG_PRESS) {
@@ -1154,6 +1176,12 @@ class Player(
                 }
                 checkRunning()
                 if (first) {
+                    // Progress callbacks, journal writes and the first event delay can cross the boundary.
+                    // After DOWN, always finish the gesture or release the contact normally.
+                    if (retryWindow != null && !retryWindow.dispatchAllowed(SystemClock.uptimeMillis())) {
+                        complete = true
+                        return false
+                    }
                     debug?.dispatch()
                     dispatch()
                     first = false
@@ -1161,6 +1189,7 @@ class Player(
                 check(device.touch(event.action, event.x, event.y, event.contact)) { "触控发送失败" }
             }
             complete = true
+            return true
         } finally {
             if (!complete) release()
         }

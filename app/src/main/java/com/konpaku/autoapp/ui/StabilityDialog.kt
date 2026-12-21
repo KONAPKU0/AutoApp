@@ -14,7 +14,7 @@ import com.konpaku.autoapp.data.*
 import kotlinx.coroutines.*
 
 private data class RecordRow(val address: StepAddress, val track: Track, val stale: Boolean,
-    val samples: Int, val suggestedMask: Boolean, val timing: String) {
+    val samples: Int, val suggestedMask: Boolean, val timing: Timing) {
     val affected get() = stale || track.unstable
 }
 
@@ -34,16 +34,13 @@ internal fun StabilityDialog(host: AutoApp, script: Script, close: () -> Unit,
                 val step = address.step(script)
                 val track = book.track(step)
                 if (track.samples.isEmpty()) return@mapNotNull null
-                val times = listOf(false,true).mapNotNull { result ->
-                    val ms = track.typical(version,result)
-                    if (ms == 0L) null else (if (result) "结果" else "查找") + "中位用时 $ms ms"
-                }
                 RecordRow(address, track, track.outdated(version), host.store.iconSamples(script,step).size,
-                    host.store.recalledIcon(script,step)?.let { it != step.enhance } == true, times.joinToString(" · "))
-            }.sortedByDescending { it.affected }
+                    host.store.recalledIcon(script,step)?.let { it != step.enhance } == true, track.timing(version))
+            }.sortedWith(compareByDescending<RecordRow> { it.affected }.thenByDescending { it.timing.slowest })
         }
     }
     val flagged = rows.orEmpty().filter { it.affected }.map { it.address.root }.distinct()
+    val slowest = remember(rows) { rows?.maxByOrNull { it.timing.slowest }?.takeIf { it.timing.slowest >= 2000L } }
     FullEditorDialog(close) {
         Row(Modifier.padding(horizontal = 12.dp),verticalAlignment = Alignment.CenterVertically) {
             Text("运行稳定性", Modifier.weight(1f),style = MaterialTheme.typography.titleLarge)
@@ -60,6 +57,20 @@ internal fun StabilityDialog(host: AutoApp, script: Script, close: () -> Unit,
         }
         LazyColumn(Modifier.weight(1f),contentPadding = PaddingValues(12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (slowest != null) item {
+                val timing = slowest.timing
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                        Text("最耗时 · ${slowest.address.label(script)} · ${slowest.address.step(script).name}",
+                            style=MaterialTheme.typography.titleMedium)
+                        Text("${timing.phase}中位用时 ${timing.slowest} ms · 当前版本连续成功至少 3 次")
+                        Text(if (timing.confirm > timing.lookup) "检查完成标志是否出现较晚，优先选择能明确证明成功的标志。"
+                            else "如果按钮位置固定，可缩小识别范围。页面本身加载慢时可在设置中调整自适应等待。",
+                            style=MaterialTheme.typography.bodySmall)
+                        TextButton({ edit(slowest.address) },enabled=ready) { Text("检查耗时步骤") }
+                    }
+                }
+            }
             items(rows.orEmpty(),key = { it.address }) { item ->
                 val step = item.address.step(script)
                 val stats = item.track
@@ -69,7 +80,13 @@ internal fun StabilityDialog(host: AutoApp, script: Script, close: () -> Unit,
                         Text(stats.percent?.let { "验证通过 ${stats.passed}/${stats.tested} · $it%" } ?: "暂无需验证的结果")
                         Text("目标超时 ${stats.targets} · 结果超时 ${stats.results} · 跳过 ${stats.absent}",
                             style = MaterialTheme.typography.bodySmall)
-                        if (item.timing.isNotBlank()) Text(item.timing,style = MaterialTheme.typography.bodySmall)
+                        val timing = item.timing
+                        if (timing.slowest > 0L) Text(listOfNotNull(
+                            "查找中位用时 ${timing.lookup} ms".takeIf { timing.lookup > 0L },
+                            "结果中位用时 ${timing.confirm} ms".takeIf { timing.confirm > 0L }
+                        ).joinToString(" · "),style=MaterialTheme.typography.bodySmall)
+                        if (timing.added > 0) Text("当前版本追加等待 ${timing.added} 次 · 其中 ${timing.passed} 次通过 · 最近追加 ${timing.latest} ms",
+                            style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.primary)
                         if (item.stale) Text("游戏版本已变化，当前版本尚未验证。建议用虚拟屏试识别。",
                             color = MaterialTheme.colorScheme.tertiary)
                         if (item.samples > 0) Text("本机成功样本 ${item.samples} 张",style = MaterialTheme.typography.bodySmall)

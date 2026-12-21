@@ -1,12 +1,17 @@
 package com.konpaku.autoapp.ui
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.konpaku.autoapp.*
+import com.konpaku.autoapp.engine.DEFAULT_WAIT_SECONDS
+import com.konpaku.autoapp.engine.WAIT_SECONDS
+import com.konpaku.autoapp.engine.waitLimits
 
 @Composable
 internal fun PowerSettings(host: AutoApp) {
@@ -33,6 +38,9 @@ internal fun PowerSettings(host: AutoApp) {
         })
     }
     Text("加载期间或多次未找到目标时延长检查间隔。仍会核对弹窗和操作结果。",style=MaterialTheme.typography.bodySmall)
+    PowerThreshold(host,WAIT_SECONDS,DEFAULT_WAIT_SECONDS,"自适应等待 · 每步最多追加",waitLimits," 秒")
+    Text("近期同版本连续成功至少 3 次且接近超时，或临近超时时仍持续加载，可延长等文字、等图片和点击结果的时间。最多追加原时限的一倍，原时限不足 3 秒时不追加。跳过和条件判断保持原时限，追加期间不会重试点击。",
+        style=MaterialTheme.typography.bodySmall)
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text("电量和温度提醒",Modifier.weight(1f))
         Switch(alerts,{
@@ -55,13 +63,13 @@ private fun PowerThreshold(host:AutoApp,key:String,initial:Int,title:String,valu
     var selected by remember(key) { mutableIntStateOf(prefs.getInt(key,initial)) }
     Column {
         Text(title,style=MaterialTheme.typography.labelLarge)
-        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
             values.forEach { value ->
                 FilterChip(selected == value,onClick={
                     selected=value
                     prefs.edit().putInt(key,value).apply()
                     host.service?.power?.refresh()
-                },label={ Text("$value$suffix") })
+                },label={ Text(if (key == WAIT_SECONDS && value == 0) "关闭" else "$value$suffix") })
             }
         }
     }
