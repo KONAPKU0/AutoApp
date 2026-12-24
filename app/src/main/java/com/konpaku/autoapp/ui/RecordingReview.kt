@@ -31,11 +31,14 @@ import com.konpaku.autoapp.data.ReviewSource
 import com.konpaku.autoapp.engine.OfflineReview
 import com.konpaku.autoapp.engine.ReviewItem
 import com.konpaku.autoapp.engine.ReviewStatus
+import com.konpaku.autoapp.engine.interruptedStep
+import com.konpaku.autoapp.engine.nextPriority
+import com.konpaku.autoapp.engine.reviewPriorities
 import com.konpaku.autoapp.engine.reviewTargets
 import com.konpaku.autoapp.recorder.RecordingPlan
 import kotlinx.coroutines.*
 
-private enum class ReviewFilter { DEFERRED, ALL, ISSUES, CHANGES, NOTICES }
+private enum class ReviewFilter { DEFERRED, ALL, ISSUES, CHANGES, NOTICES, PRIORITY }
 
 @Composable
 internal fun RecordingReview(host: AutoApp, script: Script, pending: List<DeferredReview>,
@@ -48,12 +51,18 @@ internal fun RecordingReview(host: AutoApp, script: Script, pending: List<Deferr
     val cache = remember(script.id, round) { OfflineReview.Cache() }
     val rows = remember(script, round) { mutableStateListOf<ReviewItem>() }
     var plan by remember(script, round) { mutableStateOf<RecordingPlan?>(null) }
+    var failure by remember(script, round) { mutableStateOf<StepAddress?>(null) }
     var scan by remember(script, round) { mutableStateOf<Job?>(null) }
     var notice by remember(script, round) { mutableStateOf("") }
     var filter by rememberSaveable(script.id) {
-        mutableStateOf(if (batch || pending.isEmpty()) ReviewFilter.ALL else ReviewFilter.DEFERRED)
+        mutableStateOf(when {
+            batch -> ReviewFilter.ALL
+            pending.isNotEmpty() -> ReviewFilter.DEFERRED
+            else -> ReviewFilter.PRIORITY
+        })
     }
     val deferred = filter == ReviewFilter.DEFERRED
+    val priority = filter == ReviewFilter.PRIORITY
     val pendingList = rememberLazyListState()
     val listState = rememberLazyListState()
     val scrollScope = rememberCoroutineScope()
@@ -74,7 +83,10 @@ internal fun RecordingReview(host: AutoApp, script: Script, pending: List<Deferr
                 withContext(Dispatchers.Main.immediate) { rows += row }
             }
             if (selected != null) review.testSelection(selected, ::report)
-            else plan = review.run(::report)
+            else {
+                failure = withContext(Dispatchers.IO) { script.interruptedStep(host.store) }
+                plan = review.run(::report)
+            }
         } catch (e: CancellationException) {
             notice = "已停止检查，未修改脚本"
             throw e
@@ -84,6 +96,11 @@ internal fun RecordingReview(host: AutoApp, script: Script, pending: List<Deferr
             scan = null
             restoring = false
         }
+    }
+    // Publish a stable queue only after a complete scan. A partial/cancelled check cannot
+    // certify that there are no issues, or reshuffle the next button while the user taps it.
+    val priorities = remember(script, plan, failure) {
+        if (plan == null) emptyList() else script.reviewPriorities(rows, failure)
     }
     val proposals = plan?.proposals.orEmpty()
     val selection = proposals.indices.filterTo(mutableSetOf()) { proposals[it].index !in omitted }
@@ -97,7 +114,7 @@ internal fun RecordingReview(host: AutoApp, script: Script, pending: List<Deferr
     val typography = MaterialTheme.typography
     val list = rows.filter { row ->
         when (filter) {
-            ReviewFilter.DEFERRED -> false
+            ReviewFilter.DEFERRED, ReviewFilter.PRIORITY -> false
             ReviewFilter.ALL -> true
             ReviewFilter.ISSUES -> row.needsReview
             ReviewFilter.NOTICES -> row.notice != null && row.index !in ignored
@@ -112,7 +129,8 @@ internal fun RecordingReview(host: AutoApp, script: Script, pending: List<Deferr
         edit(address,compare)
     }
     val targets = if (deferred) pending.mapTo(mutableSetOf()) { it.address } else list.reviewTargets()
-    val next = tree.nextMatch(cursor,targets)
+    val lead = priorities.nextPriority(cursor)
+    val next = if (priority) lead?.at else tree.nextMatch(cursor,targets)
     FullEditorDialog({ if (ready) close() }) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(if (batch) "批量试识别" else "集中检查", Modifier.weight(1f), style = typography.titleLarge)
@@ -128,7 +146,10 @@ internal fun RecordingReview(host: AutoApp, script: Script, pending: List<Deferr
                 modifier = Modifier.fillMaxWidth())
             if (batch) Text("已匹配 ${rows.count { it.status == ReviewStatus.MATCHED }} · 需核对 $flagged · 略过 ${rows.count { it.status == ReviewStatus.SKIPPED }}",
                 style = typography.labelLarge, color = colors.primary)
-            Text(if (deferred) "选用候选会立即保存。待办可逐项核对。"
+            Text(if (priority && plan == null) "先核对本地截图，再按影响排序。检查期间不会点击游戏。"
+                else if (priority && lead != null) "建议先看 · " + lead.at.label(script) + " · " + lead.reason.title
+                else if (priority) "暂无优先修复项。建议离线试跑，核对页面和分支。"
+                else if (deferred) "选用候选会立即保存。待办可逐项核对。"
                 else if (batch) "按原步骤编号比对本地截图，不点击游戏、不改写规则。"
                 else "体检 · 复测通过 ${rows.count { !it.needsReview && it.repeat?.reliable == true }} · 待核对 ${rows.count { it.needsReview && it.status != ReviewStatus.PROBLEM }} · 需修正 ${rows.count { it.status == ReviewStatus.PROBLEM }}",
                 style = typography.bodySmall, color = colors.onSurfaceVariant)
@@ -139,9 +160,15 @@ internal fun RecordingReview(host: AutoApp, script: Script, pending: List<Deferr
                 val compact = PaddingValues(horizontal=5.dp,vertical=8.dp)
                 if (next != null) FilledTonalButton(enabled = ready,onClick = { inspect(next,false) },
                     modifier=Modifier.weight(1.2f),contentPadding=compact) {
-                    Text(if (cursor == null) "开始核对" else "核对下一项")
+                    Text(when {
+                        !priority -> if (cursor == null) "开始核对" else "核对下一项"
+                        cursor == null || priorities.size == 1 -> "优先处理"
+                        else -> "处理下一项"
+                    })
                 }
-                OutlinedButton(enabled = ready,onClick = simulate,
+                if (priority && plan != null && lead == null) Button(enabled = ready, onClick = simulate,
+                    modifier=Modifier.weight(1f),contentPadding=compact) { Text("离线试跑") }
+                else OutlinedButton(enabled = ready,onClick = simulate,
                     modifier=Modifier.weight(1f),contentPadding=compact) { Text("离线试跑") }
                 TextButton(enabled = ready,onClick = append,
                     modifier=Modifier.weight(1f),contentPadding=compact) { Text("追加录制") }
@@ -149,6 +176,8 @@ internal fun RecordingReview(host: AutoApp, script: Script, pending: List<Deferr
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (pending.isNotEmpty() || deferred) FilterChip(deferred,
                     { select(ReviewFilter.DEFERRED) }, { Text("稍后处理 ${pending.size}") })
+                if (!batch) FilterChip(priority, { select(ReviewFilter.PRIORITY) },
+                    { Text(if (plan == null) "优先修复" else "优先修复 ${priorities.size}") })
                 FilterChip(filter == ReviewFilter.ALL, { select(ReviewFilter.ALL) }, { Text("全部") })
                 if (notices > 0 || filter == ReviewFilter.NOTICES) FilterChip(filter == ReviewFilter.NOTICES,
                     { select(ReviewFilter.NOTICES) }, { Text("疑似公告 $notices") })
@@ -164,7 +193,30 @@ internal fun RecordingReview(host: AutoApp, script: Script, pending: List<Deferr
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = if (deferred) pendingList else listState,
             contentPadding = PaddingValues(16.dp, 6.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (script.hasSequenceNotes()) item {
+            if (priority) {
+                val complete = plan
+                if (complete == null) item {
+                    Text(if (scan != null) "正在核对素材与完成条件…" else "检查尚未完成，请重新检查。")
+                } else {
+                    items(priorities, key = { it.at }) { item ->
+                        PriorityCard(host, script, item, complete, ready, ::inspect)
+                    }
+                    item {
+                        Text("完成标志 · ${complete.finish}", style = typography.titleSmall)
+                        Text("仅有一张来源图的目标不计为复测失败。请在「全部」查看所有检查结果，离线匹配也无法验证实际点击。",
+                            style = typography.bodySmall, color = colors.onSurfaceVariant)
+                        if (notices > 0) TextButton(onClick = { select(ReviewFilter.NOTICES) }) {
+                            Text("查看 ${notices} 条可能的公告")
+                        }
+                        if (proposals.isNotEmpty()) TextButton(onClick = { select(ReviewFilter.CHANGES) }) {
+                            Text("查看全部 ${proposals.size} 条优化建议")
+                        }
+                    }
+                    if (script.hasSequenceNotes()) item { SequenceNotes(script, ready) { inspect(StepAddress(it), false) } }
+                }
+                return@LazyColumn
+            }
+            if (!batch && script.hasSequenceNotes()) item {
                 SequenceNotes(script, ready) { inspect(StepAddress(it), false) }
             }
             if (deferred) {
@@ -267,7 +319,7 @@ internal fun RecordingReview(host: AutoApp, script: Script, pending: List<Deferr
                 }
             }
         }
-        if (!deferred && proposals.isNotEmpty()) Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+        if (!deferred && !priority && proposals.isNotEmpty()) Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
             if (revision != null && revision.steps.count { it.lostJump } > script.steps.count { it.lostJump })
                 Text("跳转目标将失效，相关超时会改为暂停。", color = colors.error, style = typography.bodySmall)
             Text(if (selection.isNotEmpty() && revision == null) "所选建议未通过校验，请调整选择"

@@ -52,6 +52,8 @@ internal data class SimulationRow(
 }
 
 internal data class SimulationReport(val rows: List<SimulationRow>, val warnings: List<String>, val homeReady: Boolean = false) {
+    // Group pages on the simulation worker before publishing the report to Compose.
+    val graph = SceneGraph(rows)
     val failures = rows.count { it.status == SimulationStatus.FAILED }
     val checks = rows.count { it.status == SimulationStatus.CHECK }
     val matched = rows.count { it.status == SimulationStatus.MATCH }

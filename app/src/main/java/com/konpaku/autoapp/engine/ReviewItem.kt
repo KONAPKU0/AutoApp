@@ -47,6 +47,9 @@ internal data class ReviewItem(
     val children: List<ChildReview> = emptyList(),
     val repeat: RepeatEvidence? = null,
     val notice: NoticeSample? = null,
+    // Keep the original check separate from warnings folded into a parent for the full list.
+    val observed: ReviewStatus = status,
+    val configuration: List<HealthIssue> = emptyList(),
 ) {
     val needsReview: Boolean get() = status >= ReviewStatus.INCOMPLETE || repeat?.reliable == false ||
         children.any { it.item.needsReview }

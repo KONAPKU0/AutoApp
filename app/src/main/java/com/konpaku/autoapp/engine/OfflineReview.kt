@@ -99,6 +99,7 @@ internal class OfflineReview(
             suspend fun scan() = inspect(script, index, proposal, suggest)
             val row = pass?.check(index, proposal, suggest, ::scan) ?: scan()
             val checked = if (issues.isEmpty() || !step.enabled) row else row.copy(
+                configuration = issues,
                 detail = (listOf(row.detail) + issues.map { it.reason }).distinct().joinToString("\n"),
                 status = if (issues.any { it.blocking }) ReviewStatus.PROBLEM else maxOf(ReviewStatus.INCOMPLETE, row.status),
                 proposal = row.proposal.takeUnless { blocked || row.status == ReviewStatus.MATCHED }
@@ -137,7 +138,8 @@ internal class OfflineReview(
                 ChildReview(false, item.copy(index = slot))
             }
             return ReviewItem(i, children.maxOfOrNull { it.item.status } ?: ReviewStatus.SKIPPED,
-                "仅复核各页已绑定的操作，页面分流须在运行时确认", children = children)
+                "仅复核各页已绑定的操作，页面分流须在运行时确认", children = children,
+                observed = ReviewStatus.SKIPPED)
         }
         val waiting = step.kind == Kind.WAIT_TEXT || step.kind == Kind.WAIT_IMAGE
         val previous = group.steps.getOrNull(i - 1)

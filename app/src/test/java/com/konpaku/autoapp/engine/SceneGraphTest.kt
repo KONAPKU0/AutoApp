@@ -5,6 +5,29 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SceneGraphTest {
+    @Test fun multilingualTitlesTolerateOcrSpacingButNotChangingCounters() {
+        val words=listOf(Landmark("Daily Tasks",110,90),Landmark("任務一覧",600,440),
+            Landmark("每日任務 ４０",110,600),Landmark("剩餘 3",600,500))
+        val page=landmarks(words)!!
+        assertEquals(2,page.anchors.size)
+        assertTrue(page.agrees(landmarks(words.drop(1)+Landmark("DAILYTASKS",120,95))!!))
+        assertNull(landmarks(words+Landmark("daily tasks",115,530)))
+    }
+
+    @Test fun longSimulationKeepsEveryEdgeAndGroupsRepeatedPages() {
+        val pages=List(16) { i ->
+            landmarks(listOf(Landmark("Header"+('A'+i),100,80),Landmark("Inventory",600,620)))!!
+        }
+        val rows=List(1000) { n ->
+            SimulationRow(StepAddress(n),SimulationProbe(SimulationStatus.MATCH,""),
+                origin=pages[n%16],destination=pages[(n+1)%16])
+        }
+        val graph=SimulationReport(rows,emptyList()).graph
+        assertEquals(16,graph.pages.size)
+        assertEquals(1000,graph.edges.size)
+        assertTrue(graph.edges.zipWithNext().all { it.first.to==it.second.from })
+    }
+
     private fun home(shift:Int=0) = listOf(Landmark("Home",100+shift,120),Landmark("Daily",800,750+shift),
         Landmark("Shop",100,900),Landmark("40",100,200),Landmark("Claim",200,500),Landmark("Claim",300,500))
     @Test fun countersAndRepeatedActionsCannotIdentifyAnotherPage() {

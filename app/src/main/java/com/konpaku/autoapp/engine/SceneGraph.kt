@@ -6,13 +6,16 @@ import kotlin.math.abs
 
 /** Normalised coordinates in thousandths of a frame. Discard counters and duplicate labels:
  * a repeated row title alone must not identify either a page or a button. */
-internal data class Landmark(val word:String, val x:Int, val y:Int)
+internal data class Landmark(val word:String, val x:Int, val y:Int) {
+    val key=normalized(word)
+}
 internal data class Scene(val anchors:List<Landmark>) {
+    private val byWord=anchors.groupBy { it.key }
     val title get() = anchors.minByOrNull { it.y*2+it.x }?.word ?: "未知页面"
     fun agrees(other:Scene):Boolean {
         if (anchors.size<2 || other.anchors.size<2) return false
         val pairs = anchors.mapNotNull { left ->
-            other.anchors.singleOrNull { normalized(it.word)==normalized(left.word) && abs(it.x-left.x)<=55 && abs(it.y-left.y)<=55 }
+            other.byWord[left.key]?.singleOrNull { abs(it.x-left.x)<=55 && abs(it.y-left.y)<=55 }
                 ?.let { left }
         }
         if (pairs.size*3 < 2*maxOf(anchors.size,other.anchors.size)) return false
@@ -31,9 +34,9 @@ internal data class Scene(val anchors:List<Landmark>) {
 }
 
 internal fun landmarks(input:List<Landmark>):Scene? {
-    val fixed = input.filter { it.word.length in 2..18 && it.word.all(Char::isLetter) &&
+    val fixed = input.filter { it.word.length<=32 && it.key.length in 2..18 && it.key.all(Char::isLetter) &&
         !matchesText(it.word,"取消|返回|关闭|關閉|重试|領取|领取|前往|确认|確認|确定|OK|Cancel|Back|Close") }
-        .groupBy { normalized(it.word) }.values.mapNotNull { it.singleOrNull() }
+        .groupBy { it.key }.values.mapNotNull { it.singleOrNull() }
         .sortedWith(compareBy({it.y},{it.x})).take(18)
     return Scene(fixed).takeIf { it.agrees(it) }
 }

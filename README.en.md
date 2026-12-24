@@ -6,6 +6,20 @@ AutoApp records and replays Android game routines on a virtual display. Record s
 
 **Android 10+ · ARM64 · Requires [Shizuku](https://shizuku.rikka.app/) · Simplified Chinese interface**
 
+## 6.0 · Fix the steps that matter first
+
+After recording, open **集中检查 → 优先修复**. Deferred prompts appear first. Choose the highest priority item to edit the exact step, check recognition, save and move on to the next issue. Run an offline simulation when the list is clear. A match on recorded frames cannot guarantee a successful live run.
+
+| Version | Where to start |
+| --- | --- |
+| 5.2 | The editor suggests previous manual corrections for similar targets in the same game and display profile. Review and save each draft. Disable or clear the local history in Settings. |
+| 5.3 | Compare the original, current and proposed masks. The history check holds out a frame and tests competing icons, negative examples and original colors. |
+| 5.4–5.5 | Open 模拟运行与历史回测 → 页面关系 for before and after pages and nearby labels. Review similar templates on each step card. |
+| 5.6 | Configure post-recording analysis, cache reuse and the daily request limit (default 12). Zero permits only local results and available cache entries. Failed calls, format fallbacks and connection tests count. |
+| 5.7 | Open 重新分析、历史与更多 → 查看上次执行路径 to compare branches, iterations and skips with the last verified route. Incident details show matching local evidence. |
+| 5.8 | If a top-level lookup times out before input, use 补录 / 关窗 to demonstrate dismissing a notice once. Check its title, close control and destination before allowing reuse. Disable rules in 主页与弹窗. |
+| 5.9 | Mask trials are opt-in. Eligible icons require successful samples, a negative check on the destination and two live frames. Trials persist only after result verification. Revoke them per step without changing the script. |
+
 ## 5.1 · Scheduled wake and PIN unlock
 
 Save an automatic schedule in **托管 → 定时设置**, then select **设置 PIN** on the schedule card. This optional feature is off by default. It requires a compatible lock screen, Shizuku, and a 4–16 digit device PIN for the primary user. Unlock manually once after reboot. Manual runs, reminders, test notifications and empty queues do not request unlocking.
@@ -34,7 +48,7 @@ Select **测试解锁 → 确认测试**, immediately lock the phone with the po
 1. **Record and find steps** (3.9). Flag the last tap during recording to review it later. Search by name, recognition text or `#number`, including child actions. Filter for pending issues, missing result checks, optional steps or disabled actions.
 2. **Simulate locally** (3.5). Compare the recorded frames with available revisions and incident samples. If the result is visible before a tap, select a marker unique to the destination. Simulation checks both branches and one loop body without launching the game, sending input, invoking AI or changing progress. A still image cannot prove live timing or responsiveness.
 3. **Identify states** (3.1, 3.2, 3.4). Save pages with an icon and a separate text anchor. Bind 2–8 pages to a contiguous selection of actions or an explicit skip. Two frames must agree. Ambiguous or timed-out observations pause playback. Test proposed masks against held-out successes and available negative samples. New recordings can preserve distinct touch offsets for text and image matches.
-4. **Repair in place** (3.3, 3.6). On eligible top-level lookup timeouts, test the edited target against two live frames. Use it for this run or save the change. Pending taps remain in result verification. Diagnostics compare local evidence and proposed changes. With cloud diagnostics enabled, an explicit request lets DeepSeek select a bounded suggestion using a local category and limited signals. It cannot perform actions.
+4. **Repair in place** (3.3, 3.6). On eligible top-level lookup timeouts, test the edited target against two live frames. Use it for this run or save the change. Pending taps remain in result verification. Diagnostics compare local evidence and proposed changes. Since 5.6, incident diagnostics are entirely local.
 5. **Manage longer runs** (3.7, 3.8). Slow loading and historical timing can extend observation by up to 10 seconds by default. Choose 5 or 20 seconds or disable extensions. Extra time never permits another tap. Optionally defer a missing first entry and continue with other games after confirming home twice, before any input. This is off by default. Unfinished tasks remain visible. Reports distinguish automatic, assisted and conditional completion.
 
 **Mode switch example**　Configure a pure text tap on “Manual” with “Auto” as the result in the same small area, 12–320 pixels wide and 8–150 pixels high. The player skips an already enabled switch. Add a separate wait for the end of the battle. Limited retries require explicit retry eligibility and continued evidence of the unchanged screen and control.
@@ -192,7 +206,7 @@ Recognition can make mistakes. Supervise the first run and use automation only w
 ## Privacy and data
 
 - **On-device processing.** PP-OCRv5 Mobile runs through ONNX Runtime for Simplified Chinese, Traditional Chinese, Japanese and English. OpenCV handles image matching. Test the four languages in **设置** (Settings). Playback uses no AI requests. The game itself may need network access.
-- **Optional DeepSeek assistance.** A key held in Android Keystore encrypts your API key. Live suggestions run locally. Post-recording cloud analysis defaults to off. If enabled, you can select OCR text, button crops or full screenshots along with step parameters. Screenshots can contain account details and chat messages. Connection tests use a synthetic button. Manual failure diagnosis sends match status and limited menu labels. API charges may apply. Local analysis remains available offline.
+- **Optional DeepSeek assistance.** A key held in Android Keystore encrypts your API key. Live suggestions run locally. Post-recording cloud analysis defaults to off. If enabled, you can select OCR text, button crops or full screenshots along with step parameters. Screenshots can contain account details and chat messages. Connection tests use a synthetic button. You can request analysis of a recorded loop in the editor. Playback, scheduled runs and incident diagnosis never call the cloud service. API charges may apply. Local analysis remains available offline.
 - **Backups and issue reports.** Raw recordings, step images and failure captures can contain account details. ZIP backups exported under **设置 → 备份与素材** are **unencrypted** and include recordings and images. They exclude the API key, run history and prior script revisions. Import only trusted backups. Use synthetic examples in bug reports and keep backups, keys and private screenshots out of public issues.
 
 ## Build from source

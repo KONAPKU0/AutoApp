@@ -83,7 +83,7 @@ internal fun SimulationDialog(host: AutoApp, script: Script, close: () -> Unit, 
                 FilterChip(scenes,{ scenes=true },{ Text("页面关系") })
             }
             if (scenes) {
-                val graph = remember(current) { SceneGraph(current.rows) }
+                val graph = current.graph
                 LazyColumn(Modifier.weight(1f).fillMaxWidth(),contentPadding=PaddingValues(16.dp),
                     verticalArrangement=Arrangement.spacedBy(10.dp)) {
                     item {

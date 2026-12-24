@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Rect
+import com.konpaku.autoapp.vision.Label
 import androidx.test.platform.app.InstrumentationRegistry
 import com.konpaku.autoapp.AutoApp
 import com.konpaku.autoapp.data.*
@@ -27,6 +29,15 @@ class OfflineSimulationDeviceTest {
         region=area,threshold=.97f,before="before-0.jpg",after="after-0-900.jpg",
         outcome=Outcome(image="finished.png",region=area,threshold=.97f))
     @After fun cleanup() { root.deleteRecursively() }
+
+    @Test fun titleAndStableAnchorsSurviveScalingButLoadingAndLowConfidenceAbstain() {
+        fun sample(scale:Int)=listOf(Label("Daily Tasks",Rect(20*scale,10*scale,140*scale,34*scale),.97f),
+            Label("任務一覧",Rect(300*scale,180*scale,400*scale,216*scale),.95f))
+        val page=requireNotNull(game.scene(sample(1)))
+        assertTrue(page.agrees(requireNotNull(game.copy(width=960,height=576).scene(sample(2)))))
+        assertNull(game.scene(sample(1)+Label("Loading",Rect(310,230,400,260),.96f)))
+        assertNull(game.scene(listOf(sample(1)[0],sample(1)[1].copy(score=.4f))))
+    }
 
     @Test fun localRetrievalIdentifiesSimilarButtonsWithoutAuthorizingAnAction() = runBlocking {
         val second = target.copy(name="另一个按钮",image="another.png")

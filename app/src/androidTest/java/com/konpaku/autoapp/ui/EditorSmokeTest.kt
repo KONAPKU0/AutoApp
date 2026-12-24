@@ -230,6 +230,28 @@ class EditorSmokeTest {
         }
     }
 
+    @Test fun priorityReviewOpensTheMissingResultFirstAndReturnsFromSimulation() {
+        val sample = Script(Game("example.review.priority", "Demo"), "优先队列", listOf(
+            Step("入口", Kind.WAIT_TEXT, text = "Home"),
+            Step("打开", Kind.TAP_TEXT, x = 42, y = 32, text = "Menu")))
+        withScript(sample) {
+            node("集中检查", scroll = true)
+            node("优先修复 2", false)
+            node("优先处理")
+            node("编辑第 2 步", false)
+            node("取消")
+            node("处理下一项")
+            node("编辑第 1 步", false)
+            node("取消")
+            node("离线试跑")
+            node("脚本健康报告", false)
+            node("关闭")
+            node("优先修复 2", false)
+            node("关闭")
+            check(app.editing == sample && !app.active && !app.store.file(sample, "history.txt").exists())
+        }
+    }
+
     @Test fun simulationStaysOfflineAndReturnsAfterOpeningAStep() {
         val script = Script(Game("example.simulation.editor","Demo"),"模拟检查",
             listOf(Step("等待示例",Kind.WAIT_TEXT,text="Menu")))
