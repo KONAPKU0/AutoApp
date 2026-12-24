@@ -33,7 +33,7 @@ internal fun ClickOptions(plan: ClickPlan, result: Boolean, canNavigate: Boolean
         Text(when(plan.mode) {
             ClickMode.RETRY -> "仅原页面未变化且目标仍在时重试。"
             ClickMode.UNTIL -> "每次重新查找目标。看到完成条件立即停止点击。"
-            else -> "在首次命中位置连续点击，到达次数后再检查结果。"
+            else -> "在首次命中位置连续点击，到达次数后再检查结果。暂停会终止剩余连点。"
         }, style=MaterialTheme.typography.bodySmall)
     }
     if (result && !auto) {

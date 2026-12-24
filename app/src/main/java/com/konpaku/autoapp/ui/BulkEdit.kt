@@ -19,6 +19,8 @@ internal fun BulkEdit(host:AutoApp,script:Script,initial:Int, previous: IntArray
         if(initial in script.steps.indices) setOf(initial) else emptySet()) }
     var at by remember { mutableIntStateOf(if(initial in script.steps.indices) initial else script.steps.size) }
     var action by remember { mutableStateOf("") }
+    var percent by remember { mutableStateOf("") }
+    var match by remember { mutableStateOf<Boolean?>(null) }
     var delay by remember { mutableStateOf("") }
     var timeout by remember { mutableStateOf("") }
     var name by remember { mutableStateOf(script.name.take(48)+" · 副本") }
@@ -29,7 +31,7 @@ internal fun BulkEdit(host:AutoApp,script:Script,initial:Int, previous: IntArray
     val section = TrialSection.selection(selected)
     fun submit(command:String) {
         close()
-        host.bulk(script,selected,command,at,name.trim(),delay.toLongOrNull(),timeout.toLongOrNull())
+        host.bulk(script,selected,command,at,name.trim(),delay.toLongOrNull(),timeout.toLongOrNull(),percent.toIntOrNull(),match)
     }
     FullEditorDialog(close) {
         Row(Modifier.fillMaxWidth().padding(horizontal=14.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -72,7 +74,7 @@ internal fun BulkEdit(host:AutoApp,script:Script,initial:Int, previous: IntArray
             Row(Modifier.horizontalScroll(rememberScrollState())) {
                 TextButton({submit("enable")},enabled=has){Text("启用")}
                 TextButton({submit("disable")},enabled=has){Text("停用")}
-                TextButton({action="批量时间"},enabled=has){Text("批量时间")}
+                TextButton({action="批量设置"},enabled=has){Text("批量设置")}
                 TextButton({action="另存脚本"},enabled=has){Text("另存脚本")}
                 TextButton({action="另存为公共步骤组"},enabled=has){Text("另存为公共步骤组")}
                 TextButton({action="另存并续录"},enabled=has){Text("另存并续录")}
@@ -80,17 +82,25 @@ internal fun BulkEdit(host:AutoApp,script:Script,initial:Int, previous: IntArray
         }
     }
     if(action.isNotEmpty()){
-        val timing=action=="批量时间"
+        val timing=action=="批量设置"
         val naming=action.startsWith("另存")
         val valid=if(naming) name.isNotBlank()&&name.length<=60
-            else !timing || ((delay.isNotBlank()||timeout.isNotBlank()) &&
+            else !timing || ((delay.isNotBlank()||timeout.isNotBlank()||percent.isNotBlank()||match!=null) &&
+                (percent.isBlank() || (percent.toIntOrNull()?:0) in 50..100) &&
                 (delay.isBlank()||(delay.toLongOrNull()?:-1L) in 0L..3600000L) &&
                 (timeout.isBlank()||(timeout.toLongOrNull()?:0L) in 1L..3600000L))
         AlertDialog(onDismissRequest={action=""},title={Text(action)},text={
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text("按原顺序处理 ${selected.size} 个步骤")
                 if(timing) {
-                    Text("留空表示维持原值")
+                    Text("只改选中的顶层步骤，留空不修改。图片和文字选项只影响对应的查找或点击目标。")
+                    NumberField("图片匹配度 (50–100%)",percent){percent=it}
+                    Text("文字匹配")
+                    Row(horizontalArrangement=Arrangement.spacedBy(4.dp)) {
+                        listOf(null to "不改",true to "模糊",false to "精确").forEach { (value,title) ->
+                            FilterChip(match==value,{match=value},{Text(title)})
+                        }
+                    }
                     NumberField("延时 (ms)",delay){delay=it}
                     NumberField("超时 (ms)",timeout){timeout=it}
                 }
@@ -99,7 +109,7 @@ internal fun BulkEdit(host:AutoApp,script:Script,initial:Int, previous: IntArray
                 if(action=="另存并续录") Text("将实际运行选中步骤。请确认前置操作完整，核验终点后进入待录状态。")
             }
         },confirmButton={TextButton({submit(when(action){
-            "批量时间"->"time";"另存脚本"->"new";"另存为公共步骤组"->"group";"另存并续录"->"extend";else->"delete"
+            "批量设置"->"time";"另存脚本"->"new";"另存为公共步骤组"->"group";"另存并续录"->"extend";else->"delete"
         })},enabled=valid){Text("确认")}},dismissButton={TextButton({action=""}){Text("返回")}})
     }
 }

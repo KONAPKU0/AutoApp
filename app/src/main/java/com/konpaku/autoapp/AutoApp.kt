@@ -251,8 +251,16 @@ class AutoApp : Application() {
             }
         }
     }
+    internal fun undoGesture() {
+        val draft = recorder ?: return
+        if (!inserting && draft.undoLast()) {
+            steps=draft.size
+            notice="已撤销最后一步，游戏画面未回退"
+        } else notice="请松开手指后再撤销"
+    }
+
     internal fun bulk(script: Script, selected: Set<Int>, command: String, at: Int, name: String,
-                      delay: Long?, timeout: Long?) {
+                      delay: Long?, timeout: Long?, threshold: Int? = null, fuzzy:Boolean? = null) {
         if (active || editing != script) return
         task("整理步骤") {
             val revised = withContext(Dispatchers.IO) {
@@ -262,7 +270,7 @@ class AutoApp : Application() {
                     "cut","delete" -> script.changeSelected(selected) { null }
                     "enable","disable" -> script.changeSelected(selected) { it.copy(enabled = command=="enable") }
                     "time" -> script.changeSelected(selected) {
-                        it.copy(delayMs=delay ?: it.delayMs, timeoutMs=timeout ?: it.timeoutMs)
+                        it.bulkSettings(delay,timeout,threshold,fuzzy)
                     }
                     "paste" -> clipboard.paste(store,script,at)
                     "group","new","extend" -> clipboard.paste(store,script,0,name).copy(shared=command=="group")
@@ -867,7 +875,13 @@ class AutoApp : Application() {
             val used = scripts.filter { it.game.pkg == game?.pkg }.map { it.name }.toSet()
             val number = generateSequence(1) { it + 1 }.first { "$title $it" !in used }
             val raw = r.finish("$title $number")
-            if(raw.steps.isEmpty()) { notice = "没有录到操作，请在游戏画面内点击或滑动"; return@task }
+            if (raw.steps.isEmpty()) {
+                editCapture = null
+                addRecordingAsLaunch = null
+                withContext(Dispatchers.IO) { store.delete(raw) }
+                notice = "未保留任何操作，已结束本次录制"
+                return@task
+            }
             withContext(Dispatchers.IO) { store.save(raw) }
             refresh()
             if (edit != null) {

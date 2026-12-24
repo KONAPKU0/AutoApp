@@ -5,7 +5,7 @@ import com.konpaku.autoapp.data.Script
 import com.konpaku.autoapp.data.Step
 
 /** Top-level indices stay in the source script's coordinate system, even when editing in place. */
-internal data class TrialSection(val first: Int, val last: Int, val append: Boolean = false) {
+internal data class TrialSection(val first: Int, val last: Int, val append: Boolean = false, val real: Boolean = false) {
     val indices get() = first..last
     fun validate(script: Script) {
         require(first <= last && script.steps.getOrNull(first)?.enabled == true &&

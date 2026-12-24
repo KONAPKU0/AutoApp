@@ -94,6 +94,9 @@ class Player(
     private var missingReceipt = false
     internal val endpointVerified get() = confirmed && !unverifiedAction
     @Volatile private var debug: DebugRun? = null
+    // Rehearse configured click/timeout behaviour without writing the ledger, learning or relaunching.
+    private val realSection get() = debug?.section?.real == true
+    private val useClickPolicy get() = !debugging || realSection
     internal val debugging get() = debug != null
     internal val debugPoint get() = if (gate.state == State.PAUSED) debug?.point else null
     private class DebugChange(val command: DebugRun.Command) : Exception()
@@ -415,7 +418,8 @@ class Player(
                     awaitRunning()
                     debug?.let { run ->
                         run.section?.let { section ->
-                            val reached = ok && run.skipped == 0 && currentStep == section.last + 1
+                            val reached = ok && run.skipped == 0 && run.completedRoot == section.last &&
+                                (!section.real || !section.append || (confirmed && !unverifiedAction))
                             if (!reached) return@withContext "区间结束 · 未完整到达终点，未续录"
                             if (!section.append) {
                                 release()
@@ -698,6 +702,7 @@ class Player(
                 val active=if (i==0 && completion!=null)
                     FrameMatcher(script,store,vision,lines,completionParent=completion,scripted=matcher.scripted) else matcher
                 execute(script, active, items[i], round, index, items.getOrNull(i+1), nested = parent != null)
+                if (parent == null && items[i].enabled) debug?.completed(i)
                 i++
             } catch (skip: SkipSteps) {
                 journal?.invalidate()
@@ -1237,9 +1242,16 @@ class Player(
                     }
                     target.clickedAt = SystemClock.uptimeMillis()
                     val plan = step.clicks
-                    if (!debugging && !auxiliary && plan?.mode == ClickMode.COUNT) {
+                    if (useClickPolicy && !auxiliary && plan?.mode == ClickMode.COUNT) {
                         while (target.clicks < plan.count) {
-                            waitWhileRunning(plan.intervalMs)
+                            // A pause ends this burst. Never resume at coordinates from before a handover.
+                            var gap = plan.intervalMs
+                            while (gap > 0L) {
+                                checkRunning()
+                                val slice = minOf(50L,gap)
+                                delay(slice)
+                                gap -= slice
+                            }
                             checkRunning()
                             verify(script)
                             progress("连续点击 ${target.clicks + 1}/${plan.count}")
@@ -1272,7 +1284,7 @@ class Player(
                     sent?.watch?.suspendRetries()
                     release()
                     if (auxiliary) throw e
-                    if (e is Miss && sent != null && !debugging && !trialRun && !auxiliary &&
+                    if (e is Miss && sent != null && (!trialRun || realSection) && !auxiliary &&
                         gate.state == State.RUNNING && shifted == null) {
                         when (step.clicks?.timeout ?: ReceiptTimeout.PAUSE) {
                             ReceiptTimeout.PAUSE -> Unit
@@ -1304,7 +1316,9 @@ class Player(
                         trial = null
                         reason += " · 试用未通过，已恢复原规则"
                     }
-                    val targetMiss = !trialRun && e is Miss && sent == null && gate.state == State.RUNNING
+                    val lookupMiss = e is Miss && sent == null && gate.state == State.RUNNING
+                    val targetMiss = !trialRun && lookupMiss
+                    val policyMiss = (!trialRun || realSection) && lookupMiss
                     if (!attempted && sent == null && !trialRun && !unverifiedAction && recovering == null &&
                         !batchGuard.manualInput &&
                         (e is GameLeftScreen || (targetMiss && risky && e.absent)) &&
@@ -1320,13 +1334,14 @@ class Player(
                         }
                     }
                     if (targetMiss && step.lostJump) reason += "，原跳转目标已失效，请重新设置超时处理"
-                    if (targetMiss && step.onTimeout.skips) {
+                    if (policyMiss && step.onTimeout.skips) {
                         // A transition, a late match, and an unconfirmed dispatch are not absence.
                         val viaHome = step.onTimeout == TimeoutAction.HOME_SKIP
                         val skipScript = viaHome || step.onTimeout == TimeoutAction.SKIP_SCRIPT
                         when {
                             !e.absent -> reason += "，加载中或目标尚未稳定，未自动跳过"
                             skipScript && unverifiedAction -> reason += "，上次操作待核实，未跳过脚本"
+                            viaHome && realSection -> reason += "，区间内不运行外部回主页脚本"
                             viaHome && !assist.ready -> reason += "，请先在预览中设为主页"
                             viaHome && risky && !confirmed -> reason += "，未确认前一步结果，无法自动返回主页"
                             else -> {
@@ -1409,10 +1424,10 @@ class Player(
                         throw Finished("本游戏暂缓 · $lastFailure")
                     }
                     val policy = script.recovery
-                    if (targetMiss && step.onTimeout == TimeoutAction.STOP) throw Finished("已停止 · $reason")
-                    if (targetMiss && step.onTimeout == TimeoutAction.INHERIT) {
+                    if (policyMiss && step.onTimeout == TimeoutAction.STOP) throw Finished("已停止 · $reason")
+                    if (policyMiss && step.onTimeout == TimeoutAction.INHERIT) {
                         if (policy.mode == FailureMode.STOP) throw Finished("已停止 · $reason")
-                        if (policy.mode == FailureMode.HOME_SKIP && assist.ready && !unverifiedAction &&
+                        if (!realSection && policy.mode == FailureMode.HOME_SKIP && assist.ready && !unverifiedAction &&
                             !batchGuard.manualInput && (!risky || confirmed))
                             throw Recover(policy.mode,reason)
                         if (attempt < policy.limit) when (policy.mode) {
@@ -1421,7 +1436,7 @@ class Player(
                                 progress("再次查找 $attempt/${policy.limit}")
                                 continue
                             }
-                            FailureMode.HOME_RETRY, FailureMode.RESTART -> if (!risky && !batchGuard.manualInput &&
+                            FailureMode.HOME_RETRY, FailureMode.RESTART -> if (!realSection && !risky && !batchGuard.manualInput &&
                                 (policy.mode == FailureMode.RESTART && relaunch != null ||
                                     policy.mode == FailureMode.HOME_RETRY && assist.ready))
                                 throw Recover(policy.mode,reason)
@@ -1739,12 +1754,12 @@ class Player(
                                 return Target(hit,iconSample=sample,optimized=pending)
                             }
                             if (repaired != null) progress("已在新画面复核图标蒙版，等待点击结果")
-                            if (step.clicks != null && !debugging && !auxiliary) {
+                            if (step.clicks != null && useClickPolicy && !auxiliary) {
                                 if (step.clicks.mode == ClickMode.RETRY && result != null)
                                     return Target(hit,bitmap.copy(Bitmap.Config.ARGB_8888,false),labels)
                                 return Target(hit,iconSample=sample,calibration=repaired?.enhance)
                             }
-                            if (debugging || result == null || repaired != null || repair != null || !matcher.navigationVisible(step, hit, labels))
+                            if (!useClickPolicy || result == null || repaired != null || repair != null || !matcher.navigationVisible(step, hit, labels))
                                 return Target(hit, iconSample = sample, calibration = repaired?.enhance)
                             return Target(hit, bitmap.copy(Bitmap.Config.ARGB_8888, false), labels)
                         }
@@ -1840,7 +1855,7 @@ class Player(
                     if (arrived) sent.reachedOnce = true
                     val plan = step.clicks
                     if (plan != null && sent.optimized == null && !sent.reachedOnce && plan.needsResult && !sent.interrupted &&
-                        sent.relocation == null && !debugging && !auxiliary && window.dispatchAllowed(now) &&
+                        sent.relocation == null && useClickPolicy && !auxiliary && window.dispatchAllowed(now) &&
                         plan.canRepeat(sent.clicks,now-sent.clickedAt,
                             sent.reference?.let { matcher.samePage(it,bitmap,sent.hit) } == true, true)) {
                         val found = matcher.find(step, bitmap, labels)

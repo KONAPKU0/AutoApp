@@ -240,6 +240,7 @@ private fun PreviewControls(host: AutoApp, onRotate:(Boolean)->Unit) {
                     else if (debugPlayer == null && paused && !recording && host.player?.lastFailure?.isNotBlank()==true)
                         Control("诊断",{review=true})
                     if (recording && !host.inserting && host.steps > 0) {
+                        Control("撤销上一步", { host.undoGesture();flagged="" })
                         Control(flagged.ifEmpty { "标记上一步" }, {
                             val n=host.recorder?.flagLastTap() ?: 0
                             flagged=if (n>0) "已标记第 ${n} 步" else "仅支持点击"

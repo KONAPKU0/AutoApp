@@ -76,6 +76,64 @@ class DebugPlaybackTest {
 
     @After fun cleanup() { root.deleteRecursively() }
 
+    @Test fun undoThenRecordUsesOnlyReplacementTouch() = runBlocking {
+        val recorder=com.konpaku.autoapp.recorder.Recorder(game,device,store)
+        recorder.start()
+        try {
+            recorder.touch(0,203,144,0)
+            assertFalse(recorder.undoLast())
+            recorder.touch(1,203,144,0)
+            assertTrue(recorder.undoLast())
+            assertFalse(recorder.undoLast())
+            recorder.touch(0,160,111,0)
+            recorder.touch(1,160,111,0)
+            recorder.pause()
+            val raw=recorder.finish("撤销")
+            assertEquals(160,raw.steps.single().x)
+        } finally { recorder.cancel() }
+    }
+
+    @Test fun pauseDoesNotSendRemainingClicksAfterHandover() = runBlocking {
+        withTimeout(30_000) {
+            val triple=tap.copy(clicks=com.konpaku.autoapp.data.ClickPlan(
+                mode=com.konpaku.autoapp.data.ClickMode.COUNT, count=3,intervalMs=1500))
+            val script=Script(game,"暂停连点",listOf(triple,wait))
+            val job=async { player.playDebug(script,emptySet(),0,TrialSection(0,1,real=true)) }
+            while(device.down==0) delay(10)
+            delay(200)
+            player.pause()
+            while (player.debugPoint==null) delay(20)
+            player.resume()
+            assertTrue(job.await().contains("避免重复"))
+            assertEquals(1,device.down)
+        }
+    }
+
+    @Test fun realSectionHonorsRepeatLimitAndNeverStartsNextAction() = runBlocking {
+        withTimeout(30_000) {
+            val triple=tap.copy(clicks=com.konpaku.autoapp.data.ClickPlan(
+                mode=com.konpaku.autoapp.data.ClickMode.COUNT, count=3,intervalMs=150))
+            val script=Script(game,"真实试跑",listOf(triple,wait,tap))
+            val outcome=player.playDebug(script,emptySet(),0,TrialSection(0,1,append=true,real=true))
+            assertEquals(TrialSection.READY,outcome)
+            assertEquals(3,device.down)
+        }
+    }
+
+    @Test fun realSectionJumpsOverTapWhenTargetIsAbsent() = runBlocking {
+        withTimeout(30_000) {
+            val missing=wait.copy(text="ABSENT",timeoutMs=3000,
+                onTimeout=com.konpaku.autoapp.data.TimeoutAction.SKIP_NEXT,skipCount=1)
+            val script=Script(game,"试跑跳过",listOf(missing,tap,wait,tap))
+            val result=async { player.playDebug(script,emptySet(),0,TrialSection(0,2,real=true)) }
+            val status=pauses.receive()
+            assertTrue(status,status.contains("区间到达第 3 步"))
+            player.resume()
+            assertEquals(TrialSection.READY,result.await())
+            assertEquals(0,device.down)
+        }
+    }
+
     @Test fun skipAndStepIntoNestedStopNeverSendInput() = runBlocking {
         withTimeout(10_000) {
             val loop = Step("循环",Kind.LOOP,yes=listOf(stop))

@@ -116,6 +116,13 @@ internal class LiveAdvisor(
         return true
     }
 
+    @Synchronized fun forget(index:Int) {
+        clear()
+        answers.remove(index)
+        deferred.remove(index)
+        if(answered==index) answered=-1
+    }
+
     fun stop() {
         clear(ReviewSource.RECORDING_END)
         requests.cancel()

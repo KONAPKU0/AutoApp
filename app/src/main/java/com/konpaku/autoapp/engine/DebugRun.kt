@@ -29,6 +29,9 @@ internal class DebugRun(
     private var stopNext = section == null && stops.isEmpty()
     private var command: Command? = null
     enum class Command { REPLACE, SKIP }
+    var completedRoot = -1
+        private set
+    fun completed(index:Int) { completedRoot=index }
     var skipped = 0
         private set
     @Volatile var point: DebugPoint? = null
@@ -56,7 +59,7 @@ internal class DebugRun(
     /** The binder can throw after receipt, so latch before the first DOWN is attempted. */
     @Synchronized fun dispatch() {
         val current = checkNotNull(point)
-        check(!current.dispatched) { "触控已经发出，不能重复执行" }
+        check(!current.dispatched || section?.real == true) { "触控已经发出，不能重复执行" }
         point = current.copy(dispatched=true)
     }
 

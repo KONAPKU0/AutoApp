@@ -59,6 +59,7 @@ internal fun TrialSectionDialog(host: AutoApp, script: Script, initial: TrialSec
     var start by remember { mutableStateOf((initial.first+1).toString()) }
     var end by remember { mutableStateOf((initial.last+1).toString()) }
     var matched by remember { mutableStateOf<Int?>(null) }
+    var real by remember { mutableStateOf(false) }
     var append by remember { mutableStateOf(false) }
     var candidates by remember { mutableStateOf<List<StartHint>>(emptyList()) }
     var sourceDisplay by remember { mutableIntStateOf(-1) }
@@ -68,7 +69,7 @@ internal fun TrialSectionDialog(host: AutoApp, script: Script, initial: TrialSec
     val scope = rememberCoroutineScope()
     val first = (start.toIntOrNull() ?: 0) - 1
     val last = (end.toIntOrNull() ?: 0) - 1
-    val section = TrialSection(first,last,append)
+    val section = TrialSection(first,last,append,real)
     val valid = runCatching { section.validate(script) }.isSuccess
     val ready = job == null
     var confirm by remember { mutableStateOf(false) }
@@ -125,6 +126,10 @@ internal fun TrialSectionDialog(host: AutoApp, script: Script, initial: TrialSec
                     TextButton({ read(false) },enabled=ready) { Text("当前画面找起点") }
                     TextButton({ read(true) },enabled=ready && valid) { Text("区间历史回测") }
                 }
+                Row(verticalAlignment=Alignment.CenterVertically) {
+                    Checkbox(real,{real=it},enabled=ready)
+                    Text("按正式策略试跑 · 包含连点、重试、超时跳转")
+                }
                 Text("查找和回测不点击游戏。回测包含分支内部的画面，不能证明真实运行路径。",
                     style=MaterialTheme.typography.bodySmall)
                 if (status.isNotBlank()) Text(status, color=MaterialTheme.colorScheme.primary)
@@ -166,7 +171,8 @@ internal fun TrialSectionDialog(host: AutoApp, script: Script, initial: TrialSec
         }
     }
     if (confirm) AlertDialog(onDismissRequest = {confirm=false},title={Text("实际运行第 $start 至 $end 步？")},
-        text={Text("区间调试会执行所选分支和循环。每个点击步骤只点一次，不自动重试，超时暂停，不计入日常完成。"+
+        text={Text((if(real) "会真实执行区间内的点击次数、间隔和超时处理，可能多次提交操作。跳出区间即结束。不执行外部回主页脚本或重启游戏，不计入日常完成。"
+            else "区间调试会执行所选分支和循环。每个点击步骤只点一次，不自动重试，超时暂停，不计入日常完成。")+
             if (append) "核验终点后开始录制，新步骤插入第 $end 步之后。"
             else "执行完终点会暂停，点继续即结束，不会运行后续步骤。")},
         confirmButton={ TextButton({ confirm=false;close();host.trySection(script,section,matched) }) { Text("开始") } },

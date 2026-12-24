@@ -71,6 +71,24 @@ class Recorder(
     @Synchronized internal fun targetCaptured(since: Long): Boolean =
         accepting && !finishing && timeline?.capturedPair(since,SystemClock.uptimeMillis()) == true
 
+    @Synchronized fun undoLast(): Boolean {
+        if (finishing || gestures.touching || steps.isEmpty()) return false
+        epoch++
+        val index = steps.lastIndex
+        advisor?.forget(index)
+        iconSamples?.take(index)
+        iconSamples?.clearWindow()
+        timeline = null
+        witnesses = emptyList()
+        if (!accepting) latest = null
+        before = null
+        gestures.reset()
+        steps.removeAt(index)
+        // The preceding step and replacement may be separated by an unrecorded navigation.
+        if (steps.isNotEmpty()) steps[steps.lastIndex] = steps.last().copy(breakAfter=true)
+        return true
+    }
+
     @Synchronized fun flagLastTap(): Int {
         val step = steps.lastOrNull() ?: return 0
         if (step.kind != Kind.TAP) return 0
