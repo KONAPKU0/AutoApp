@@ -2,6 +2,7 @@ package com.konpaku.autoapp.data
 
 import com.konpaku.autoapp.engine.checkScript
 import com.konpaku.autoapp.engine.isTap
+import java.io.File
 import kotlinx.serialization.Serializable
 import java.util.UUID
 
@@ -55,11 +56,18 @@ internal fun Store.applyPage(script: Script, page: SavedPage, index: Int, finish
     revised
 }
 
+/** Deliberately outside the flat asset namespace used for script execution and archive exports. */
+internal fun Store.pageReference(game: Game, page: SavedPage): File {
+    page.checkPage(game)
+    return File(file(profileAssets(game),"page-samples"),page.image.removeSuffix(".png") + ".jpg")
+}
+
 internal fun Store.removePage(game: Game, page: SavedPage) = synchronized(this) {
     val config = assist(game)
     require(page in config.pages) { "页面已变更" }
     val updated = config.copy(pages=config.pages - page)
     saveAssist(game,updated)
+    if (updated.pages.none { it.image == page.image }) pageReference(game,page).delete()
     // Imported profiles may reuse a crop for a home marker, including its negative samples.
     val inUse = updated.pages.any { it.image == page.image } || updated.anchors.any { anchor ->
         anchor.image == page.image || anchor.alternate?.image == page.image ||

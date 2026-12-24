@@ -44,7 +44,7 @@ internal class OfflineSimulation(
                     progress(rows.size,positions.size,row)
                 }
                 ensureActive()
-                SimulationReport(rows,warnings)
+                SimulationReport(rows,warnings,runCatching { store.assist(script.game).ready }.getOrDefault(false))
             } finally { cache.clear() }
         }
 
@@ -52,10 +52,9 @@ internal class OfflineSimulation(
         val group = address.block(script)
         val i = address.index
         val step = group.steps[i]
-        if (step.pageRoutes.isNotEmpty()) return SimulationRow(address,SimulationProbe(
-            SimulationStatus.CONTROL,"按 ${step.pageRoutes.size} 种页面选择。分别核对子步骤，现场仍需两帧确认页面。"))
+        if (step.pageRoutes.isNotEmpty()) return crossCheck(address,step)
         if (step.kind == Kind.LOOP || step.kind == Kind.STOP) {
-            val text = if (step.kind == Kind.LOOP) "计划循环 ${step.count} 次，离线只检查一轮" else "到此停止，其余步骤单独检查"
+            val text = if (step.kind == Kind.LOOP) "计划循环 ${step.count} 次，可在路径推演里查看各轮。截图不重复计分" else "到此停止，其余步骤单独检查"
             return SimulationRow(address,SimulationProbe(SimulationStatus.CONTROL,text))
         }
         val routed = address.parent?.step(script)?.pageRoutes?.isNotEmpty() == true
@@ -148,6 +147,38 @@ internal class OfflineSimulation(
             if (step.kind == Kind.IF) notes += "两侧子步骤分别检查，不据此推断实际执行路径"
             return SimulationRow(address,target,finish,witnesses,notes,track.unstable || step.lostJump)
         } finally { original?.recycle() }
+    }
+
+    private suspend fun crossCheck(address: StepAddress, branch: Step): SimulationRow {
+        branch.checkPageRoutes()
+        val notes = mutableListOf<String>()
+        var correct = 0
+        var conflicts = 0
+        val missing = branch.yes.filter { store.file(script,it.image).length() <= 0L }
+        if (missing.isNotEmpty()) return SimulationRow(address,review(
+            "缺少页面标志，无法交叉核对 · " + missing.joinToString("、") { it.name }))
+        for ((i, marker) in branch.yes.withIndex()) {
+            currentCoroutineContext().ensureActive()
+            val sample = store.pageExample(script,branch,i)
+            val image = sample?.bytes()?.let { decode(it) }
+            val verdict = if (sample == null) review("没有独立样图，请在页面库保存模拟样图")
+            else if (image == null) review("样图不可读或尺寸不符，请重新保存")
+            else try {
+                probe(image) { lines ->
+                    branch.classifyPageSample(i) { rule -> matcher.find(rule,image,lines) != null }
+                }
+            } finally { image.recycle() }
+            if (verdict.status == SimulationStatus.MATCH) correct++
+            if (verdict.status == SimulationStatus.FAILED) conflicts++
+            notes += "「${marker.name}」· " + (sample?.source?.plus(" · ") ?: "") + verdict.detail
+        }
+        val status = when {
+            conflicts > 0 -> SimulationStatus.FAILED
+            correct < branch.yes.size -> SimulationStatus.CHECK
+            else -> SimulationStatus.CONTROL
+        }
+        return SimulationRow(address,SimulationProbe(status,
+            "交叉核对 · ${correct}/${branch.yes.size} 页唯一命中。实机仍需两帧确认。"),notes=notes)
     }
 
     private fun decode(bytes: ByteArray): Bitmap? {

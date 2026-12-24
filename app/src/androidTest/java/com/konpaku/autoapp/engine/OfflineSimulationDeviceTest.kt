@@ -28,6 +28,24 @@ class OfflineSimulationDeviceTest {
         outcome=Outcome(image="finished.png",region=area,threshold=.97f))
     @After fun cleanup() { root.deleteRecursively() }
 
+    @Test fun pageCropsAreNotIndependentScreenshots() = runBlocking {
+        val markers = listOf("First","Second").map {
+            SavedPage(it,"page-$it.png","Tasks",crop,WordAnchor("Menu",120,0))
+                .waitFor(game).copy(name=it,onTimeout=TimeoutAction.PAUSE)
+        }
+        val branch = Step("页面",Kind.IF,yes=markers,no=listOf(Step("停止",Kind.STOP)),
+            pageRoutes=listOf(0,-1),stableObservation=true,onTimeout=TimeoutAction.PAUSE)
+        val script = Script(game,"检查",listOf(branch))
+        val image = Bitmap.createBitmap(80,40,Bitmap.Config.ARGB_8888)
+        try {
+            for (marker in markers) store.snapshot(script,marker.image,image.cropPng(Region(0,0,80,40)))
+        } finally { image.recycle() }
+        val row = OfflineSimulation(script,store,app.vision).run().rows.first()
+        assertEquals(SimulationStatus.CHECK,row.status)
+        assertEquals(2,row.notes.count { "没有独立样图" in it })
+        assertEquals(0,row.tested)
+    }
+
     @Test fun switchingProfilesDoesNotLeakSameNamedTemplatesOrStatus() = runBlocking {
         withTimeout(90_000) {
             val profiles=(1..3).map { id ->

@@ -49,7 +49,7 @@ internal data class SimulationRow(
     val attention get() = status == SimulationStatus.FAILED || status == SimulationStatus.CHECK
 }
 
-internal data class SimulationReport(val rows: List<SimulationRow>, val warnings: List<String>) {
+internal data class SimulationReport(val rows: List<SimulationRow>, val warnings: List<String>, val homeReady: Boolean = false) {
     val failures = rows.count { it.status == SimulationStatus.FAILED }
     val checks = rows.count { it.status == SimulationStatus.CHECK }
     val matched = rows.count { it.status == SimulationStatus.MATCH }

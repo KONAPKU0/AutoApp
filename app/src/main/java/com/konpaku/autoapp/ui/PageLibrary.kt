@@ -14,6 +14,7 @@ import androidx.compose.ui.unit.dp
 import com.konpaku.autoapp.AutoApp
 import com.konpaku.autoapp.data.*
 import com.konpaku.autoapp.engine.isTap
+import com.konpaku.autoapp.engine.savePageReference
 import kotlinx.coroutines.*
 
 @Composable
@@ -27,7 +28,8 @@ internal fun PageLibrary(host: AutoApp, game: Game, script: Script?, close: () -
     var deleted by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
     val page = picked
-    val ready = !host.active && host.busy.isBlank()
+    var sampling by remember { mutableStateOf(false) }
+    val ready = !sampling && !host.active && host.busy.isBlank()
     LaunchedEffect(game, ready, deleted) {
         if (ready) try { pages = withContext(Dispatchers.IO) { host.store.assist(game).pages } }
         catch (e: CancellationException) { throw e }
@@ -67,7 +69,7 @@ internal fun PageLibrary(host: AutoApp, game: Game, script: Script?, close: () -
                 verticalArrangement=Arrangement.spacedBy(10.dp)) {
                 item {
                     Text("${game.name}  ${game.width} × ${game.height}",style=MaterialTheme.typography.titleMedium)
-                    Text(if(script == null) "记录时会比对两张画面，只保存局部图案、另一处文字和相对位置。请先等页面就绪。"
+                    Text(if(script == null) "记录时保存局部图案和文字锚点。可另存当前整屏为模拟样图，仅在本机交叉核对，移除页面时清除。"
                         else "在游戏预览的「页面库」里记录页面。应用时复制标志，修改页面库不影响已保存的步骤。",
                         style=MaterialTheme.typography.bodySmall)
                 }
@@ -93,6 +95,19 @@ internal fun PageLibrary(host: AutoApp, game: Game, script: Script?, close: () -
                             Text("图案「${saved.title}」和文字「${saved.word.text}」",style=MaterialTheme.typography.bodySmall)
                             Row {
                                 if (script != null) TextButton(enabled=ready,onClick={ picked=saved }) { Text("应用到步骤") }
+                                else TextButton(enabled=ready,onClick={
+                                    sampling=true
+                                    scope.launch {
+                                        try {
+                                            withContext(Dispatchers.IO) {
+                                                savePageReference(game,saved,checkNotNull(host.link.device) { "请先连接游戏" },host.store,host.vision)
+                                            }
+                                            issue="已保存「${saved.name}」的模拟样图"
+                                        } catch (e: CancellationException) { throw e }
+                                        catch (e: Exception) { issue=e.message ?: "样图保存失败" }
+                                        finally { sampling=false }
+                                    }
+                                }) { Text(if (sampling) "核对中" else "保存模拟样图") }
                                 TextButton(enabled=ready,onClick={ remove=saved }) { Text("移除") }
                             }
                         }

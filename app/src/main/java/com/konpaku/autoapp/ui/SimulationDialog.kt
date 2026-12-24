@@ -1,6 +1,8 @@
 package com.konpaku.autoapp.ui
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -26,6 +28,8 @@ internal fun SimulationDialog(host: AutoApp, script: Script, close: () -> Unit, 
     var total by remember(script,cycle) { mutableIntStateOf(0) }
     var message by remember(script,cycle) { mutableStateOf("读取本地素材…") }
     var issuesOnly by rememberSaveable(script.id) { mutableStateOf(false) }
+    var paths by rememberSaveable(script.id) { mutableStateOf(false) }
+    var scenario by rememberSaveable(script.id) { mutableStateOf(PathScenario.RECORDED) }
     val ready = !host.active && host.busy.isBlank()
     LaunchedEffect(script,cycle) {
         job = currentCoroutineContext().job
@@ -71,11 +75,37 @@ internal fun SimulationDialog(host: AutoApp, script: Script, close: () -> Unit, 
             }
         } else {
             val shown = if (issuesOnly) current.rows.filter { it.attention } else current.rows
-            Row(Modifier.padding(horizontal=16.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                FilterChip(!issuesOnly,{ issuesOnly=false },{ Text("全部 ${current.rows.size}") })
-                FilterChip(issuesOnly,{ issuesOnly=true },{ Text("需核对 ${current.failures+current.checks}") })
+            Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal=16.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                FilterChip(!paths && !issuesOnly,{ paths=false; issuesOnly=false },{ Text("全部 ${current.rows.size}") })
+                FilterChip(!paths && issuesOnly,{ paths=false; issuesOnly=true },{ Text("需核对 ${current.failures+current.checks}") })
+                FilterChip(paths,{ paths=true },{ Text("路径推演") })
             }
-            LazyColumn(Modifier.weight(1f).fillMaxWidth(),contentPadding=PaddingValues(16.dp),
+            if (paths) {
+                val path = remember(current,scenario) { script.simulatePath(current,scenario,host.vision.adaptiveWaitSeconds) }
+                Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal=16.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                    PathScenario.entries.forEach { option ->
+                        FilterChip(option==scenario,{ scenario=option },{ Text(option.title) })
+                    }
+                }
+                key(scenario) {
+                    LazyColumn(Modifier.weight(1f).fillMaxWidth(),contentPadding=PaddingValues(16.dp),
+                        verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                        item {
+                            Text(path.summary,style=type.titleMedium)
+                            Text("仅推演控制流，跳过不计成功。假设场景不验证截图，异常注入首个适用步骤。",style=type.bodySmall)
+                        }
+                        items(path.events) { event ->
+                            OutlinedCard(Modifier.fillMaxWidth()) {
+                                Column(Modifier.padding(12.dp)) {
+                                    Text(event.round + event.address.label(script) + " · " + event.address.step(script).name,style=type.titleSmall)
+                                    Text(event.detail)
+                                    TextButton({ edit(event.address,false) },enabled=ready) { Text("编辑这一步") }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else LazyColumn(Modifier.weight(1f).fillMaxWidth(),contentPadding=PaddingValues(16.dp),
                 verticalArrangement=Arrangement.spacedBy(12.dp)) {
                 item {
                     Surface(color=colors.primaryContainer,contentColor=colors.onPrimaryContainer,
@@ -89,7 +119,7 @@ internal fun SimulationDialog(host: AutoApp, script: Script, close: () -> Unit, 
                                 else "历史画面命中 ${current.passed}/${current.tested}",style=type.bodyMedium)
                             if (current.incidents > 0) Text("关联 ${current.incidents} 张异常现场，单独分析，不计入命中率。",
                                 style=type.bodySmall)
-                            Text("仅检查启用项，分支分别核对，循环按一轮。截图无法证明加载结束或实际执行成功。",
+                            Text("截图逐步核对，不重复计分。循环各轮与异常走向见「路径推演」。截图无法证明实际执行成功。",
                                 style=type.bodySmall)
                         }
                     }
