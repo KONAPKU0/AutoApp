@@ -198,6 +198,7 @@ private fun PartRow(index: Int, plan: FlowPlan, part: FlowPart, name: String, el
                 Switch(checked = part.enabled, onCheckedChange = onToggle, enabled = ready,
                     modifier = Modifier.semantics { contentDescription = "启用$name" })
             }
+            if (part.arguments.isNotEmpty()) Caption(part.arguments.entries.joinToString(" · ") { "${it.key} = ${it.value}" })
             val condition = part.conditionLabel(plan)
             if (condition.isNotEmpty()) Caption(condition, Modifier.padding(start = 4.dp, bottom = 6.dp))
             HorizontalDivider(color = colors.outlineVariant)
@@ -318,7 +319,7 @@ private fun PartSettings(part: FlowPart, name: String, plan: FlowPlan, scripts: 
     var count by rememberSaveable(part.id) { mutableStateOf(part.repeatCount.toString()) }
     val number = count.toIntOrNull() ?: 0
     var draft by remember(part.id) { mutableStateOf(part) }
-    val problem = draft.calendar.problem() ?: if (draft.requiresId.isNotEmpty() &&
+    val problem = scripts[part.scriptId]?.parameterProblem(draft.arguments) ?: draft.calendar.problem() ?: if (draft.requiresId.isNotEmpty() &&
         plan.parts.takeWhile { it.id != part.id }.none { it.id == draft.requiresId }) "请选择排在此项前面的任务" else null
     AlertDialog(onDismissRequest = close, title = { Text(name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
         text = {
@@ -347,6 +348,9 @@ private fun PartSettings(part: FlowPart, name: String, plan: FlowPlan, scripts: 
                 if (number !in 1..99) Text("请输入 1 到 99 的次数", color = colors.error)
                 Caption(if (part.enabled) "只在手动启动时筛选。同一个脚本可以在不同位置设置不同条件。"
                     else "这个位置目前已停用，打开开关后才会执行。")
+                scripts[part.scriptId]?.let { script ->
+                    ArgumentFields(script,draft.arguments) { draft = draft.copy(arguments=it) }
+                }
                 FlowConditions(draft,plan,scripts,today) { draft = it }
                 if (problem != null) Text(problem, color = colors.error)
             }
@@ -386,6 +390,8 @@ private fun WeekPreview(plan: FlowPlan, scripts: Map<String, Script>, today: Loc
                         Text("${i + 1}.  ", color = colors.primary, fontWeight = FontWeight.Bold)
                         Column(Modifier.weight(1f)) {
                             Text(scripts[part.scriptId]?.name ?: "脚本已移除")
+                            scripts[part.scriptId]?.argumentSummary(part.arguments)?.takeIf { it.isNotBlank() }
+                                ?.let { Caption(it) }
                             if (part.requiresId.isNotEmpty()) Caption("需上方第 ${parts.indexOfFirst { it.id == part.requiresId } + 1} 项已验证")
                         }
                         Caption("× ${part.repeatCount}")
@@ -549,7 +555,7 @@ fun FlowEditor(host: AutoApp, initial: FlowPlan) {
                 onChoose = { id ->
                     when {
                         launch -> update(initial.copy(launchId = id))
-                        replacing -> selectedPart?.let { replace(it.copy(scriptId = id)) }
+                        replacing -> selectedPart?.let { replace(it.copy(scriptId = id, arguments=if (id==it.scriptId) it.arguments else emptyMap())) }
                         else -> update(initial.copy(parts = initial.parts + FlowPart(scriptId = id)))
                     }
                     close()

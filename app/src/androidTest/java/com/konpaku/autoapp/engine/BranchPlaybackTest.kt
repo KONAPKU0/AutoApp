@@ -8,6 +8,8 @@ import android.graphics.Rect
 import android.view.Surface
 import androidx.test.platform.app.InstrumentationRegistry
 import com.konpaku.autoapp.AutoApp
+import com.konpaku.autoapp.data.FlowPart
+import com.konpaku.autoapp.data.FlowPlan
 import com.konpaku.autoapp.data.Game
 import com.konpaku.autoapp.data.BranchAction
 import com.konpaku.autoapp.data.BranchExit
@@ -127,6 +129,32 @@ class BranchPlaybackTest {
         assertTrue(result,result.contains("延迟重查"))
         assertEquals(15,player.branchReport?.exit?.minutes)
         assertEquals(0,device.taps)
+    }
+
+    @Test fun repeatedTemplateReceivesDistinctLoopParametersAtPlayback() {
+        assets()
+        val cycle = listOf(tap,checkOn,script.steps[1],Step("Ready",Kind.WAIT_IMAGE,image="off.png",region=primary))
+        val template = script.copy(steps=listOf(Step("Repeat",Kind.LOOP,yes=cycle,parameter="rounds")))
+        store.save(template)
+        val plan = FlowPlan(game,"Plan",parts=listOf(
+            FlowPart(template.id,arguments=mapOf("rounds" to "1")),
+            FlowPart(template.id,arguments=mapOf("rounds" to "2"))))
+        val off = screen("off" to primary, "exit" to exit)
+        val on = screen("on" to primary, "exit" to exit)
+        val device = FakeDevice(game.pkg,buildList {
+            repeat(3) { add(Page(off,primary)); add(Page(on,exit)) }
+            add(Page(off,null))
+        })
+        val player = Player(device,vision,store,onProgress={ _,_,_ -> },onPause={error(it)})
+        val calls = mutableListOf<Int>()
+        runBlocking {
+            withTimeout(60_000) {
+                player.playQueue(plan.queue(store.scripts())) { _,_,_ -> calls += device.taps }
+            }
+        }
+        assertEquals(listOf(0,2),calls)
+        assertEquals(6,device.taps)
+        assertEquals(template,store.scripts().single())
     }
 
     @Test fun missingEvidenceDoesNotSelectTheNegativeBranch() {

@@ -48,7 +48,9 @@ internal fun Script.restartPoints(record: TaskRecord, state: LedgerSnapshot, pla
     if (record.state != TaskState.REVIEW || record.scriptId != id || record.pkg != game.pkg ||
         record.date != day.toString() || record.rounds != 1 || record.isLaunch || record.step <= 0 ||
         record !in state.records || plan == null || plan.id != record.planId || plan.game != game ||
-        plan.todaysParts(day).none { it.id == record.partId && it.scriptId == id && it.repeatCount == 1 } ||
+        plan.todaysParts(day).none { it.id == record.partId && it.scriptId == id && it.repeatCount == 1 &&
+            it.arguments == runtimeArgs && record.positionArguments == it.arguments &&
+            (runtimeSlot.isEmpty() || runtimeSlot == it.id) } ||
         state.history.any { it.scriptId == id && it.startedAt > record.startedAt && it.state != TaskState.SKIPPED }
     ) return emptyList()
     val index = record.step-1

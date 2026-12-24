@@ -32,7 +32,9 @@ internal data class VerifiedProgress(
         val day = runCatching { java.time.LocalDate.parse(date) }.getOrNull() ?: return null
         return pending.takeIf {
             plan.todaysParts(day).any { part ->
-                part.id == pending.partId && part.scriptId == id && part.repeatCount == rounds
+                part.id == pending.partId && part.scriptId == id && part.repeatCount == rounds &&
+                    part.arguments == script.runtimeArgs && pending.positionArguments == part.arguments &&
+                    (script.runtimeSlot.isEmpty() || script.runtimeSlot == part.id)
             }
         }
     }
@@ -62,11 +64,15 @@ internal class ProgressJournal(private val store: Store, private val day: (Game)
     private var modified = -1L
     private val codec = Json { ignoreUnknownKeys = true }
     private fun signature(script: Script) = MessageDigest.getInstance("SHA-256")
-        .digest(codec.encodeToString(script).toByteArray()).joinToString("") { "%02x".format(it) }
+        .digest((codec.encodeToString(script) + if (script.runtimeSlot.isEmpty()) "" else
+            codec.encodeToString(script.runtimeSlot) + codec.encodeToString<Map<String,String>>(script.runtimeArgs.toSortedMap()))
+            .toByteArray()).joinToString("") { "%02x".format(it) }
 
     private fun stamp(script: Script) = store.file(script,"script.json").lastModified()
     private fun current(script: Script) =
-        codec.decodeFromString<Script>(store.file(script,"script.json").readText()) == script
+        codec.decodeFromString<Script>(store.file(script,"script.json").readText()).let {
+            if (script.runtimeSlot.isEmpty()) it else it.bindArguments(script.runtimeArgs,script.runtimeSlot)
+        } == script
 
     fun read(script: Script): VerifiedProgress? = synchronized(store) {
         runCatching {

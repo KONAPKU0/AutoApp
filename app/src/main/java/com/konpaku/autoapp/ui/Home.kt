@@ -200,7 +200,16 @@ fun AppUi(host:AutoApp,askNotifications:()->Unit) {
             }
         }
     }
-    run?.let { s -> RunDialog(s,{run=null}) { run=null;host.play(s,it) } }
+    run?.let { s -> RunDialog(s,{run=null}) { count, values ->
+        run=null
+        host.playWithArguments(s,count,null,values)
+    } }
+    host.argumentRun?.let { request ->
+        RunDialog(request.script,{host.argumentRun=null},request.rounds,request.trial) { count, values ->
+            host.argumentRun=null
+            host.playWithArguments(request.script,count,request.trial,values)
+        }
+    }
     config?.let { g -> Configuration(g,{config=null}) { host.saveGame(it); config=null } }
     if (host.askDiscard) {
         AlertDialog(onDismissRequest={ host.askDiscard=false },title={ Text("放弃本次编排？") },
@@ -349,20 +358,25 @@ fun AppUi(host:AutoApp,askNotifications:()->Unit) {
     }
 }
 
-@Composable internal fun RunDialog(s:Script,close:()->Unit,start:(Int)->Unit) {
-    var count by remember { mutableIntStateOf(1) }
+@Composable internal fun RunDialog(s:Script,close:()->Unit,rounds:Int=1,trial:Int?=null,
+                                   start:(Int,Map<String,String>)->Unit) {
+    var count by remember(s) { mutableIntStateOf(rounds.coerceIn(1,99)) }
+    var values by remember(s) { mutableStateOf(emptyMap<String,String>()) }
+    val error = s.parameterProblem(values)
     AlertDialog(onDismissRequest=close,title={Text(s.name)},text={
-        Column {
+        Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(6.dp)) {
             Text("在虚拟屏后台按脚本执行，找不到目标时按步骤的超时设置处理。")
             Spacer(Modifier.height(12.dp))
-            Row(verticalAlignment=Alignment.CenterVertically) {
+            if (trial != null) Text("仅试跑第 ${trial+1} 步") else Row(verticalAlignment=Alignment.CenterVertically) {
                 Text("执行次数",Modifier.weight(1f))
                 TextButton(enabled=count>1,onClick={count--}) { Text("−",fontSize=22.sp) }
                 Text(count.toString())
                 TextButton(enabled=count<99,onClick={count++}) { Text("+",fontSize=22.sp) }
             }
+            ArgumentFields(s,values) { values=it }
+            if (error!=null) Text(error,color=MaterialTheme.colorScheme.error)
         }
-    },confirmButton={Button(onClick={start(count)}) {Text("开始运行")}},
+    },confirmButton={Button(enabled=error==null,onClick={start(count,values)}) {Text("开始运行")}},
         dismissButton={TextButton(onClick=close){Text("取消")}})
 }
 

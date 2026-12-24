@@ -62,6 +62,10 @@ import kotlin.math.roundToInt
 fun Editor(host: AutoApp, script: Script) {
     val ready = host.busy.isBlank() && !host.active
     val usedBy = host.flows.filter { it.uses(script.id) }
+    var parameters by remember(script) { mutableStateOf(false) }
+    if (parameters) ParameterEditor(script,{ parameters=false }) {
+        host.saveEdit(it,onSaved={ parameters=false })
+    }
     var dialog by rememberSaveable(script.id) { mutableStateOf("") }
     var reviewing by rememberSaveable(script.id) { mutableStateOf(false) }
     var simulating by rememberSaveable(script.id) { mutableStateOf(false) }
@@ -254,6 +258,8 @@ fun Editor(host: AutoApp, script: Script) {
                             OutlinedButton(enabled = ready, onClick = { simulating = true }, modifier = Modifier.fillMaxWidth()) {
                                 Text("模拟运行与历史回测")
                             }
+                            OutlinedButton(enabled=ready,onClick={ parameters=true },
+                                modifier=Modifier.fillMaxWidth()) { Text("脚本参数") }
                             RunPathPanel(host,script)
                             if (!script.shared) TextButton(onClick = { dialog = "groups" },
                                 modifier = Modifier.fillMaxWidth(), enabled = ready) { Text("引用公共步骤") }

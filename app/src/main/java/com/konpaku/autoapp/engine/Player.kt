@@ -3,6 +3,7 @@ package com.konpaku.autoapp.engine
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.SystemClock
+import com.konpaku.autoapp.data.executionKey
 import com.konpaku.autoapp.data.Kind
 import com.konpaku.autoapp.data.BranchAction
 import com.konpaku.autoapp.data.BranchReport
@@ -116,7 +117,7 @@ class Player(
     private var resumeBoundary: VerifiedProgress? = null
     @Volatile private var connectionLost = false
     private val revised = mutableMapOf<String, Script>()
-    internal fun scheduledVersion(script: Script) = revised[script.id] ?: script
+    internal fun scheduledVersion(script: Script) = revised[script.executionKey] ?: script
     private class ResumeInsertion(val script: Script, val index: Int) : Exception()
     @Volatile private var insertion: InsertionPoint? = null
     @Volatile private var inserted: ResumeInsertion? = null
@@ -153,8 +154,8 @@ class Player(
     }
 
     private fun adoptRevision(old: Script, update: Script, address: StepAddress, resume: StepAddress = address) {
-        childTargets.getOrPut(old.id) { java.util.IdentityHashMap() }.bindRevision(old,update,address,resume)
-        revised[old.id] = update
+        childTargets.getOrPut(old.executionKey) { java.util.IdentityHashMap() }.bindRevision(old,update,address,resume)
+        revised[old.executionKey] = update
         journal?.invalidate()
         lines.clear()
     }
@@ -162,7 +163,7 @@ class Player(
     private val childTargets = mutableMapOf<String,java.util.IdentityHashMap<Step,Step>>()
 
     private fun currentChild(script: Script, original:Step):Step {
-        val edits=childTargets[script.id] ?: return original
+        val edits=childTargets[script.executionKey] ?: return original
         var target=original
         while (true) target=edits[target] ?: return target
     }
@@ -379,7 +380,7 @@ class Player(
                     resumeBoundary = null
                     reviewedRounds = 0
                 }
-                val script = revised[scheduled.id] ?: scheduled
+                val script = revised[scheduled.executionKey] ?: scheduled
                 budget = null
                 awaitRunning()
                 if (onSegment != null && !shouldRun(index)) {
@@ -539,7 +540,7 @@ class Player(
                     break
                 } catch (revision: ResumeInsertion) {
                     script = revision.script
-                    revised[script.id] = script
+                    revised[script.executionKey] = script
                     offset = revision.index
                     lines.clear()
                     matcher = FrameMatcher(script, store, vision, lines, scripted = true).also {

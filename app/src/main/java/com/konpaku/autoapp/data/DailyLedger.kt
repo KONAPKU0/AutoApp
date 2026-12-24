@@ -64,6 +64,7 @@ data class TaskRecord(
     val retryAt: Long = 0L,
     val completedRounds: Int = 0,
     val slotVersion: String = "",
+    val positionArguments: Map<String,String> = emptyMap(),
 ) {
     val isLaunch get() = partId == LAUNCH
     internal fun sameTask(other: TaskRecord) = pkg == other.pkg && date == other.date &&
@@ -124,7 +125,7 @@ data class LedgerSnapshot(
         val latest = records.asSequence().filter { it.pkg == plan.game.pkg && it.planId == plan.id &&
             it.partId == id && it.scriptId == scriptId && it.date >= start && it.date <= date }
             .maxByOrNull { it.date } ?: return null
-        return latest.forRequestedRounds(part?.repeatCount ?: 1)
+        return latest.forRequestedRounds(part?.repeatCount ?: 1).forRequestedInputs(part?.arguments.orEmpty())
     }
 
     internal fun prepare(
@@ -164,7 +165,7 @@ data class LedgerSnapshot(
                 val target = if (slot == null) launchRecord else prior(slot)
                 wake.at <= instant.toEpochMilli() && wake.matches(plan,slot,target,date) &&
                     (target?.slotVersion.isNullOrBlank() ||
-                        target?.slotVersion == slotSnapshot(slot,byId.getValue(slot?.scriptId ?: plan.launchId)).digest)
+                        target?.slotVersion == slotSnapshot(slot,slot?.bind(byId.getValue(slot.scriptId)) ?: byId.getValue(plan.launchId)).digest)
             }
             val followers = rechecks.flatMap { it.followers }.toSet()
             val possible = mutableSetOf<String>()
@@ -186,7 +187,7 @@ data class LedgerSnapshot(
                     // Attribute the skip to this batch day, leaving the original verified event intact.
                     skipped += previous.copy(date = date.toString())
                 }
-                if (include) BatchItem(part, byId.getValue(part.scriptId), part.repeatCount) else null
+                if (include) BatchItem(part, part.bind(byId.getValue(part.scriptId)), part.repeatCount) else null
             }
             // Retrying a failed launch by itself does not opt in tasks that never ran.
             if (items.isEmpty() && !(mode == BatchMode.FAILED && startupFailed)) return@mapNotNull null
@@ -327,7 +328,8 @@ class DailyLedger(private val root: File, private val clock: () -> Instant = { I
         val item = run.items[index]
         val plan = run.plan
         return TaskRecord(run.runId, run.date.toString(), plan.game.pkg, plan.game.name, plan.id, plan.name,
-            item.part?.id ?: LAUNCH, item.script.id, item.script.name, item.rounds, state, now, now)
+            item.part?.id ?: LAUNCH, item.script.id, item.script.name, item.rounds, state, now, now,
+            positionArguments = item.part?.arguments.orEmpty())
     }
 
     private fun updatedHistory(old: List<TaskRecord>, record: TaskRecord) =
@@ -425,8 +427,8 @@ class DailyLedger(private val root: File, private val clock: () -> Instant = { I
         if (state == TaskState.RUNNING) {
             if (resumed != null) {
                 check(index == 0 && prior != null && prior == resumed && prior.state == TaskState.REVIEW && !prior.isLaunch &&
-                    prior.rounds == record.rounds && old.checkpoint?.runId == run.runId) { "托管断点已改变" }
-            } else check(prior?.forRequestedRounds(record.rounds)?.state != TaskState.REVIEW) { "该任务上次的结果未确认" }
+                    prior.rounds == record.rounds && prior.positionArguments == record.positionArguments && old.checkpoint?.runId == run.runId) { "托管断点已改变" }
+            } else check(prior?.forRequestedRounds(record.rounds)?.forRequestedInputs(record.positionArguments)?.state != TaskState.REVIEW) { "该任务上次的结果未确认" }
             check(prior?.state != TaskState.RUNNING || prior.runId == run.runId) { "该任务正在运行" }
         }
         val current = prior?.takeIf { it.runId == run.runId }
@@ -502,7 +504,7 @@ class DailyLedger(private val root: File, private val clock: () -> Instant = { I
         val stored = old.records.lastOrNull { it.sameTask(record) }
         // A projected review must still correspond exactly to the last persisted attempt.
         require(record.state == TaskState.REVIEW && record.rounds in 1..99 &&
-            stored?.forRequestedRounds(record.rounds) == record) { "记录已改变，请重新查看" }
+            stored?.forRequestedRounds(record.rounds)?.forRequestedInputs(record.positionArguments) == record) { "记录已改变，请重新查看" }
         val resolution = record.copy(
             detail = if (done) TaskDetail.ASSISTED else TaskDetail.UNKNOWN,
             completedRounds = if (done) record.rounds else 0,

@@ -169,16 +169,17 @@ internal fun LedgerSnapshot.reconstruct(
                 review = prior
                 currentChanged = modified
                 if (!modified && prior.runId == ticket.runId && !prior.isLaunch) {
-                    point = read(script)?.takeIf { it.queueRecord(script,this,flows) == prior &&
+                    val bound = part?.bind(script) ?: script
+                    point = read(bound)?.takeIf { it.queueRecord(bound,this,flows) == prior &&
                         it.round == prior.completedRounds + 1 }
                     canRepeatRound = point == null && prior.completedRounds in 1 until prior.rounds &&
-                        script.steps.firstOrNull()?.manualDestination() == true
+                        bound.steps.firstOrNull()?.manualDestination() == true
                 }
             } else if (modified) {
                 changed += "${plan.game.name} · ${script.name} · ${part?.repeatCount ?: 1} 轮"
             }
             first = false
-            BatchItem(part,script,part?.repeatCount ?: 1)
+            BatchItem(part,part?.bind(script) ?: script,part?.repeatCount ?: 1)
         }
         if (items.isEmpty() || (items.none { it.part != null } && saved.slots.any { it != "@launch" } &&
                 review?.planId != plan.id))

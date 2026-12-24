@@ -17,6 +17,7 @@ data class FlowPart(
     val requiresId: String = "",
     // Zero resets daily. Other values use the game's business day, Monday = 1.
     val weeklyReset: Int = 0,
+    val arguments: Map<String,String> = emptyMap(),
 ) {
     fun periodStart(day: LocalDate): LocalDate = if (weeklyReset !in 1..7) day
         else day.minusDays(((day.dayOfWeek.value - weeklyReset + 7) % 7).toLong())
@@ -54,7 +55,10 @@ data class FlowPlan(
             if (script.steps.none { it.enabled }) return "「${script.name}」还没有可执行的步骤"
             return null
         }
-        if (launchId.isNotEmpty()) checkScript(launchId, "启动")?.let { return it }
+        if (launchId.isNotEmpty()) {
+            checkScript(launchId,"启动")?.let { return it }
+            byId.getValue(launchId).parameterProblem(emptyMap())?.let { return "启动脚本使用默认值，$it" }
+        }
         val earlier = mutableSetOf<String>()
         parts.forEachIndexed { index, part ->
             val label = "第 ${index + 1} 项"
@@ -69,6 +73,7 @@ data class FlowPlan(
             if (part.repeatCount !in 1..99) return "${label}的运行次数应为 1 到 99"
             if (part.weeklyReset !in 0..7) return "${label}的重置日无效"
             checkScript(part.scriptId, label)?.let { return it }
+            byId.getValue(part.scriptId).parameterProblem(part.arguments)?.let { return "$label · $it" }
         }
         return null
     }
@@ -81,7 +86,7 @@ data class FlowPlan(
         val byId = scripts.associateBy { it.id }
         return buildList {
             if (launchId.isNotEmpty()) add(byId.getValue(launchId) to 1)
-            for (part in selected) add(byId.getValue(part.scriptId) to part.repeatCount)
+            for (part in selected) add(part.bind(byId.getValue(part.scriptId)) to part.repeatCount)
         }
     }
 }

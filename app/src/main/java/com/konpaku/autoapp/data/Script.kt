@@ -21,6 +21,9 @@ data class Script(
     val version: Int = 2,
     val recovery: Recovery = Recovery(),
     val shared: Boolean = false,
+    // Only a running copy can have overrides. All asset paths still use the original ID.
+    @kotlinx.serialization.Transient val runtimeSlot: String = "",
+    @kotlinx.serialization.Transient val runtimeArgs: Map<String,String> = emptyMap(),
 )
 
 @Serializable
@@ -161,6 +164,8 @@ data class Step(
     val numberRule: NumberRule? = null,
     val yesExit: BranchExit = BranchExit(),
     val noExit: BranchExit = BranchExit(),
+    val parameter: String = "",
+    val parameterRequired: Boolean = false,
 )
 
 @Serializable

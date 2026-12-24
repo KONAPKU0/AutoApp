@@ -972,8 +972,23 @@ class AutoApp : Application() {
         }
     }
 
+    internal var argumentRun by mutableStateOf<com.konpaku.autoapp.ui.ArgumentRun?>(null)
+
+    internal fun playWithArguments(s: Script, count: Int, trial: Int?, arguments: Map<String,String>) {
+        if (active || busy.isNotBlank()) return
+        try {
+            if (s.hasParameters()) check(scripts.singleOrNull { it.id == s.id } == s) { "脚本已变更，请重新运行" }
+            val live = s.bindArguments(arguments,"@manual")
+            startQueue(listOf(live to if (trial == null) count.coerceIn(1,99) else 1),trial,emptyList(),false)
+        } catch (e: Exception) { notice = e.message ?: "请检查脚本参数" }
+    }
+
     fun play(s: Script, count:Int = 1, trial:Int? = null) {
         if (active || busy.isNotBlank()) return
+        if (s.hasParameters()) {
+            argumentRun = com.konpaku.autoapp.ui.ArgumentRun(s,count,trial)
+            return
+        }
         startQueue(listOf(s to if (trial == null) count.coerceIn(1,99) else 1), trial, emptyList(), false)
     }
 
@@ -1138,7 +1153,10 @@ class AutoApp : Application() {
                                     resume: VerifiedProgress? = null, recovery: QueueRecovery? = null) {
             if (runs.isNotEmpty() && !managed) ledger.validate(runs, flows, scripts, false)
             val all = if (runs.isEmpty()) single else runs.flatMap { it.queue }
-            for ((s, n) in all) com.konpaku.autoapp.engine.checkScript(s,n,trial)
+            for ((s, n) in all) {
+                s.parameterProblem(s.runtimeArgs)?.let { error(it) }
+                com.konpaku.autoapp.engine.checkScript(s,n,trial)
+            }
             if (link.access != DeviceLink.Access.READY) {
                 if (alarm == null) link.request()
                 error("请在授权后再试")

@@ -111,6 +111,7 @@ class Store(internal val root: File) {
 
     @Synchronized
     fun save(script: Script) {
+        require(script.runtimeSlot.isEmpty() && script.runtimeArgs.isEmpty()) { "传入参数后只能临时修改。请在原脚本里保存更改" }
         require(script.version == 2)
         val path = file(script, "script.json")
         val previous = readScript(path)
