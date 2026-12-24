@@ -7,6 +7,30 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class FrameTimelineTest {
+    @Test fun feedbackRequiresContinuousStillObservationsAndNeverDeclaresSuccess() {
+        val timeline = FrameTimeline(0,frame(0,0).pixels)
+        listOf(180L,450L,760L,1_000L).forEach { timeline.offer(frame(it,0)) }
+        assertFalse(timeline.littleFeedback())
+        timeline.offer(frame(1_400,0))
+        assertTrue(timeline.littleFeedback())
+        assertFalse(timeline.readyToFinish())
+        timeline.offer(frame(1_600,0xffffff))
+        assertFalse(timeline.littleFeedback())
+        timeline.offer(frame(1_900,0))
+        assertFalse(timeline.littleFeedback())
+    }
+
+    @Test fun noFeedbackWarningForSamplingGapOrUnknownBeforeImage() {
+        for (source in listOf(null,frame(0,0).pixels)) {
+            val timeline = FrameTimeline(0,source)
+            listOf(180L,400L,600L,1_400L).forEach { timeline.offer(frame(it,0)) }
+            assertFalse(timeline.littleFeedback())
+        }
+        val timeline = FrameTimeline(0,null)
+        repeat(10) { timeline.offer(frame(150L*(it+1),0)) }
+        assertFalse(timeline.littleFeedback())
+    }
+
     private fun frame(time: Long, color: Int) =
         CapturedFrame(time, byteArrayOf(color.toByte()), IntArray(64) { color })
 

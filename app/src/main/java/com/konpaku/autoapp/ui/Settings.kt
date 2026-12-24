@@ -121,12 +121,15 @@ internal fun Settings(host:AutoApp,ask:()->Unit,portrait:Boolean,onPortrait:(Boo
             Text("录制时在本机分析。提醒在松手后出现，点击浮层可调整目标，继续操作会自动收起。",fontSize=14.sp,lineHeight=22.sp)
             AssistSwitch("实时分析与浮窗提醒",options.realtime){ change(options.copy(realtime=it)) }
             if (options.realtime) {
+                AssistSwitch("同页采样进度与点击反馈",options.captureHints){ change(options.copy(captureHints=it)) }
+                if (options.captureHints) Text("图标背景在动时，稍停片刻再点。录制器会自动采集同页画面，不延迟触控。点击后一段时间没有明显变化，可标记到录后检查。",
+                    style = MaterialTheme.typography.bodySmall)
                 AssistSwitch("每次点击都提示",options.eachTap){ change(options.copy(eachTap=it)) }
                 if (!options.eachTap) Text("仅在发现可改进的步骤时提醒。",style=MaterialTheme.typography.bodySmall)
                 AssistSwitch("自动收集未处理的低可信度提示", options.collectMissed) {
                     change(options.copy(collectMissed = it))
                 }
-                if (options.collectMissed) Text("文字识别不清或页面仍在加载时，未处理的提醒会自动加入「集中检查」。点「忽略」可跳过。",
+                if (options.collectMissed) Text("文字识别不清、页面仍在加载或点击后未见明显变化时，未处理的提醒会自动加入「集中检查」。点「忽略」可跳过。",
                     style = MaterialTheme.typography.bodySmall)
                 AssistSwitch("识别不清时尝试增强",options.enhance){ change(options.copy(enhance=it)) }
             }

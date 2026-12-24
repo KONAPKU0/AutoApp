@@ -1,6 +1,7 @@
 package com.konpaku.autoapp.ui
 
 import android.widget.Toast
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Column
@@ -17,6 +18,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -28,7 +32,24 @@ import kotlinx.coroutines.delay
 internal fun RecordingHint(host: AutoApp, modifier: Modifier = Modifier) {
     val advisor = host.recorder?.advisor ?: return
     val pending by advisor.prompt.collectAsState()
-    val hint = pending ?: return
+    val hint = pending
+    if (hint == null) {
+        val samples by advisor.samples.collectAsState()
+        val current = samples ?: return
+        // No pointer handler: an immediate tap at the badge position still reaches the game.
+        var visible by remember(advisor,current.count == 0) { mutableStateOf(true) }
+        LaunchedEffect(current.count >= 2) {
+            if (current.count >= 2) {
+                delay(1050L)
+                visible = false
+            }
+        }
+        if (visible) Text(current.label,modifier.padding(top = 6.dp)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha=.90f),RoundedCornerShape(20.dp))
+            .padding(horizontal=10.dp,vertical=4.dp),color=MaterialTheme.colorScheme.onSurface,
+            style=MaterialTheme.typography.labelSmall)
+        return
+    }
     LaunchedEffect(hint) {
         delay(6_500)
         advisor.expire(hint)

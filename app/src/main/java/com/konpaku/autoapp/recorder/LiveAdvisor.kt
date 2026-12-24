@@ -30,6 +30,7 @@ internal class LiveAdvisor(
     private class Check(
         val epoch: Long, val index: Int, val step: Step?, val frame: CapturedFrame,
         val earlier: List<CapturedFrame> = emptyList(),
+        val littleFeedback: Boolean = false,
     )
     private val requests = Channel<Check>(Channel.CONFLATED)
     private val generation = AtomicLong()
@@ -37,6 +38,12 @@ internal class LiveAdvisor(
     private val deferred = mutableMapOf<Int, Pair<LiveHint, ReviewSource>>()
     private val pending = MutableStateFlow<LiveHint?>(null)
     val prompt = pending.asStateFlow()
+    private val progress = MutableStateFlow<SampleStatus?>(null)
+    val samples = progress.asStateFlow()
+
+    fun observeSamples(window: IconSamples, frame: CapturedFrame) {
+        if (options.captureHints) progress.value = window.status(frame)
+    }
     private var awaiting = -1
     private var answered = -1
     private val worker = CoroutineScope(Dispatchers.Default).launch {
@@ -45,7 +52,7 @@ internal class LiveAdvisor(
             try {
                 val frame = decode(request.frame) ?: continue
                 try {
-                    val hint = if (request.step == null) checkLoading(request.index, frame)
+                    val hint = if (request.step == null) checkResult(request, frame)
                         else inspect(request, request.step, frame)
                     if (hint != null) publish(request.epoch, hint)
                 } finally { frame.recycle() }
@@ -64,6 +71,7 @@ internal class LiveAdvisor(
 
     @Synchronized fun clear(source: ReviewSource = ReviewSource.NEXT_ACTION) {
         generation.incrementAndGet()
+        progress.value = null
         pending.value?.let { dismiss(it, source) }
         awaiting = -1
     }
@@ -77,11 +85,12 @@ internal class LiveAdvisor(
         requests.trySend(Check(generation.get(), index, step, frame, prior))
     }
 
-    @Synchronized fun checkAfter(index: Int, frame: CapturedFrame) {
+    @Synchronized fun checkAfter(index: Int, frame: CapturedFrame, littleFeedback: Boolean = false) {
         if (awaiting != index) return
         awaiting = -1
         if (pending.value == null && answered != index)
-            requests.trySend(Check(generation.get(), index, null, frame))
+            requests.trySend(Check(generation.get(), index, null, frame,
+                littleFeedback = options.captureHints && littleFeedback))
     }
 
     @Synchronized fun choose(hint: LiveHint, choice: LiveChoice?) {
@@ -142,11 +151,15 @@ internal class LiveAdvisor(
         return null
     }
 
-    private fun checkLoading(index: Int, frame: Bitmap): LiveHint? {
+    private fun checkResult(request: Check, frame: Bitmap): LiveHint? {
         val labels = vision.read(frame).map { it.text }
-        return if (labels.any(::isLoadingLabel))
-            LiveHint(index, "仍在加载，建议等页面就绪再操作。录完可在检查页切换画面。", needsReview = true)
-        else null
+        if (Suggestions.privateScreen(labels)) return null
+        val reason = when {
+            labels.any(::isLoadingLabel) -> "仍在加载，建议等页面就绪再操作。录完可在检查页切换画面。"
+            request.littleFeedback -> "点击后未见明显变化，可能仍在等待响应。录完请核对完成标志。"
+            else -> return null
+        }
+        return LiveHint(request.index,reason,needsReview = true)
     }
 
     private suspend fun inspect(request: Check, step: Step, frame: Bitmap): LiveHint? {
@@ -205,6 +218,8 @@ internal class LiveAdvisor(
             compact != null -> "识别到「$words」，可以仅匹配固定文字"
             settings.filtersActive && words.isNotEmpty() -> "局部增强读到「$words」"
             image?.enhance?.mask?.isNotEmpty() == true -> "已提取图标前景，可使用自动蒙版"
+            uncertain && options.captureHints && options.mask && request.earlier.size < 2 ->
+                "文字不清，同页样本不足。可录后补拍，或下次稍等再点。"
             uncertain -> "文字识别不清，可在录完后核对原图"
             options.eachTap -> "已读到「$words」"
             else -> return null

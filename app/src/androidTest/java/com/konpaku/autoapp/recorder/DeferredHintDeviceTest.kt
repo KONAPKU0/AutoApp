@@ -21,6 +21,27 @@ import org.junit.Test
 
 /** Exercise real local vision with synthetic frames, without a game or device privileges. */
 class DeferredHintDeviceTest {
+    @Test fun sampleHintsCanBeDisabledAndClearAtEveryTouchBoundary() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as com.konpaku.autoapp.AutoApp
+        val game = Game("test.samples","Sample",520,320)
+        val samples = IconSamples()
+        val frame = CapturedFrame(100,byteArrayOf(1),intArrayOf(0))
+        samples.offer(frame)
+        val next = CapturedFrame(400,byteArrayOf(2),intArrayOf(0))
+        samples.offer(next)
+        for (enabled in listOf(true,false)) {
+            val advisor = LiveAdvisor(game,app.vision,AssistOptions(captureHints=enabled))
+            try {
+                advisor.observeSamples(samples,next)
+                assertEquals(if (enabled) SampleStatus(1,false) else null,advisor.samples.value)
+                advisor.clear()
+                assertNull(advisor.samples.value)
+                assertNull(advisor.prompt.value)
+            } finally { advisor.stop() }
+        }
+        assertEquals(1,samples.drain(next).size)
+    }
+
     @Test fun onlyExplicitDeferralSurvivesMoreGesturesAndFinalAnalysis() = scenario(collect = false)
 
     @Test fun optInCollectsOnlyUncertainUnansweredPromptsWithTheirReasons() = scenario(collect = true)

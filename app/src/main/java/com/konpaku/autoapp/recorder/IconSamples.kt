@@ -37,10 +37,26 @@ internal class IconSamples(
             buffered -= recent.removeFirst().bytes
     }
 
+    private fun candidates(source: CapturedFrame) = recent.filter {
+        source.time - it.time in 80L..WINDOW_MS && sameScene(it.pixels, source.pixels)
+    }
+
+    /** Preview the exact sample pool for a tap now. Do not consume it, or count the source itself. */
+    fun status(source: CapturedFrame): SampleStatus {
+        val choices = candidates(source)
+        return SampleStatus(minOf(MAX_SAMPLES, choices.size), choices.any { prior ->
+            // Ignore small decoder/lighting noise; the full icon check still decides the mask.
+            source.pixels.indices.any { i ->
+                val a = source.pixels[i]
+                val b = prior.pixels[i]
+                abs((a and 255) - (b and 255)) + abs((a shr 8 and 255) - (b shr 8 and 255)) +
+                    abs((a shr 16 and 255) - (b shr 16 and 255)) > 84
+            }
+        })
+    }
+
     fun drain(source: CapturedFrame?): List<CapturedFrame> {
-        val choices = if (source == null) emptyList() else recent.filter {
-            source.time - it.time in 80L..WINDOW_MS && sameScene(it.pixels, source.pixels)
-        }
+        val choices = if (source == null) emptyList() else candidates(source)
         clearWindow()
         if (choices.size <= MAX_SAMPLES) return choices.asReversed()
         // Cover the whole time range, rather than just the four latest frames.
@@ -84,6 +100,16 @@ internal class IconSamples(
             }
             return true
         }
+    }
+}
+
+internal data class SampleStatus(val count: Int, val variation: Boolean) {
+    val label: String get() = when {
+        count == 0 -> "正在采集同页画面"
+        count < 2 && variation -> "画面有变化，可稍等再点"
+        count < 2 -> "已采 1 张 · 停留可补采"
+        variation -> "同页已采 $count 张 · 有变化"
+        else -> "同页已采 $count 张"
     }
 }
 

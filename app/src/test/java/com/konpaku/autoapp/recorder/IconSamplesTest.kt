@@ -4,6 +4,23 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class IconSamplesTest {
+    @Test fun samplingStatusDoesNotDrainOrReuseSamplesFromAnotherPage() {
+        val samples = IconSamples()
+        val a = frame(100)
+        samples.offer(a)
+        assertEquals(SampleStatus(0,false),samples.status(a))
+        samples.offer(frame(380))
+        val b = frame(660,moving=4)
+        samples.offer(b)
+        repeat(3) { assertEquals(SampleStatus(2,true),samples.status(b)) }
+        assertEquals(listOf(380L,100L),samples.drain(b).map { it.time })
+        assertEquals(0,samples.status(b).count)
+        samples.offer(frame(940))
+        val cut = frame(1220,0xffffff)
+        samples.offer(cut)
+        assertEquals(SampleStatus(0,false),samples.status(cut))
+    }
+
     private fun frame(time: Long, color: Int = 0, bytes: Int = 16, moving: Int = 0): CapturedFrame =
         CapturedFrame(time, ByteArray(bytes), IntArray(40) { if (it < moving) color xor 0xffffff else color })
 

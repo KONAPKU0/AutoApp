@@ -16,12 +16,19 @@ internal class FrameTimeline(
     private val changes = ArrayDeque<CapturedFrame>(2)
     private var recent: CapturedFrame? = null
     private var previous: CapturedFrame? = null
+    private var observedSince = 0L
+    private var observations = 0
     var latest: CapturedFrame? = null
         private set
 
     fun offer(frame: CapturedFrame) {
         val gap = frame.time - started
         if (gap <= 0 || frame.time <= (latest?.time ?: started)) return
+        if (observations == 0 || frame.time - requireNotNull(latest).time > 600L) {
+            observedSince = frame.time
+            observations = 0
+        }
+        observations++
         latest = frame
         val prior = recent
         if (prior == null || frame.time - prior.time >= 250L) {
@@ -33,6 +40,14 @@ internal class FrameTimeline(
         if (last != null && (frame.time - last.time < 300L || similar(last.pixels, frame.pixels))) return
         if (changes.size == 2) changes.removeFirst()
         changes.addLast(frame)
+    }
+
+    /** A hint only. A stationary game or a small UI reaction never authorizes another tap. */
+    fun littleFeedback(): Boolean {
+        val end = latest ?: return false
+        return source != null && source.isNotEmpty() && source.size == end.pixels.size &&
+            changes.isEmpty() && end.time - started >= 1_300 && observations >= 4 &&
+            end.time - observedSince >= 900 && similar(source,end.pixels)
     }
 
     /** Delay only the final capture, never block gestures while waiting for a game to load. */

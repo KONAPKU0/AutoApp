@@ -211,12 +211,16 @@ class Recorder(
     private fun acceptFrame(frame: CapturedFrame, generation: Int) {
         if (generation != epoch || (!accepting && !finishing)) return
         val start = timeline?.started
-        if (accepting && !gestures.touching && frame.time > (start ?: 0L))
-            iconSamples?.offer(frame)
+        if (accepting && !gestures.touching && frame.time > (start ?: 0L)) {
+            iconSamples?.let {
+                it.offer(frame)
+                advisor?.observeSamples(it,frame)
+            }
+        }
         latest = frame
         timeline?.offer(frame)
         if (accepting && start != null && frame.time - start >= 1_300L)
-            advisor?.checkAfter(steps.lastIndex, frame)
+            advisor?.checkAfter(steps.lastIndex, frame, timeline?.littleFeedback() == true)
     }
 
     /** Called only while holding the recorder lock. */
