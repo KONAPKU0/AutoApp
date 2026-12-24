@@ -37,11 +37,15 @@ class MainActivity : ComponentActivity() {
     }
     override fun onResume() {
         super.onResume()
+        host.uiResumed = true
+        host.service?.trackBackground()
         host.idle.foreground(true)
         host.link.refresh()
         host.scheduler.restore()
     }
     override fun onPause() {
+        host.uiResumed = false
+        host.service?.trackBackground()
         host.idle.foreground(false)
         super.onPause()
     }

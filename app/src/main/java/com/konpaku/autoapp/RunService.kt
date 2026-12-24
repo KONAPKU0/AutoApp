@@ -3,6 +3,11 @@ package com.konpaku.autoapp
 import android.app.*
 import android.content.Intent
 import android.os.PowerManager
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import com.konpaku.autoapp.engine.BackgroundWatch
+import com.konpaku.autoapp.engine.Player
 import androidx.core.app.NotificationCompat
 
 class RunService : Service() {
@@ -10,6 +15,31 @@ class RunService : Service() {
     internal val power by lazy { PowerMonitor(host,::update) }
     private val manager by lazy { getSystemService(NotificationManager::class.java) }
     private var wake: PowerManager.WakeLock? = null
+    private val main = Handler(Looper.getMainLooper())
+    private var watched: Player? = null
+    private var watch = BackgroundWatch()
+    private val tick = Runnable { trackBackground(periodic = true) }
+
+    internal fun trackBackground(periodic:Boolean = false) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            main.post { if (host.service === this) trackBackground() }
+            return
+        }
+        val current = host.player?.takeIf { !host.uiResumed && !host.paused && host.inProgress != null }
+        if (!periodic && current === watched) return
+        main.removeCallbacks(tick)
+        fun snapshot(p:Player) = watch.sample(SystemClock.elapsedRealtime(),SystemClock.uptimeMillis(),
+            p.framesRead,p.revisions)
+        if (current !== watched) {
+            watched?.let { host.backgroundReport = "上次 · " + snapshot(it) }
+            watch = BackgroundWatch()
+            watched = current
+        }
+        if (current != null) {
+            host.backgroundReport = snapshot(current)
+            main.postDelayed(tick,3000L)
+        }
+    }
     override fun onBind(intent:Intent?) = null
     override fun onCreate() {
         super.onCreate()
@@ -41,6 +71,7 @@ class RunService : Service() {
             }.build()
     }
     fun update() {
+        trackBackground()
         wake?.let {
             if((host.active || host.preparingAlarm) && !host.paused) {
                 if(!it.isHeld) it.acquire(4 * 60 * 60 * 1000L)
@@ -57,6 +88,8 @@ class RunService : Service() {
         return START_NOT_STICKY
     }
     override fun onDestroy() {
+        main.removeCallbacksAndMessages(null)
+        watched = null
         power.stop()
         host.service = null
         wake?.let { if(it.isHeld) it.release() }

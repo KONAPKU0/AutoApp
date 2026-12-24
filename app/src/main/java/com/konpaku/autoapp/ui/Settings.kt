@@ -66,6 +66,9 @@ internal fun Settings(host:AutoApp,ask:()->Unit,portrait:Boolean,onPortrait:(Boo
         Group("设备与通知") {
             AccessPill(host)
             Text("后台任务可在通知栏暂停、继续或停止。",fontSize=14.sp)
+            Text("后台诊断",style=MaterialTheme.typography.titleSmall)
+            Text(host.backgroundReport.ifBlank { "播放时切到桌面或其他应用，返回后可查看最近一段读图和调度记录。仅保留在当前进程。" },
+                style=MaterialTheme.typography.bodySmall)
             OutlinedButton(onClick=ask) {Text("允许任务通知")}
             ReadinessPanel(host)
             HorizontalDivider()

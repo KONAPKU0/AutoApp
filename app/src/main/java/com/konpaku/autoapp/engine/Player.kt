@@ -197,6 +197,10 @@ class Player(
     }
     private fun observation(step: Step) = learned[step]?.let { step.copy(variants = it) } ?: step
     private var lastFrame: ByteArray? = null
+    @Volatile internal var framesRead = 0L
+        private set
+    @Volatile internal var revisions = 0L
+        private set
     private val timeline = IncidentTimeline()
 
     private fun noteFrame(script:Script, labels:List<Label>, region:Region?, loading:Boolean, verifying:Boolean) {
@@ -668,6 +672,9 @@ class Player(
         trace.addLast("${System.currentTimeMillis()}\t$round\t$index\t${step.kind}\t${step.name.lineSequence().first().take(60)}")
         onProgress(round, index, step.name)
         waitWhileRunning(step.delayMs) { remaining ->
+            // A long pre-delay otherwise has no display activity until the first image
+            // check. valid() only pulses the owned, visible virtual display. No input.
+            device.valid(script.game.pkg)
             onProgress(round,index,"${step.name} · 操作前等待，还剩 ${(remaining+999)/1000} 秒")
         }
         if (step.delayMs >= 5_000) onProgress(round,index,step.name)
@@ -1311,6 +1318,8 @@ class Player(
     private fun capture(): android.graphics.Bitmap {
         val data = device.frame() ?: error("没有可用画面，请检查游戏")
         if (data.isEmpty()) throw ManualScreen()
+        if (lastFrame != null && !data.contentEquals(lastFrame)) revisions++
+        framesRead++
         lastFrame = data
         return BitmapFactory.decodeByteArray(data, 0, data.size) ?: error("画面解码失败")
     }

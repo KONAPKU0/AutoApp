@@ -47,11 +47,13 @@ class OutcomePlaybackTest {
         var nextFrame: () -> ByteArray = { menu }
         var onUp: () -> Unit = {}
         var checkedSinceFrame = false
+        var validations = 0
         override fun start(pkg: String, width: Int, height: Int, dpi: Int): Int = error("Unexpected launch")
         override fun stop() = Unit
         override fun destroy() = Unit
         override fun preview(surface: Surface?) = Unit
         override fun valid(pkg: String): Boolean {
+            validations++
             checkedSinceFrame = true
             return pkg == game.pkg
         }
@@ -208,6 +210,22 @@ class OutcomePlaybackTest {
             assertTrue(message.await().contains("点击前"))
             player.stop()
             assertEquals("已停止", job.await())
+            assertTrue(device.taps.isEmpty())
+        }
+    }
+
+    @Test fun longPredelayChecksTheVirtualDisplayWithoutCaptureOrTouch() = runBlocking {
+        withTimeout(14_000) {
+            val loading = scene("任务", loading = true)
+            val checks = mutableListOf<Int>()
+            device.nextFrame = { loading }
+            val wait = Step("等待加载开始",Kind.WAIT_TEXT,text="Loading",delayMs=5400L,timeoutMs=5000)
+            val player = Player(device, app.vision, store, onPause={ error(it) }, onProgress={ _,_,message ->
+                if (message.contains("操作前等待")) checks += device.validations
+            })
+            assertEquals("已完成 1 轮",player.play(Script(game,"等待提示",listOf(wait))))
+            assertTrue(checks.size >= 2 && checks.last() > checks.first())
+            assertTrue(player.framesRead > 0 && player.revisions == 0L)
             assertTrue(device.taps.isEmpty())
         }
     }

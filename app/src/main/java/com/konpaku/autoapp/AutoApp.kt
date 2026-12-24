@@ -81,6 +81,8 @@ class AutoApp : Application() {
     var notice by mutableStateOf("")
     var status by mutableStateOf("")
     var paused by mutableStateOf(false)
+    internal var uiResumed = false
+    internal var backgroundReport by mutableStateOf("")
     var steps by mutableIntStateOf(0)
     var recorder by mutableStateOf<Recorder?>(null)
     private var supplement by mutableStateOf<InsertionPoint?>(null)
