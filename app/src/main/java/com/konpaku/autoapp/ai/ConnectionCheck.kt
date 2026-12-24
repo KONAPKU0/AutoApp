@@ -71,6 +71,7 @@ internal class ConnectionCheck {
     }
 
     private fun failure(e: Exception): String = when (e) {
+        is RequestLimit -> "今日请求额度已用完或未能记录用量"
         is DeepSeekHttpError -> "HTTP ${e.code} · " + when (e.code) {
             401 -> "密钥无效，请检查后重新保存"
             402 -> "账户余额不足"

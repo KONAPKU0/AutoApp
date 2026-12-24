@@ -78,7 +78,7 @@ internal fun SeriesAdvice(host: AutoApp, script: Script, choices: List<RecordedS
                             offline = false
                             scope.launch {
                                 try {
-                                    verdict = withContext(Dispatchers.IO) { host.assistant.explainLoop(series) }
+                                    verdict = withContext(Dispatchers.IO) { host.assistant.explainLoop(script.game, series) }
                                 } catch (e: CancellationException) { throw e }
                                 catch (_: Exception) { offline = true }
                                 finally { pending = false }

@@ -16,7 +16,11 @@ internal data class AssistOptions(
     val translation: Boolean = true,
     val matching: Boolean = true,
     val results: Boolean = true,
-    val diagnose: Boolean = true,
+    val diagnose: Boolean = false, // Legacy preference, never permits network access.
+    val sequence: Boolean = true,
+    val skipSimple: Boolean = true,
+    val reuse: Boolean = true,
+    val dailyRequests: Int = 12,
     val words: Boolean = true,
     val crops: Boolean = true,
     val full: Boolean = false,
@@ -24,5 +28,6 @@ internal data class AssistOptions(
     val captureHints: Boolean = true,
 ) {
     val allowPost get() = cloud && (words || crops || full) && (titles || translation || matching || (results && words))
-    val allowDiagnosis get() = diagnose && words
+    val allowSequence get() = cloud && matching && words && sequence
+    val allowDiagnosis get() = false
 }

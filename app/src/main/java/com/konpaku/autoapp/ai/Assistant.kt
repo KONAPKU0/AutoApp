@@ -18,7 +18,6 @@ import com.konpaku.autoapp.data.Step
 import com.konpaku.autoapp.data.TimeoutAction
 import com.konpaku.autoapp.data.Store
 import com.konpaku.autoapp.data.storedAdvice
-import com.konpaku.autoapp.data.withAdvice
 import com.konpaku.autoapp.vision.Vision
 import com.konpaku.autoapp.engine.isLoadingLabel
 import com.konpaku.autoapp.engine.normalized
@@ -37,8 +36,12 @@ import okhttp3.Request
 import okhttp3.RequestBody
 import okio.BufferedSink
 
-/** Blocking API for post-recording analysis, explicit diagnostics and connection checks. */
+/** Blocking API limited to recording, editor review and an explicit synthetic probe. */
 class Assistant(context: Context) {
+    private val host = context.applicationContext as com.konpaku.autoapp.AutoApp
+    internal val recordingLedger by lazy { RecordingLedger(java.io.File(host.noBackupFilesDir, "recording-usage.json")) }
+    private val available get() = !host.active && !host.preparingAlarm && host.runningFlow == null &&
+        host.incidentEdit == null
     private val credential = Credential(context.applicationContext)
     private val probe = ConnectionCheck()
     internal val checkStatus = probe.status
@@ -48,17 +51,19 @@ class Assistant(context: Context) {
         Json.decodeFromString<AssistOptions>(settings.getString("options","{}") ?: "{}")
     }.getOrElse { AssistOptions() }
         private set
-    val postEnabled get() = enabled && options.allowPost
-    val diagnosticEnabled get() = enabled && options.allowDiagnosis
-    internal val canExplainLoop get() = enabled && options.cloud && options.words && options.matching
+    val postEnabled get() = enabled && options.allowPost && available
+    internal val canExplainLoop get() = enabled && options.allowSequence && available
+
+    private fun session(game: Game, config: AssistOptions) =
+        RecordingAssist(game, config, recordingLedger) { payload -> send(payload, config) }
 
     /** Triggered only from the preview's analysis button. Never called by the player. */
-    internal fun explainLoop(series: RecordedSeries): LoopIntent {
+    internal fun explainLoop(game: Game, series: RecordedSeries): LoopIntent {
         val config = options
         check(canExplainLoop)
-        val content = send(loopPayload(series, config), credential.load())
+        val verdict = session(game, config).classify(loopPayload(series, config), ::parseLoopIntent)
         check(config == options && canExplainLoop)
-        return parseLoopIntent(content)
+        return verdict
     }
     internal fun updateOptions(value: AssistOptions) {
         settings.edit().putString("options", Json.encodeToString(value)).apply()
@@ -67,13 +72,9 @@ class Assistant(context: Context) {
     fun adviceFor(step: Step): String = step.storedAdvice()
     fun adviceFor(script: Script, index: Int): String = script.steps.getOrNull(index)?.storedAdvice().orEmpty()
 
-    internal fun diagnose(info: Diagnosis, pattern: FailurePattern? = null): Advice {
-        require(diagnosticEnabled && info.canSend)
-        return info.parse(send(info.payload(pattern), credential.load()))
-    }
-
     fun configure(key: String) {
         credential.save(key)
+        recordingLedger.clear()
         if (key.isEmpty()) updateOptions(options.copy(cloud = false))
         probe.reset()
     }
@@ -103,8 +104,12 @@ class Assistant(context: Context) {
             } finally {
                 sample.recycle()
             }
-            suggest(local, listOf(PostButton(0,label,step.timeoutMs,true,true,
-                listOf("领取奖励"),image)), AssistOptions(cloud=true),mutableMapOf())
+            val sampleButton = PostButton(0,label,step.timeoutMs,true,true, listOf("领取奖励"),image)
+            val config = AssistOptions(cloud=true)
+            val content = send(postPayload(listOf(sampleButton), config), null)
+            try {
+                Suggestions.apply(local, setOf(0), content, config, mapOf(0 to sampleButton.results))
+            } catch (_: Exception) { throw InvalidSuggestion() }
         }
         // Static status strings and elapsed time only, never network content or user data.
         if (BuildConfig.DEBUG && result != null) Log.i("AutoApp.AI", result.display)
@@ -113,8 +118,8 @@ class Assistant(context: Context) {
     /** Only post-recording analysis reaches this method. No networking in the capture path. */
     fun optimize(local: Script, store: Store, vision: Vision): Script {
         val config = options
-        if (!enabled || !config.allowPost) return local
-        val notes = mutableMapOf<Int, String>()
+        if (!postEnabled) return local
+        val pass = session(local.game, config)
         var output = local
         val batchSize = if (config.full) 2 else 6
         var current = config
@@ -124,40 +129,30 @@ class Assistant(context: Context) {
                 val step = local.steps[i]
                 if (step.manual || step.reviewHint != null || step.onTimeout != TimeoutAction.INHERIT || !step.enabled ||
                     step.kind !in setOf(Kind.TAP_TEXT, Kind.TAP_IMAGE) ||
-                    step.before.isBlank()) return@mapNotNull null
+                    step.before.isBlank() || (config.skipSimple && step.simpleNavigation())) return@mapNotNull null
                 val frame = BitmapFactory.decodeFile(store.file(local, step.before).path)
                     ?: return@mapNotNull null
                 try {
                     if (frame.width != local.game.width || frame.height != local.game.height) null
-                    else button(i, step, frame, vision, local, store, current)
+                    else button(i, step, frame, vision, local, store, config)?.takeIf { it.usable(current) }
                 } finally { frame.recycle() }
             }
             if (buttons.isEmpty()) continue
             if (!enabled || options != config) return local
             try {
-                output = suggest(output, buttons, current, notes)
+                output = pass.batch(output, buttons, current)
             } catch (e: DeepSeekHttpError) {
                 // Some endpoints support only text. Never retry on auth, network or billing errors.
                 if (e.code !in setOf(400,422) || !current.words || !(current.crops || current.full) ||
                     !enabled || options != config) throw e
                 current = current.copy(crops = false, full = false)
                 val words = buttons.filter { it.usable(current) }
-                if (words.isNotEmpty()) output = suggest(output, words, current, notes)
+                if (words.isNotEmpty()) output = pass.batch(output, words, current)
             }
         }
-        if (options != config || !enabled) return local
-        return output.withAdvice(notes)
-    }
-
-    private fun suggest(local: Script, buttons: List<PostButton>, config: AssistOptions,
-        notes: MutableMap<Int, String>): Script {
-        val content = send(postPayload(buttons, config), credential.load())
-        return try {
-            Suggestions.apply(local, buttons.map { it.id }.toSet(), content, config,
-                buttons.associate { it.id to it.results }) { id, explanation -> notes[id] = explanation }
-        } catch (_: Exception) {
-            throw InvalidSuggestion()
-        }
+        if (options != config || !postEnabled) return local
+        val revised = pass.finish(output)
+        return if (options == config && postEnabled) revised else local
     }
 
     private fun encode(bitmap: Bitmap, full: Boolean = false): String {
@@ -208,7 +203,10 @@ class Assistant(context: Context) {
             .takeIf { it.usable(config) }
     }
 
-    private fun send(payload: JsonElement, key: String): String {
+    // Only the synthetic connection probe may omit the recording configuration.
+    private fun send(payload: JsonElement, config: AssistOptions?): String {
+        check(available && enabled && (config == null || (config == options && config.allowPost)))
+        val key = credential.load()
         val bytes = payload.toString().toByteArray()
         val body = object : RequestBody() {
             override fun contentType() = "application/json".toMediaType()
@@ -222,11 +220,15 @@ class Assistant(context: Context) {
             .header("Authorization", "Bearer $key")
             .post(body)
             .build()
+        val day = recordingLedger.reserve(options.dailyRequests)
+        check(available && enabled && (config == null || config == options))
         return client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw DeepSeekHttpError(response.code)
             val source = response.body?.source() ?: throw InvalidSuggestion()
             if (source.request(256L * 1024 + 1)) throw InvalidSuggestion()
-            completionText(source.readUtf8())
+            val bodyText = source.readUtf8()
+            runCatching { recordingLedger.account(day, bodyText) }
+            completionText(bodyText)
         }
     }
 

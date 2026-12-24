@@ -164,6 +164,9 @@ internal fun RecordingReview(host: AutoApp, script: Script, pending: List<Deferr
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = if (deferred) pendingList else listState,
             contentPadding = PaddingValues(16.dp, 6.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (script.hasSequenceNotes()) item {
+                SequenceNotes(script, ready) { inspect(StepAddress(it), false) }
+            }
             if (deferred) {
                 if (pending.isEmpty()) item {
                     Text("已处理全部待办")

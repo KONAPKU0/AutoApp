@@ -255,6 +255,9 @@ fun Editor(host: AutoApp, script: Script) {
                     }
                 }
             }
+            if (script.hasSequenceNotes()) item {
+                SequenceNotes(script, ready) { index = it; dialog = "step" }
+            }
             if (!simple || tools) {
                 item { RecordingAdvice(host, script, ready) }
                 item { ScriptHealth(host, script, ready) { index = it; dialog = "step" } }

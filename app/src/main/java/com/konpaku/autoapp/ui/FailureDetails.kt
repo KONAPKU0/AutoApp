@@ -97,12 +97,9 @@ private fun FailureAnalysis(
 ) {
     val colors = MaterialTheme.colorScheme
     val report = inspection.diagnosis
-    val scope = rememberCoroutineScope()
-    var waiting by remember { mutableStateOf(false) }
-    var advice by remember { mutableStateOf<Advice?>(null) }
     var error by remember { mutableStateOf("") }
     var offerRecording by remember { mutableStateOf(false) }
-    val ready = !host.active && host.busy.isBlank() && !waiting
+    val ready = !host.active && host.busy.isBlank()
     if (!report.sensitive && inspection.failure != null)
         IncidentStrip(host,script,record,ready && !inspection.stale,close)
     if (inspection.stale) {
@@ -150,29 +147,8 @@ private fun FailureAnalysis(
     LearnVariant(host,script,record,inspection,close)
     if (host.player?.templateIncident?.matches(script, record) != true)
         TargetRepair(host,script,record,inspection,ready,close)
-    val ai = advice
-    if (ai != null) {
-        SuggestionPanel("DeepSeek 参考意见", ai)
-    } else if (report.canSend) {
-        if (host.assistant.diagnosticEnabled) {
-            Text(if (report.dialog != null) "仅发送弹窗类别、匹配状态和建议选项，不上传弹窗文字或图片。消耗少量 API 额度。"
-                else "点击后会向 DeepSeek 发送本地判断类别、匹配状态和白名单菜单文字，消耗少量 API 额度。图片、原始日志、脚本和游戏名称仅留在手机。",
-                style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-            OutlinedButton(enabled = !waiting && host.busy.isBlank() && (!host.active || host.paused), onClick = {
-                waiting = true
-                error = ""
-                scope.launch {
-                    try {
-                        advice = withContext(Dispatchers.IO) { host.assistant.diagnose(report,local?.pattern) }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        error = "未获得可用的 AI 建议，可继续使用本地判断。"
-                    } finally { waiting = false }
-                }
-            }) { Text(if (waiting) "正在分析…" else "请 DeepSeek 分析") }
-        } else Text("当前使用本地判断，可在设置中启用 DeepSeek。", style = MaterialTheme.typography.bodySmall)
-    }
+    Text("异常仅在本机分析，不上传现场或调用云端。", style = MaterialTheme.typography.bodySmall,
+        color = colors.onSurfaceVariant)
     if (error.isNotBlank()) Text(error, color = colors.error, style = MaterialTheme.typography.bodySmall)
     if (report.canReRecord && !inspection.stale) {
         OutlinedButton(enabled = ready, onClick = { offerRecording = true }) {

@@ -10,10 +10,10 @@ import kotlinx.serialization.json.Json
 
 /** A deliberately narrow instruction set. AI cannot provide a script or substitute recognition data. */
 @Serializable
-private data class Reply(val suggestions: List<Suggestion>)
+internal data class Reply(val suggestions: List<Suggestion>)
 
 @Serializable
-private data class Suggestion(
+internal data class Suggestion(
     val id: Int,
     val name: String = "",
     val mode: String = "keep",

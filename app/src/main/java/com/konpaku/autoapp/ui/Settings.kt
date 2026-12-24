@@ -161,7 +161,8 @@ internal fun Settings(host:AutoApp,ask:()->Unit,portrait:Boolean,onPortrait:(Boo
             }, fontSize=13.sp, lineHeight=19.sp, color=MaterialTheme.colorScheme.onSurfaceVariant)
             OutlinedButton(
                 onClick = { scope.launch(Dispatchers.IO) { host.assistant.testConnection() } },
-                enabled = enabled && !saving && !testing && key.isBlank()
+                enabled = enabled && !saving && !testing && key.isBlank() && !host.active &&
+                    !host.preparingAlarm && host.runningFlow == null && host.incidentEdit == null
             ) {
                 if (testing) {
                     CircularProgressIndicator(Modifier.size(16.dp), strokeWidth=2.dp)
@@ -181,15 +182,21 @@ internal fun Settings(host:AutoApp,ask:()->Unit,portrait:Boolean,onPortrait:(Boo
                 AssistSwitch("翻译按钮与候选标志",options.translation){ change(options.copy(translation=it)) }
                 AssistSwitch("推荐识别方式与等待时间",options.matching){ change(options.copy(matching=it)) }
                 AssistSwitch("推荐完成条件",options.results,options.words){ change(options.copy(results=it)) }
+                AssistSwitch("整段建议 · 重复和可选分支",options.sequence,options.words && options.matching){
+                    change(options.copy(sequence=it))
+                }
+                AssistSwitch("跳过已有完成标志的常规导航",options.skipSimple){ change(options.copy(skipSimple=it)) }
+                Text("整段建议需要 OCR 文字和识别推荐。最多分析 120 个顶层步骤，仅增加一次文字请求，需自行核对后编辑。回放、托管和异常诊断始终离线。", style=MaterialTheme.typography.bodySmall)
                 if (!options.allowPost) Text("至少选择一种数据和一种分析功能后才会调用。",color=MaterialTheme.colorScheme.error)
             }
-            AssistSwitch("允许手动请求失败诊断",options.diagnose,options.words){ change(options.copy(diagnose=it)) }
+            AssistSwitch("复用本机已验证的建议",options.reuse){ change(options.copy(reuse=it)) }
+            RecordingBudget(host,options,::change)
             HorizontalDivider()
             Text("允许发送的数据",fontWeight=FontWeight.SemiBold)
             AssistSwitch("OCR 文字",options.words){ change(options.copy(words=it)) }
             AssistSwitch("点击附近的局部截图",options.crops){ change(options.copy(crops=it)) }
             AssistSwitch("完整游戏画面",options.full){ change(options.copy(full=it)) }
-            Text("截图可能含聊天和账号信息，即使关闭文字也可能在图片中看见。检测到登录、验证或支付页面时不分析。关闭 OCR 文字也会停用结果推荐和云端失败诊断。",style=MaterialTheme.typography.bodySmall)
+            Text("截图可能含聊天和账号信息，即使关闭文字也可能在图片中看见。检测到登录、验证或支付页面时不分析。关闭 OCR 文字也会停用结果推荐和整段建议。",style=MaterialTheme.typography.bodySmall)
         }
         Group("本地识别") {
             Text("PP-OCRv5 · 简体中文、繁體中文、日本語、English",fontSize=14.sp)
