@@ -111,6 +111,8 @@ class BranchPlaybackTest {
         assertEquals(!enabled, "Enable" in visited)
         assertTrue(device.recheckedHome)
         assertEquals("Verify home", visited.last())
+        val branchEvent = store.file(store.scripts().single(),"last-run.tsv").readLines().single { "\tBRANCH\t" in it }
+        assertTrue(branchEvent.endsWith(if (enabled) "Already enabled" else "Enable"))
     }
 
     @Test fun missingEvidenceDoesNotSelectTheNegativeBranch() {

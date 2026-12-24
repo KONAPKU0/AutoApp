@@ -238,6 +238,7 @@ fun Editor(host: AutoApp, script: Script) {
                             OutlinedButton(enabled = ready, onClick = { simulating = true }, modifier = Modifier.fillMaxWidth()) {
                                 Text("模拟运行与历史回测")
                             }
+                            RunPathPanel(host,script)
                             if (!script.shared) TextButton(onClick = { dialog = "groups" },
                                 modifier = Modifier.fillMaxWidth(), enabled = ready) { Text("引用公共步骤") }
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {

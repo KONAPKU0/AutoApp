@@ -60,6 +60,7 @@ internal fun FailureDetails(host: AutoApp, record: TaskRecord, script: Script?, 
                     Text(record.scriptName + if (record.step > 0) " · 第 ${record.step} 步" else "",
                         style = MaterialTheme.typography.titleMedium)
                     if (record.reason.isNotBlank()) Text(record.reason, color = colors.error)
+                    if (script!=null) RunPathPanel(host,script,record)
                     if (record.state == TaskState.REVIEW) {
                         Text("请在游戏中核对实际结果，再到托管页处理待核实项。诊断不会改变完成记录。",
                             style = MaterialTheme.typography.bodyMedium)

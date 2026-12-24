@@ -217,6 +217,11 @@ class Player(
     }
     private val lines = LineCache()
     private val trace = ArrayDeque<String>()
+    private fun event(kind:String, detail:String, round:Int=currentRound, index:Int=currentStep) {
+        if (trace.size >= 160) trace.removeFirst()
+        val line = detail.lineSequence().firstOrNull().orEmpty().take(160).replace('\t',' ')
+        trace.addLast("${System.currentTimeMillis()}\t$round\t$index\t$kind\t$line")
+    }
     private var budget: PlaybackBudget? = null
 
     fun stop() = gate.stop()
@@ -322,6 +327,7 @@ class Player(
                 assist = profile.forRoute(script.id)
                 batchGuard.reset()
                 trace.clear()
+                if (resumeBoundary!=null) event("RESUME","从断点继续",bookmark?.round ?: 1,0)
                 timeline.clear()
                 skippedByRule = false
                 skippedSteps = 0
@@ -367,7 +373,8 @@ class Player(
                     onResult(index,verified,problem,currentStep,failureImage,touched)
                     if (batchGuard.requiresReview(verified,touched,skippedByRule,problem))
                         throw Finished("已停止 · 结果未确认，请在托管页核实后继续")
-                    record(script, if (ok) "已完成 $rounds 轮" + skipSummary(skippedSteps) else "已跳过 · $lastFailure")
+                    record(script, if (ok) "已完成 $rounds 轮" + skipSummary(skippedSteps) else "已跳过 · $lastFailure",
+                        verified && skippedSteps==0 && !batchGuard.manualInput && !skippedByRule && resumeBoundary==null)
                 } catch (done: Finished) {
                     if (!debugging) record(script, done.status)
                     throw done
@@ -407,6 +414,10 @@ class Player(
     private fun skipSummary(count: Int) = if (count > 0) " · 超时跳过 $count 步" else ""
 
     private fun saveFailure(script: Script, reason: String, privateScreen: Boolean) {
+        if (!trialRun && !auxiliary) {
+            event("ISSUE", if (privateScreen) "需要人工接管" else reason)
+            runCatching { store.saveTrace(script,trace.toList()) }
+        }
         pausedPoint = null
         missedTemplate = null
         lines.clear()
@@ -417,7 +428,7 @@ class Player(
             val strip=if (bytes == null || auxiliary) null else runCatching {
                 timeline.encode(SystemClock.uptimeMillis())
             }.getOrNull()
-            store.failure(script,currentStep,reason,bytes,strip)
+            store.failure(script,currentStep,reason,bytes,strip,if (trialRun || auxiliary) emptyList() else trace.toList())
         }.getOrDefault("")
         timeline.clear()
     }
@@ -531,8 +542,7 @@ class Player(
         val n = popupBudget.take(rule,pending || unverifiedAction || (acted && !confirmed))
         val label = "${rule.kind.label} · ${rule.title} · $n/${rule.limit}"
         onProgress(currentRound,currentStep,label)
-        if (trace.size >= 160) trace.removeFirst()
-        trace.addLast("${System.currentTimeMillis()}\t$currentRound\t$currentStep\tPOPUP\t$label")
+        event("POPUP",label)
         if (rule.kind == PopupKind.NETWORK) waitWhileRunning(1_000L * n)
         guardExtraWait()
         runHelper(rule.scriptId,rule)
@@ -596,9 +606,9 @@ class Player(
         }
     }
 
-    private fun record(script: Script, result: String) {
+    private fun record(script: Script, result: String, verified:Boolean=false) {
         store.recordResult(script, result)
-        runCatching { store.saveTrace(script, trace.toList()) }
+        runCatching { store.saveTrace(script,trace.toList(),verified) }
     }
 
     /** Every loop iteration or branch owns its cursor. A skip cannot consume a parent step. */
@@ -626,8 +636,7 @@ class Player(
     }
 
     private fun reportSkip(reason: String) {
-        if (trace.size >= 160) trace.removeFirst()
-        trace.addLast("${System.currentTimeMillis()}\t$currentRound\t$currentStep\tSKIP\t$reason")
+        event("SKIP",reason)
         onProgress(currentRound,currentStep,reason)
     }
 
@@ -668,8 +677,7 @@ class Player(
 
     private suspend fun executeBody(script: Script, matcher: FrameMatcher, step: Step, round: Int, index: Int, next: Step?) {
         awaitRunning()
-        if (trace.size >= 160) trace.removeFirst()
-        trace.addLast("${System.currentTimeMillis()}\t$round\t$index\t${step.kind}\t${step.name.lineSequence().first().take(60)}")
+        event(step.kind.name,step.name.take(60),round,index)
         onProgress(round, index, step.name)
         waitWhileRunning(step.delayMs) { remaining ->
             // A long pre-delay otherwise has no display activity until the first image
@@ -681,11 +689,13 @@ class Player(
         when (step.kind) {
             Kind.STOP -> throw Finished("脚本已结束")
             Kind.LOOP -> if (step.demonstratedWidth == 0) repeat(step.count) {
+                event("ITERATION","第 ${it+1}/${step.count} 次")
                 executeSteps(script, matcher, step.yes, round, index)
             } else {
                 val bodies = step.yes.chunked(step.demonstratedWidth)
                 for ((n, body) in bodies.withIndex()) {
                     val title = "录制循环 · 第 ${n+1}/${bodies.size} 轮"
+                    event("ITERATION",title)
                     onProgress(round, index, title)
                     val guard = step.exitGuard(body.first())
                     if (guard != null) {
@@ -711,6 +721,9 @@ class Player(
                         (actions.singleOrNull()?.name ?: "按设置跳过"))
                     actions
                 } else if (hit.positive) step.yes else step.no
+                val choice = if (step.pageRoutes.isNotEmpty()) "页面「${step.yes[checkNotNull(hit.page)].name}」"
+                    else if (hit.positive) "条件成立" else "条件不成立"
+                event("BRANCH",choice+" → "+(branch.firstOrNull { it.enabled }?.name ?: "空分支"))
                 if (!auxiliary && branch.none { it.enabled }) {
                     confirmed = true
                     batchGuard.explicitCondition = true
@@ -720,8 +733,7 @@ class Player(
             else -> {
                 val hit = perform(script, matcher, step, next, step.kind != Kind.WAIT_IMAGE && step.kind != Kind.WAIT_TEXT) { phase ->
                     onProgress(round, index, "${step.name} · $phase")
-                    if (trace.size >= 160) trace.removeFirst()
-                    trace.addLast("${System.currentTimeMillis()}\t$round\t$index\tRESULT\t$phase")
+                    if (trace.lastOrNull()?.endsWith("\tRESULT\t$phase")!=true) event("RESULT",phase,round,index)
                 }
                 if (!auxiliary) {
                     if (!hit.positive) {

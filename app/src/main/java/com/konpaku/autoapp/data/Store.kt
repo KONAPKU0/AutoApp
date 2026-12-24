@@ -178,8 +178,11 @@ class Store(internal val root: File) {
         write(log, (entries + line).joinToString("\n").toByteArray())
     }
 
-    internal fun saveTrace(script: Script, entries: List<String>) =
-        write(file(script, "last-run.tsv"), entries.joinToString("\n").toByteArray())
+    internal fun saveTrace(script: Script, entries: List<String>, verified:Boolean=false) {
+        val bytes = entries.takeLast(160).joinToString("\n").toByteArray()
+        write(file(script,"last-run.tsv"),bytes)
+        if (verified && entries.none { "\tISSUE\t" in it }) write(file(script,"verified-run.tsv"),bytes)
+    }
 
     fun assist(game: Game): GameAssist {
         val f = file(profileAssets(game), "assist.json")
@@ -197,7 +200,8 @@ class Store(internal val root: File) {
     }
 
     @Synchronized
-    internal fun failure(script: Script, index: Int, detail: String, frame: ByteArray?, timeline:ByteArray?=null): String {
+    internal fun failure(script: Script, index: Int, detail: String, frame: ByteArray?, timeline:ByteArray?=null,
+                         trace:List<String> = emptyList()): String {
         val now = System.currentTimeMillis()
         val name = if (frame == null) "" else "failure-$now.jpg"
         if (frame != null) {
@@ -212,6 +216,10 @@ class Store(internal val root: File) {
             }
         } else file(script, "failure.jpg").delete()
         write(file(script, "failure-detail.txt"), "$now\t$index\t$name\t${detail.lineSequence().first().replace('\t',' ').take(200)}".toByteArray())
+        runCatching {
+            val contents = listOf("$now\t$index") + trace.takeLast(160)
+            write(file(script,"failure-path.tsv"), contents.joinToString("\n").toByteArray())
+        }
         return name
     }
 
