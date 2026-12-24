@@ -46,12 +46,15 @@ class RecordingPlanTest {
 
     @Test fun languagePairsMustBeExplicitAndConsistent() {
         for ((action,result) in listOf("领取" to "已领取","一鍵領取" to "已全部領取",
-                "一括受取" to "受取済み","Claim All" to "Already Claimed","簽到" to "已簽到")) {
+                "一括受取" to "すべて受取済み","Claim All" to "All claimed","簽到" to "已簽到")) {
             assertTrue(recordedStatus(action,result))
             assertEquals(RecordingChange.BRANCH,
                 script(tap(action,result)).recordingPlan(null).proposals.single().kind)
         }
         assertFalse(recordedStatus("Claim","已领取"))
+        assertFalse(recordedStatus("Claim All","Already Claimed"))
+        assertFalse(recordedStatus("一括受取","受取済み"))
+        assertFalse(recordedStatus("一鍵領取","已領取"))
         assertFalse(recordedStatus("领取","获得道具"))
     }
 

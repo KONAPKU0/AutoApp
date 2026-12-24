@@ -623,13 +623,15 @@ class Player(
     /** Every loop iteration or branch owns its cursor. A skip cannot consume a parent step. */
     private suspend fun executeSteps(
         script: Script, matcher: FrameMatcher, items: List<Step>, round: Int, parent: Int? = null,
-        offset: Int = 0,
+        offset: Int = 0, completion: Step? = null,
     ) {
         var i = if (parent == null) debug?.start ?: offset else 0
         while (i < items.size) {
             val index = parent ?: (i + 1)
             try {
-                execute(script, matcher, items[i], round, index, items.getOrNull(i+1), nested = parent != null)
+                val active=if (i==0 && completion!=null)
+                    FrameMatcher(script,store,vision,lines,completionParent=completion) else matcher
+                execute(script, active, items[i], round, index, items.getOrNull(i+1), nested = parent != null)
                 i++
             } catch (skip: SkipSteps) {
                 journal?.invalidate()
@@ -733,11 +735,14 @@ class Player(
                 val choice = if (step.pageRoutes.isNotEmpty()) "页面「${step.yes[checkNotNull(hit.page)].name}」"
                     else if (hit.positive) "条件成立" else "条件不成立"
                 event("BRANCH",choice+" → "+(branch.firstOrNull { it.enabled }?.name ?: "空分支"))
+                if (!auxiliary && step.completionGuard != null && !hit.positive)
+                    reportSkip("连续两帧确认「${step.otherwiseText}」及页面标志，跳过 ${step.yes.size} 步")
                 if (!auxiliary && branch.none { it.enabled }) {
                     confirmed = true
                     batchGuard.explicitCondition = true
                 }
-                executeSteps(script, matcher, branch, round, index)
+                executeSteps(script, matcher, branch, round, index,
+                    completion=step.takeIf { hit.positive && it.completionGuard!=null })
             }
             else -> {
                 val hit = perform(script, matcher, step, next, step.kind != Kind.WAIT_IMAGE && step.kind != Kind.WAIT_TEXT) { phase ->
@@ -1005,7 +1010,7 @@ class Player(
                     var routeError=false
                     if (targetMiss && e.absent && !routeUsed && !missingReceipt && !attempted &&
                         (!acted || confirmed) && !unverifiedAction && !batchGuard.assisted &&
-                        !batchGuard.manualInput && recovering==null && trial==null && corrected[step]==null &&
+                        !batchGuard.manualInput && recovering==null && !trialAttempted && corrected[step]==null &&
                         script.steps.getOrNull(currentStep-1)===step && script.recovery.mode==FailureMode.PAUSE &&
                         (!inject || result!=null) && step.navigationGoal()) {
                         val permit=store.navigationPermit(script)
@@ -1162,6 +1167,8 @@ class Player(
         val cadence = ObservationPace(window.typical)
         var loadingUntil = 0L
         val stableObservation = if ((!inject && step.stableObservation) || step.modeChange()) StableObservation() else null
+        val parent=matcher.completionParent
+        val checkingTask=parent!=null || step.completionGuard!=null
         val repair = automatic ?: corrected[step]?.takeIf { it.incident.script === script && inject && !auxiliary }
         val collectIcon = repair == null && adaptIcons && inject && result != null && !auxiliary && !trialRun &&
             !debugging && step.canCollectIcon()
@@ -1182,6 +1189,8 @@ class Player(
                 checkRunning()
                 val loading = labels.loading()
                 window.observe(SystemClock.uptimeMillis(),loading)?.let(progress)
+                if (checkingTask && (labels.any { Safety.blocked(it.text) } ||
+                        Suggestions.privateScreen(labels.map { it.text }))) throw ManualScreen()
                 noteFrame(script,labels,step.region,loading,false)
                 checks.observed(SystemClock.uptimeMillis(),loading,sawTarget,false)?.let(progress)
                 val matched by lazy(LazyThreadSafetyMode.NONE) {
@@ -1189,7 +1198,12 @@ class Player(
                     else repair.find(matcher, bitmap, labels, store, vision)
                 }
                 var recordedReward: PopupRule? = null
-                if (popup(script,labels,window=window) { rule ->
+                if (checkingTask && !loading) {
+                    check(identifyPopup(labels)==null && noticeHeading(labels,script.game)==null) {
+                        "任务页被弹窗遮挡，请处理后继续"
+                    }
+                }
+                if (!checkingTask && popup(script,labels,window=window) { rule ->
                     rule.belongsToScript(inject, observed = { matched != null }, recordedTitle = {
                         matcher.recordedTitle(step,rule.title).also { if (it) recordedReward = rule }
                     })
@@ -1221,6 +1235,9 @@ class Player(
                     val chosen = repair?.revised ?: repaired ?: step
                     // Checking the result below resets matcher.evidence.
                     val firstEvidence = matcher.evidence
+                    if (parent!=null) check(parent.confirmsTaskTap(step,candidate,firstEvidence,labels)) {
+                        "任务状态、页面标志或所在行已改变，未点击"
+                    }
                     val imageHit = candidate?.positive == true && firstEvidence?.text?.isEmpty() == true
                     if (candidate != null) sawTarget = true
                     absent = !sawTarget && !loading
@@ -1228,6 +1245,17 @@ class Player(
                     checkRunning()
                     if (SystemClock.uptimeMillis() >= window.deadline) break
                     if (hit != null) {
+                        if (step.completionGuard!=null) {
+                            verify(script)
+                            val nowVisible=capture()
+                            try {
+                                check(matcher.sameTaskEvidence(step,hit.positive,labels,bitmap,nowVisible)) {
+                                    "任务页在判断时已改变，未点击或跳过"
+                                }
+                            } finally { nowVisible.recycle() }
+                            checkRunning()
+                            verify(script)
+                        }
                         if (!inject || !hit.positive) return Target(hit)
                         guardPopupTap(labels,hit)
                         if (result != null) {
@@ -1248,7 +1276,27 @@ class Player(
                                 }
                             }
                             val masked = chosen.enhance.weighted || chosen.enhance.mask.isNotEmpty() || chosen.imageGroup != null
-                            if (popupLines != null && activePopup?.learnedFrom?.isNotEmpty() == true) {
+                            if (parent!=null) {
+                                val live=freshLabels
+                                if (live.any { Safety.blocked(it.text) } ||
+                                    Suggestions.privateScreen(live.map { it.text })) throw ManualScreen()
+                                val last=matcher.find(step,fresh,live)
+                                check(last==hit && parent.confirmsTaskTap(step,last,matcher.evidence,live) &&
+                                    identifyPopup(live)==null && noticeHeading(live,script.game)==null &&
+                                    matcher.sameTarget(bitmap,fresh,hit) &&
+                                    (result==null || !matcher.arrived(result,fresh,live,beforeTap=true))) {
+                                    "点击前任务页或任务状态已改变，未点击"
+                                }
+                                checkRunning()
+                                verify(script)
+                                val nowVisible=capture()
+                                try {
+                                    check(matcher.sameTaskEvidence(parent,true,live,fresh,nowVisible)) {
+                                        "任务页在识别期间已改变，未点击"
+                                    }
+                                } finally { nowVisible.recycle() }
+                                true
+                            } else if (popupLines != null && activePopup?.learnedFrom?.isNotEmpty() == true) {
                                 imageHit && !hit.approval && result != null &&
                                     matcher.find(chosen,fresh,popupLines) == hit &&
                                     !matcher.arrived(result,fresh,popupLines,beforeTap = true)
@@ -1303,6 +1351,7 @@ class Player(
         }
         checkRunning()
         verify(script)
+        check(parent==null) { "未能复核原任务，未点击，请手动核对" }
         throw Miss("等待目标超时",absent)
     }
 

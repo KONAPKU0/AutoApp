@@ -23,6 +23,7 @@ import com.konpaku.autoapp.data.validPair
 import com.konpaku.autoapp.engine.checkScript
 import com.konpaku.autoapp.data.changesTo
 import com.konpaku.autoapp.engine.normalized
+import com.konpaku.autoapp.engine.supportsCompletion
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -41,7 +42,11 @@ internal fun StepMenu(step: Step, index: Int, size: Int, enabled: Boolean, onCho
         DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
             val actions = buildList {
                 add("step" to "编辑步骤")
-                if (step.kind != Kind.STOP && step.pageRoutes.isEmpty()) add("timeout" to "超时处理")
+                if (step.completionGuard != null) add("doneGuard" to "查看已完成判断")
+                else {
+                    if (step.supportsCompletion()) add("doneGuard" to "已完成时跳过")
+                    if (step.kind != Kind.STOP && step.pageRoutes.isEmpty()) add("timeout" to "超时处理")
+                }
                 add("bulk" to "从这里多选 / 粘贴")
                 if (step.enabled) {
                     add("until" to "运行到这里")
@@ -71,7 +76,7 @@ internal fun StepMenu(step: Step, index: Int, size: Int, enabled: Boolean, onCho
 }
 
 @Composable
-private fun RangeCount(label: String, current: Int, min: Int, max: Int, update: (Int) -> Unit) {
+internal fun RangeCount(label: String, current: Int, min: Int, max: Int, update: (Int) -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f))
         TextButton(onClick = { update(current - 1) }, enabled = current > min) { Text("−") }
@@ -81,10 +86,14 @@ private fun RangeCount(label: String, current: Int, min: Int, max: Int, update: 
 }
 
 private fun alreadyClaimed(text: String) = when (normalized(text)) {
-    "领取", "一键领取", "领取全部", "全部领取" -> "已领取"
-    "領取", "一鍵領取", "領取全部", "全部領取" -> "已領取"
-    "受取", "受け取る", "一括受取", "一括受け取り" -> "受取済"
-    "claim", "claimall", "collect", "collectall" -> "Claimed"
+    "领取" -> "已领取"
+    "一键领取", "领取全部", "全部领取" -> "已全部领取"
+    "領取" -> "已領取"
+    "一鍵領取", "領取全部", "全部領取" -> "已全部領取"
+    "受取", "受け取る" -> "受取済"
+    "一括受取", "一括受け取り" -> "すべて受取済み"
+    "claim", "collect" -> "Claimed"
+    "claimall", "collectall" -> "All claimed"
     else -> ""
 }
 

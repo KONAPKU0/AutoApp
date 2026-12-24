@@ -149,6 +149,7 @@ private fun ImageGroup.validate(game: Game, main: String, region: Region?) {
 }
 
 private fun checkStep(game: Game, step: Step, depth: Int) {
+    if (step.completionGuard != null) step.checkCompletionGuard(game)
     if (step.pageRoutes.isNotEmpty()) step.checkPageRoutes()
     if (step.demonstratedWidth != 0) step.validateSeries()
     step.imageGroup?.let {

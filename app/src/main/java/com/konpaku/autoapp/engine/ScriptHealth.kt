@@ -4,7 +4,7 @@ import com.konpaku.autoapp.data.*
 
 internal fun Step.acceptsVariant() = when (kind) {
     Kind.WAIT_IMAGE, Kind.WAIT_TEXT -> true
-    Kind.IF -> pageRoutes.isEmpty() && no.all { it.kind == Kind.WAIT_IMAGE || it.kind == Kind.WAIT_TEXT }
+    Kind.IF -> completionGuard == null && pageRoutes.isEmpty() && no.all { it.kind == Kind.WAIT_IMAGE || it.kind == Kind.WAIT_TEXT }
     else -> false
 }
 
@@ -99,7 +99,7 @@ internal fun Script.audit(exists: (String) -> Boolean): ScriptAudit {
         if (end.onTimeout.skips) return false
         return when (end.kind) {
             Kind.WAIT_TEXT, Kind.WAIT_IMAGE -> true
-            Kind.IF -> if (end.pageRoutes.isEmpty()) hasProof(end.yes) && hasProof(end.no)
+            Kind.IF -> if (end.pageRoutes.isEmpty()) hasProof(end.yes) && (end.completionGuard != null || hasProof(end.no))
                 else end.no.all { hasProof(listOf(it)) }
             Kind.LOOP -> hasProof(end.yes)
             else -> end.verifyResult && end.outcome != null

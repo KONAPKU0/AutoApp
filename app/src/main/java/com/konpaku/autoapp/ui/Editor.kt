@@ -481,6 +481,7 @@ fun Editor(host: AutoApp, script: Script) {
         "stability" -> StabilityDialog(host, script, dismiss, edit = { openAt(it,false) },
             inspect = { batch = it.toIntArray(); dialog = ""; reviewing = true })
         "replace", "condition" -> EditRange(host, script, index, dialog == "condition", dismiss)
+        "doneGuard" -> CompletionDialog(host,script,index,dismiss)
         "from" -> AlertDialog(onDismissRequest = dismiss, title = { Text("从第 ${index + 1} 步开始") },
             text = { Text("请先将游戏切到该步骤的起始页面。将实际执行从此处到结尾的已启用步骤。") },
             confirmButton = { TextButton(onClick = { dismiss(); host.playFrom(script, index) }) { Text("开始执行") } },
@@ -591,12 +592,13 @@ private fun EditAction(host: AutoApp, script: Script, originalMarker: Outcome?, 
                         Text("按录制顺序执行 ${step.yes.size/step.demonstratedWidth} 轮，每轮独立核对，不能增加轮次。")
                         if (step.otherwiseText.isNotBlank()) Text("提前结束 · ${step.otherwiseText.replace("|"," / ")}")
                     } else NumberField("重复次数", count) { count = it }
-                } else if (step.kind.canTimeOut && step.pageRoutes.isEmpty()) {
+                } else if (step.kind.canTimeOut && step.pageRoutes.isEmpty() && step.completionGuard==null) {
                     TimeoutControls(timeout, script.recovery.mode, script.steps, index) { timeout = it }
                 }
                 if (!validNumbers) Text("名称不能为空。延时可为 0，不超过一小时。循环最多 999 次。", color = MaterialTheme.colorScheme.error)
 
-                if (step.pageRoutes.isNotEmpty()) PageRouteSummary(step)
+                if (step.completionGuard!=null) Text("已完成判断 · 连续两帧确认「${step.otherwiseText}」和页面标志才跳过。请在更多菜单查看或移除判断。")
+                else if (step.pageRoutes.isNotEmpty()) PageRouteSummary(step)
                 else if (step.kind == Kind.IF || step.kind == Kind.LOOP) {
                     if (step.kind == Kind.IF) {
                         OutlinedTextField(first, { first = it.take(80) }, singleLine = true,

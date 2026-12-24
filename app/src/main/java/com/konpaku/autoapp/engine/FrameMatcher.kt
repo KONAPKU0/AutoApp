@@ -34,6 +34,8 @@ internal class FrameMatcher(
     private val lines: LineCache? = null,
     private val drafts: Map<String,ByteArray> = emptyMap(),
     private val inspectModel: Boolean = false,
+    // Scoped to the first child of one confirmed task. Helpers and siblings cannot inherit it.
+    internal val completionParent: Step? = null,
 ) {
     private val visual = VisualCheck(vision)
     internal var similarity: com.konpaku.autoapp.vision.IconSimilarity? = null
@@ -66,6 +68,11 @@ internal class FrameMatcher(
     fun find(step: Step, bitmap: Bitmap, labels: List<Label> = read(bitmap)): Hit? {
         resetEvidence()
         step.kind.guardObservation { labels.any { Safety.approval(it.text) } }
+        step.completionGuard?.let { guard ->
+            val active = step.observeCompletion(labels.statusWords()) ?: return null
+            val seen = if (active) guard.action else guard.done
+            return Hit(seen.x, seen.y, positive = active)
+        }
         val region = step.region?.let { Rect(it.left, it.top, it.right, it.bottom) }
         if (step.modeChange()) {
             val after = requireNotNull(step.outcome)
@@ -328,6 +335,23 @@ internal class FrameMatcher(
     private fun dialogBody(source: Bitmap, hit: Hit) = Rect(
         source.width / 6, maxOf(0, hit.y - source.height / 2), source.width * 5 / 6, hit.y - 24,
     )
+
+    /** OCR can outlast a page transition. Recheck only the demonstrated controls
+     * and landmarks so unrelated animated scenery cannot require a static frame. */
+    fun sameTaskEvidence(gate:Step,active:Boolean,labels:List<Label>,source:Bitmap,fresh:Bitmap):Boolean {
+        val proof=gate.completionGuard ?: return false
+        val target=if (active) proof.action else proof.done
+        return (proof.anchors+target).all { expected ->
+            val hit=labels.singleOrNull {
+                matchesText(it.text,expected.text) && abs(it.box.centerX()-expected.x)<=24 &&
+                    abs(it.box.centerY()-expected.y)<=16
+            } ?: return@all false
+            val box=hit.box
+            box.width()>=4 && box.height()>=4 && box.left>=0 && box.top>=0 &&
+                box.right<=source.width && box.bottom<=source.height &&
+                consistent(source,fresh,box,samples=32,fraction=.94f)
+        }
+    }
 
     private fun consistent(
         reference: Bitmap,

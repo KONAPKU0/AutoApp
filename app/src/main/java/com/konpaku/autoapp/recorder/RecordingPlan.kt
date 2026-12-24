@@ -46,13 +46,13 @@ private fun words(text:String) = text.split(' ').map(::normalized).toSet()
 private val statusPairs = listOf(
     words("领取 一键领取 领取全部 全部领取 领取奖励") to words("已领取 已全部领取 已领完"),
     words("領取 一鍵領取 領取全部 全部領取 領取獎勵") to words("已領取 已全部領取 已領完"),
-    words("受取 受け取る 一括受取 一括受け取り") to words("受取済 受取済み 受け取り済み 受取完了"),
+    words("受取 受け取る 一括受取 一括受け取り") to words("受取済 受取済み 受け取り済み 受取完了 すべて受取済み 全て受取済み"),
     words("claim claimall claimrewards collect collectall") to words("claimed collected allclaimed alreadyclaimed"),
     words("签到 立即签到") to words("已签到 今日已签到"),
     words("簽到 立即簽到") to words("已簽到 今日已簽到")
 )
 internal fun recordedStatus(button:String, result:String) =
-    statusPairs.any { normalized(button) in it.first && normalized(result) in it.second }
+    statusCompatible(button,result) && statusPairs.any { normalized(button) in it.first && normalized(result) in it.second }
 
 private fun isClaim(label:String) = statusPairs.any { normalized(label) in it.first }
 private fun safeWord(label:String) = label.isNotBlank() && '|' !in label &&
@@ -152,10 +152,12 @@ internal fun Script.recordingPlan(raw:Script?, exists:(String)->Boolean = { true
     var until=0
     for ((index,s) in steps.withIndex()) {
         if (!s.enabled || index<until) continue
-        val explicitClaim = isClaim(s.text) && s.kind.isTap()
+        val explicitClaim = (isClaim(s.text) || s.supportsCompletion()) && s.kind.isTap()
         val guard = if(explicitClaim) s.claimGuard(index) else null
         if (explicitClaim && guard==null)
-            notes += "第 ${index+1} 步没有同位置的已完成文字。无法自动判断已领，请人工核对或录制另一种状态。"
+            notes += if (s.supportsCompletion())
+                "第 ${index+1} 步「${s.text}」缺少可靠的完成标志。可在步骤菜单「已完成时跳过」补拍完成页并核对范围。"
+            else "第 ${index+1} 步没有同位置的已完成文字。无法自动判断已领，请人工核对或录制另一种状态。"
         if (s.kind.isTap() && (Safety.approval(s.text) || Safety.approval(s.name)))
             notes += "第 ${index+1} 步涉及确认弹窗，请核对原始对话内容。"
         val prev = steps.getOrNull(index-1)

@@ -142,4 +142,14 @@ data class Step(
     val pageRoutes: List<Int> = emptyList(),
     // An editor-only association. Playback always reads this step's private snapshot.
     val targetLink: TargetLink? = null,
+    val completionGuard: CompletionGuard? = null,
+)
+
+@Serializable
+data class StatusAnchor(val text: String, val x: Int, val y: Int)
+
+/** Script-local OCR facts only. Imported screenshot bytes and URIs are not retained. */
+@Serializable
+data class CompletionGuard(
+    val action: StatusAnchor, val done: StatusAnchor, val anchors: List<StatusAnchor>,
 )

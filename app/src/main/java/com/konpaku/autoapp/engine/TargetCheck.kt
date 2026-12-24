@@ -4,7 +4,6 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import com.konpaku.autoapp.data.*
 import com.konpaku.autoapp.vision.Vision
-import com.konpaku.autoapp.vision.IconEmbedding
 import kotlinx.coroutines.*
 import kotlin.math.abs
 
