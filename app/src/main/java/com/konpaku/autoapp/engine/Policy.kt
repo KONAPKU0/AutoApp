@@ -170,6 +170,20 @@ private fun checkStep(game: Game, step: Step, depth: Int) {
             require(choice.area.right <= game.width && choice.area.bottom <= game.height) { "录制建议区域超出画面" }
         }
     }
+    step.secondCondition?.let { style ->
+        require(step.kind == Kind.IF && step.pageRoutes.isEmpty() && step.completionGuard == null &&
+            style.threshold in .5f..1f) { "条件二的识别参数无效" }
+        for (side in listOf(step.text, step.otherwiseText)) {
+            require(side.isEmpty() || side.split('|').none(String::isBlank)) { "分支文字不能为空" }
+        }
+        for (image in listOf(step.image, step.otherwiseImage)) {
+            require(image.isEmpty() || image.matches(Regex("[A-Za-z0-9_-]{1,150}[.](png|jpg)"))) { "无效的分支模板" }
+        }
+        for ((area, box) in listOf(step.region to step.templateBox, style.region to style.templateBox)) {
+            if (area != null && box != null) require(area.right-area.left >= box.right-box.left &&
+                area.bottom-area.top >= box.bottom-box.top) { "搜索范围小于分支模板" }
+        }
+    }
     require(step.skipCount in 1..999) { "超时后额外跳过的步数应为 1 到 999" }
     require(depth <= 8 && step.count in 1..999) { "循环或分支过深" }
     require(step.frames.size <= 4 && step.frames.all { it.matches(Regex("[A-Za-z0-9_-]{1,150}[.](png|jpg)")) }) { "关键帧数据无效" }
@@ -190,7 +204,8 @@ private fun checkStep(game: Game, step: Step, depth: Int) {
         require(marker.threshold in .5f..1f && marker.image.isNotBlank() &&
             marker.image.none { it == '/' || it == '\\' } && marker.image !in listOf(".", "..")) { "无效的备用图片" }
     }
-    (listOfNotNull(step.textAnchor, step.templateBox, step.region, step.outcome?.region, step.alternate?.region, step.outcome?.alternate?.region) +
+    (listOfNotNull(step.secondCondition?.region, step.secondCondition?.templateBox,
+        step.textAnchor, step.templateBox, step.region, step.outcome?.region, step.alternate?.region, step.outcome?.alternate?.region) +
         learned.map { it.region }).forEach {
         require(it.left >= 0 && it.right <= game.width && it.top >= 0 && it.bottom <= game.height &&
             it.left < it.right && it.top < it.bottom) { "识别区域超出画面" }

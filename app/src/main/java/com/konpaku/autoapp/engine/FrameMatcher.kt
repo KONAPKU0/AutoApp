@@ -11,6 +11,7 @@ import com.konpaku.autoapp.data.ImageGroup
 import com.konpaku.autoapp.data.Outcome
 import com.konpaku.autoapp.data.Script
 import com.konpaku.autoapp.data.Step
+import com.konpaku.autoapp.data.branchSide
 import com.konpaku.autoapp.data.Store
 import com.konpaku.autoapp.vision.Label
 import com.konpaku.autoapp.vision.Vision
@@ -97,7 +98,9 @@ internal class FrameMatcher(
                     return Hit(0, 0, page = page)
                 }
                 val yes = findTarget(step, step.text, step.image, bitmap, labels, region)
-                val no = findTarget(step, step.otherwiseText, step.otherwiseImage, bitmap, labels, region)
+                val second = if (step.secondCondition == null) step else step.branchSide(true)
+                val otherArea = second.region?.let { Rect(it.left, it.top, it.right, it.bottom) }
+                val no = findTarget(second, step.otherwiseText, step.otherwiseImage, bitmap, labels, otherArea)
                     ?: step.alternate?.let { matchAlternate(it, bitmap) }
                     ?: step.variants.firstNotNullOfOrNull { matchAlternate(it, bitmap) }
                 check(yes == null || no == null) { "两个分支同时匹配，请核对画面" }

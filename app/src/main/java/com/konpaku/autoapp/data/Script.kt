@@ -155,6 +155,8 @@ data class Step(
     val layoutVersion: Long = 0,
     val completionGuard: CompletionGuard? = null,
     val clicks: ClickPlan? = null,
+    // Older IF steps share the primary region and threshold, without secondary filters.
+    val secondCondition: ConditionStyle? = null,
 )
 
 @Serializable

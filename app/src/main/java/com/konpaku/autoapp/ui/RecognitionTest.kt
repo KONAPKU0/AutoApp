@@ -16,7 +16,8 @@ internal data class FrameInspection(
     val x: Int? = null,
     val y: Int? = null,
     val labels: List<Label> = emptyList(),
-    val suggestedArea: Region? = null
+    val suggestedArea: Region? = null,
+    val matchedBranch: Boolean? = null,
 )
 
 /** This path has no player, touch dispatcher or cloud access. */
@@ -87,7 +88,8 @@ internal suspend fun inspectFrame(
             }
         }
         val tap = hit?.takeIf { it.positive && step.kind.isTap() }
-        FrameInspection(ok,details,evidence?.box?.let { Region(it.left,it.top,it.right,it.bottom) },tap?.x,tap?.y,words)
+        FrameInspection(ok,details,evidence?.box?.let { Region(it.left,it.top,it.right,it.bottom) },tap?.x,tap?.y,words,
+            matchedBranch = hit?.positive.takeIf { step.kind == Kind.IF })
     } catch (e:CancellationException) { throw e }
     catch(e:Exception) { FrameInspection(false,e.message ?: "识别失败",labels=words) }
 }

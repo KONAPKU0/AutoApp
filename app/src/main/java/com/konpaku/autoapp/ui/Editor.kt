@@ -569,6 +569,10 @@ private fun EditAction(host: AutoApp, script: Script, originalMarker: Outcome?, 
             position = position, reidentify = reidentify, process = process, hasNext = hasNext)
         return
     }
+    if (step.kind == Kind.IF && step.completionGuard == null && step.pageRoutes.isEmpty()) {
+        BranchEditor(host, script, index, step, dismiss, onDelete, onSave)
+        return
+    }
     var threshold by remember { mutableFloatStateOf(step.threshold) }
     var name by remember { mutableStateOf(step.name) }
     var delay by remember { mutableStateOf(step.delayMs.toString()) }
@@ -576,11 +580,6 @@ private fun EditAction(host: AutoApp, script: Script, originalMarker: Outcome?, 
     var edited by remember(step) { mutableStateOf(step) }
     var count by remember { mutableStateOf(step.count.toString()) }
     var advanced by remember(step) { mutableStateOf(false) }
-    var first by remember { mutableStateOf(step.text) }
-    var second by remember { mutableStateOf(step.otherwiseText) }
-    val conditionChanged = step.kind == Kind.IF && (first.trim() != step.text || second.trim() != step.otherwiseText)
-    val branchError = conditionChanged && !validPair(first, second)
-
     val validNumbers = name.isNotBlank() && (delay.toLongOrNull() ?: -1L) in 0..3_600_000L &&
         (count.toIntOrNull() ?: 0) in 1..999
     AlertDialog(onDismissRequest = dismiss,
@@ -603,21 +602,7 @@ private fun EditAction(host: AutoApp, script: Script, originalMarker: Outcome?, 
 
                 if (step.completionGuard!=null) Text("已完成判断 · 连续两帧确认「${step.otherwiseText}」和页面标志才跳过。请在更多菜单查看或移除判断。")
                 else if (step.pageRoutes.isNotEmpty()) PageRouteSummary(step)
-                else if (step.kind == Kind.IF || step.kind == Kind.LOOP) {
-                    if (step.kind == Kind.IF) {
-                        OutlinedTextField(first, { first = it.take(80) }, singleLine = true,
-                            label = { Text(if (step.image.isBlank()) "条件一" else "条件一 · 已有图片") })
-                    }
-                    Text("匹配后  " + step.yes.joinToString(" → ") { it.name }.ifBlank { "跳过" })
-                    if (step.kind == Kind.IF) {
-                        OutlinedTextField(second, { second = it.take(80) }, singleLine = true,
-                            label = { Text(if (step.otherwiseImage.isBlank()) "条件二" else "条件二 · 已有图片") })
-                        Text("匹配后  " + step.no.joinToString(" → ") { it.name }.ifBlank { "跳过" })
-                        if (conditionChanged) Text(if (branchError) "请填写两组互不重叠的有效页面文字"
-                            else "保存后将改用全屏文字识别，替代原有条件图片和区域",
-                            style = MaterialTheme.typography.bodySmall)
-                    }
-                }
+                else if (step.kind == Kind.LOOP) Text("循环内容  " + step.yes.joinToString(" → ") { it.name })
                 if (step.pageRoutes.isEmpty()) ChildTimeouts(edited, script.recovery.mode) { edited = it }
                 if (step.image.isNotBlank() || step.kind == Kind.IF && step.otherwiseImage.isNotBlank()) {
                     HorizontalDivider()
@@ -631,10 +616,8 @@ private fun EditAction(host: AutoApp, script: Script, originalMarker: Outcome?, 
                 }
             }
         },
-        confirmButton = { TextButton(enabled = validNumbers && timeout.valid && !branchError, onClick = {
-            val base = if (conditionChanged) edited.copy(text = first.trim(), otherwiseText = second.trim(), stableObservation = false,
-                image = "", otherwiseImage = "", region = null, alternate = null, variants = emptyList(), imageGroup = null) else edited
-            onSave(timeout.applyTo(base).copy(name = name.trim(), delayMs = delay.toLong(),
+        confirmButton = { TextButton(enabled = validNumbers && timeout.valid, onClick = {
+            onSave(timeout.applyTo(edited).copy(name = name.trim(), delayMs = delay.toLong(),
                 count = count.toInt(), threshold = threshold, manual = true))
         }) { Text("保存") } },
         dismissButton = { TextButton(onClick = dismiss) { Text("取消") } })

@@ -198,11 +198,11 @@ private fun ToggleLine(label: String, checked: Boolean, change: (Boolean) -> Uni
 }
 
 @Composable
-private fun RulePanel(
+internal fun RulePanel(
     host: AutoApp, script: Script, index: Int, draft: Step, rule: RecognitionRule, result: Boolean,
     enabled: Boolean, title: String, onChange: (RecognitionRule) -> Unit, onEnable: ((Boolean) -> Unit)? = null,
     capture: SampleSource? = null, onCapture: ((SampleSource) -> Unit)? = null,
-    note: @Composable () -> Unit = {},
+    branch: Boolean = false, note: @Composable () -> Unit = {},
 ) {
     val tap = script.steps[index].kind.isTap()
     var generateMask by remember(rule.image) { mutableStateOf(false) }
@@ -272,7 +272,7 @@ private fun RulePanel(
                 Threshold("图片相似度", rule.threshold) { onChange(rule.copy(threshold = it)) }
                 if (rule.activeImage.isNotBlank()) TemplateMaskPanel(host, script, index, rule, result,
                     capture, generateMask, { generateMask = it }, onChange)
-                if (!result && rule.mode == MatchMode.IMAGE && rule.activeImage.isNotBlank())
+                if (!branch && !result && rule.mode == MatchMode.IMAGE && rule.activeImage.isNotBlank())
                     GroupControls(host,script,rule,onChange) { tool = it }
             }
             if (empty && ruleError == null) Text("尚无完成标志，只点击一次。可从操作后画面选字或框选图片。",

@@ -18,9 +18,6 @@ import com.konpaku.autoapp.data.Kind
 import com.konpaku.autoapp.data.Revision
 import com.konpaku.autoapp.data.Script
 import com.konpaku.autoapp.data.Step
-import com.konpaku.autoapp.data.guardRange
-import com.konpaku.autoapp.data.validPair
-import com.konpaku.autoapp.engine.checkScript
 import com.konpaku.autoapp.data.changesTo
 import com.konpaku.autoapp.engine.normalized
 import com.konpaku.autoapp.engine.supportsCompletion
@@ -85,7 +82,7 @@ internal fun RangeCount(label: String, current: Int, min: Int, max: Int, update:
     }
 }
 
-private fun alreadyClaimed(text: String) = when (normalized(text)) {
+internal fun alreadyClaimed(text: String) = when (normalized(text)) {
     "领取" -> "已领取"
     "一键领取", "领取全部", "全部领取" -> "已全部领取"
     "領取" -> "已領取"
@@ -99,53 +96,26 @@ private fun alreadyClaimed(text: String) = when (normalized(text)) {
 
 @Composable
 internal fun EditRange(host: AutoApp, script: Script, index: Int, condition: Boolean, dismiss: () -> Unit) {
-    val step = script.steps.getOrNull(index) ?: return
+    if (index !in script.steps.indices) return
+    if (condition) {
+        BranchEditor(host, script, index, null, dismiss, null, null)
+        return
+    }
     val max = script.steps.size - index
     var count by remember { mutableIntStateOf(1) }
-    var alternate by remember { mutableIntStateOf(0) }
-    var yes by remember { mutableStateOf(step.text) }
-    var no by remember { mutableStateOf(alreadyClaimed(step.text)) }
-    val primary = script.steps.subList(index, index + count)
-    val alternative = script.steps.subList(index + count, index + count + alternate)
-    val valid = !condition || (validPair(yes, no) && primary.any { it.enabled })
-    var issue by remember { mutableStateOf("") }
-    AlertDialog(onDismissRequest = dismiss, title = { Text(if (condition) "设为条件分支" else "局部重新录制") },
+    AlertDialog(onDismissRequest = dismiss, title = { Text("局部重新录制") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (condition) {
-                    Text("仅匹配一个条件时执行对应步骤。两者都未找到时等待，保存后可单独设置此分支的超时处理。")
-                    OutlinedTextField(yes, { yes = it.take(80) }, label = { Text("条件一 · 页面文字") }, singleLine = true)
-                } else {
-                    Text("进入预览后到达原步骤的起始画面，再开始录制。结束录制后用新内容替换所选步骤。")
-                }
-                RangeCount("从第 ${index + 1} 步起", count, 1, max) {
-                    count = it
-                    alternate = minOf(alternate, max - count)
-                }
-                Text(primary.joinToString(" → ") { it.name }, color = MaterialTheme.colorScheme.primary)
-                if (condition) {
-                    HorizontalDivider()
-                    OutlinedTextField(no, { no = it.take(80) }, label = { Text("条件二 · 页面文字") }, singleLine = true)
-                    RangeCount("取后续步骤", alternate, 0, max - count) { alternate = it }
-                    Text(alternative.joinToString(" → ") { it.name }.ifBlank { "匹配时跳过本段" },
-                        color = MaterialTheme.colorScheme.primary)
-                    if (!valid) Text("两组文字须明确且互不重叠。条件一至少包含一个已启用的步骤。", style = MaterialTheme.typography.bodySmall)
-                }
-                if (issue.isNotEmpty()) Text(issue, color = MaterialTheme.colorScheme.error)
+                Text("进入预览后到达原步骤的起始画面，再开始录制。结束录制后用新内容替换所选步骤。")
+                RangeCount("从第 ${index + 1} 步起", count, 1, max) { count = it }
+                Text(script.steps.subList(index, index + count).joinToString(" → ") { it.name },
+                    color = MaterialTheme.colorScheme.primary)
             }
         },
-        confirmButton = { TextButton(enabled = valid, onClick = {
-            if (condition) {
-                val changed = script.guardRange(index, count, yes, no, alternate)
-                val failure = runCatching { checkScript(changed, 1, null) }.exceptionOrNull()
-                if (failure != null) {
-                    issue = failure.message ?: "无法保存条件"
-                    return@TextButton
-                }
-                host.saveEdit(changed)
-            } else host.recordEdit(script, index, count)
+        confirmButton = { TextButton(onClick = {
+            host.recordEdit(script, index, count)
             dismiss()
-        }) { Text(if (condition) "保存分支" else "进入预览") } },
+        }) { Text("进入预览") } },
         dismissButton = { TextButton(onClick = dismiss) { Text("取消") } })
 }
 

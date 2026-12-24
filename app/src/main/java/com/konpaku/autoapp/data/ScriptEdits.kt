@@ -151,19 +151,25 @@ internal class ScriptEdits(private val store: Store) {
 
 /** Keep the action and its optional pop-up handling together. No blind else branch. */
 internal fun Script.guardRange(index: Int, count: Int, yesLabel: String, noLabel: String, alternateCount: Int = 0): Script {
+    require(index in steps.indices)
+    require(validPair(yesLabel, noLabel)) { "请输入两组不同的页面标志" }
+    return guardRange(index, count, Step(name = "判断「${yesLabel.trim()}」", kind = Kind.IF,
+        text = yesLabel.trim(), otherwiseText = noLabel.trim(), timeoutMs = steps[index].timeoutMs), alternateCount)
+}
+
+internal fun Script.guardRange(index: Int, count: Int, rule: Step, alternateCount: Int): Script {
     require(index in steps.indices && count in 1..(steps.size - index))
     require(alternateCount in 0..(steps.size - index - count))
-    require(validPair(yesLabel, noLabel)) { "请输入两组不同的页面标志" }
+    require(rule.kind == Kind.IF && rule.completionGuard == null && rule.pageRoutes.isEmpty())
     val selected = steps.subList(index, index + count)
     require(selected.any { it.enabled }) { "请先启用要执行的操作" }
     fun branch(from: Int, length: Int) =
         steps.protectTimeoutTargets(steps.subList(from, from + length), (from until from + length).toList())
-    val gate = Step(
-        name = "判断「${yesLabel.trim()}」", kind = Kind.IF, text = yesLabel.trim(),
-        otherwiseText = noLabel.trim(), timeoutMs = steps[index].timeoutMs, yes = branch(index, count),
-        no = branch(index + count, alternateCount),
-    )
-    return insertSteps(index, count + alternateCount, listOf(gate))
+    val gate = rule.copy(yes = branch(index, count), no = branch(index + count, alternateCount))
+    val updated = insertSteps(index, count + alternateCount, listOf(gate))
+    // The editor showed the final sibling list. This new gate's own timeout targets
+    // are relative to that list, not to a single pasted step.
+    return updated.copy(steps = updated.steps.toMutableList().apply { set(index, gate) })
 }
 
 internal fun validPair(first: String, second: String): Boolean {
