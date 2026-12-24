@@ -37,7 +37,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-internal data class Replacement(val name: String, val region: Region, val bytes: ByteArray)
+internal data class Replacement(
+    val name: String, val region: Region, val bytes: ByteArray,
+    val learnedSource: List<ByteArray> = emptyList()
+)
 
 @Composable
 internal fun StepImages(

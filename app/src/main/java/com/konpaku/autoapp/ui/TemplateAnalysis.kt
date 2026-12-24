@@ -88,7 +88,17 @@ internal suspend fun RecognitionRule.analyzeTemplate(
             host.store.iconSamples(script, step) else emptyList()
         // Bound decoded input memory independently from the number of recorded screenshots.
         val capacity = (28_000_000L / (script.game.width.toLong() * script.game.height * 4)).toInt().coerceIn(1, 6)
-        val candidates = (files.take(1) + runtime + files.drop(1)).distinct()
+        if (!result && image.isNotBlank()) {
+            val learned = crop?.learnedSource?.takeIf { it.isNotEmpty() } ?:
+                host.store.reviewSamples.forStep(script,step.copy(before = "learned-" + image))
+            for (bytes in learned) {
+                if (originals.size >= capacity) break
+                val frame = BitmapFactory.decodeByteArray(bytes,0,bytes.size) ?: continue
+                loaded += frame
+                originals += frame
+            }
+        }
+        val candidates = (files.take(1) + runtime).distinct()
         for (file in candidates) {
             ensureActive()
             if (originals.size >= capacity) break
@@ -96,11 +106,17 @@ internal suspend fun RecognitionRule.analyzeTemplate(
             loaded += frame
             originals += frame
         }
-        if (!result && compare) for (bytes in host.store.reviewSamples.forStep(script,step)) {
+        if (!result) for (bytes in host.store.reviewSamples.forStep(script,step)) {
             if (originals.size >= capacity) break
             val witness = BitmapFactory.decodeByteArray(bytes,0,bytes.size) ?: continue
             loaded += witness
             originals += witness
+        }
+        for (file in files.drop(1).distinct()) {
+            if (originals.size >= capacity) break
+            val extra = file.decode(script.game) ?: continue
+            loaded += extra
+            originals += extra
         }
         val (frame, box) = requireNotNull(originals.firstNotNullOfOrNull { candidate ->
             host.vision.originalBox(candidate, template, this@analyzeTemplate)?.let { candidate to it }

@@ -13,7 +13,11 @@ class Store(internal val root: File) {
 
     private val scripts = File(root, "scripts")
     private val plans = File(root, "flows")
-    internal val reviewSamples = ReviewSamples()
+    internal val reviewSamples = ReviewSamples(store = this)
+    internal fun saveWitness(script: Script, name: String, bytes: ByteArray) {
+        require(name.matches(Regex("[a-f0-9-]{36}[.]bin")))
+        write(File(iconDirectory(script), "witnesses/$name"), bytes)
+    }
     internal fun stabilityFile(script: Script) = File(dir(script.id), "stability.json")
     internal fun saveStability(script: Script, bytes: ByteArray) = write(stabilityFile(script), bytes)
     private val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }

@@ -89,6 +89,11 @@ internal fun RecognitionEditor(
                     capture?.bytes?.let { host.store.snapshot(script, capture.path, it) }
                     for (extra in target.extras) if (extra.name in modified.imageGroup?.assets.orEmpty())
                         host.store.snapshot(script, extra.name, extra.bytes)
+                    if (repair == null || (onKeepRepair != null && keepRepair)) {
+                        target.crop?.takeIf { it.name == modified.image && it.learnedSource.isNotEmpty() }?.let {
+                            host.store.reviewSamples.remember(script,modified.copy(before = "learned-" + it.name),it.learnedSource)
+                        }
+                    }
                     val refs = listOfNotNull(modified.outcome) + modified.outcome?.more.orEmpty()
                     for (rule in listOf(target, result) + secondary.map { it.rule })
                         for ((file,bytes) in rule.draftImages) if (file == modified.image ||
@@ -168,6 +173,9 @@ internal fun RecognitionEditor(
                 show = if (show == StepSection.RECOGNITION) null else StepSection.RECOGNITION
             }
             if (show == StepSection.RECOGNITION) {
+                if (tap && search == null && target.mode == MatchMode.IMAGE && target.group == null) {
+                    LearnIconButton(host,script,index,draft,target) { target=it; retry=false }
+                }
                 if (repair == null) {
                     val advice = remember(step) { host.assistant.adviceFor(step) }
                     CorrectionHints(host,script,step,
