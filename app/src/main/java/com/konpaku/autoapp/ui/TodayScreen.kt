@@ -46,6 +46,9 @@ internal fun TodayScreen(host: AutoApp, check: (TaskRecord) -> Unit) {
     var chooseRecording by remember { mutableStateOf(false) }
     if (chooseRecording) QuickRecording(host) { chooseRecording=false }
     var opened by rememberSaveable { mutableStateOf("") }
+    var problemsOnly by rememberSaveable { mutableStateOf(false) }
+    val issueRows=board.rows.filter { it.attention }
+    val filterIssues=problemsOnly && issueRows.isNotEmpty()
     val ready = !host.active && host.busy.isBlank() && !host.configuringBatch && !host.preparingAlarm
     fun run() {
         if (!ready) return
@@ -88,6 +91,25 @@ internal fun TodayScreen(host: AutoApp, check: (TaskRecord) -> Unit) {
         item {
             TodayHeader(board,primary,ready || host.active && host.game != null,action)
         }
+        if (issueRows.isNotEmpty()) item {
+            OutlinedCard(onClick={problemsOnly=!problemsOnly},modifier=Modifier.widthIn(max=680.dp).fillMaxWidth()) {
+                Column(Modifier.padding(14.dp)) {
+                    Text("需要处理 · ${issueRows.size} 项",style=MaterialTheme.typography.titleMedium,
+                        color=colors.error)
+                    val issue=issueRows.first()
+                    Text("${issue.plan.game.name} · ${issue.title}"+
+                        (issue.record?.step?.takeIf { it>0 }?.let { " · 第 $it 步" } ?: ""),maxLines=2)
+                    Text(if(filterIssues) "收起待办，显示全部游戏" else "展开全部待办与异常现场",color=colors.primary)
+                }
+            }
+        }
+        if (filterIssues) items(issueRows.size) { i ->
+            val row=issueRows[i]
+            Column {
+                Text(row.plan.game.name,style=MaterialTheme.typography.labelLarge)
+                TodayLine(row,ready,inspect={ detail=it },check=check)
+            }
+        }
         ledger.checkpoint?.takeUnless { host.active }?.let { ticket ->
             item { QueueRecoveryCard(host,ticket,ready,check) }
         }
@@ -110,27 +132,25 @@ internal fun TodayScreen(host: AutoApp, check: (TaskRecord) -> Unit) {
                         val end = endClock.format(Instant.ofEpochMilli(run.end).atZone(ZoneId.systemDefault()))
                         Text("最近一次 · $end 结束" + (run.duration?.takeIf { it > 0 }?.let { " · 用时 ${durationLabel(it)}" } ?: ""),
                             style=MaterialTheme.typography.labelLarge,color=colors.onSurfaceVariant)
-                        val tasks = run.items.filterNot { it.isLaunch }
-                        val summary = tasks.completionSummary().ifBlank { "已验证 0 项" }
-                        val skipped = tasks.count { it.state == TaskState.SKIPPED }
-                        Text(summary + (if (skipped > 0) "  ·  跳过 $skipped 项" else "") +
+                        val summary = run.items.batchCaption().ifBlank { "本次未完成日常" }
+                        Text(summary +
                             if (run.interrupted > 0) "  ·  异常 ${run.interrupted} 项" else "",
                             style=MaterialTheme.typography.titleMedium)
                     }
                 }
             }
         }
-        if (board.games.isNotEmpty()) item {
+        if (!filterIssues && board.games.isNotEmpty()) item {
             Row(Modifier.widthIn(max=680.dp).fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                 Text("今日游戏",Modifier.weight(1f),style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)
                 TextButton({ host.screen="托管" }) { Text("管理托管") }
             }
         }
-        board.games.forEach { group ->
+        if (!filterIssues) board.games.forEach { group ->
             val pkg = group.game.pkg
-            val expanded = opened == pkg
+            val expanded = if (opened.isEmpty()) board.games.size == 1 && group.total<=8 else opened == pkg
             item(key = "game-$pkg") {
-                TodayGameCard(host,group,expanded) { opened = if (expanded) "" else pkg }
+                TodayGameCard(host,group,expanded) { opened = if (expanded) "-" else pkg }
             }
             if (expanded) items(group.rows.size) { i ->
                 val row = group.rows[i]

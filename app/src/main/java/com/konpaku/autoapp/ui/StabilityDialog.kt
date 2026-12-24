@@ -40,6 +40,9 @@ internal fun StabilityDialog(host: AutoApp, script: Script, close: () -> Unit,
         }
     }
     val flagged = rows.orEmpty().filter { it.affected }.map { it.address.root }.distinct()
+    val changed=remember(rows) { rows.orEmpty().filter { item ->
+        item.track.changedOnSameVersion(item.track.samples.lastOrNull()?.version ?: 0L) && !item.stale
+    }.distinctBy { it.address.root } }
     val slowest = remember(rows) { rows?.maxByOrNull { it.timing.slowest }?.takeIf { it.timing.slowest >= 2000L } }
     FullEditorDialog(close) {
         Row(Modifier.padding(horizontal = 12.dp),verticalAlignment = Alignment.CenterVertically) {
@@ -52,6 +55,10 @@ internal fun StabilityDialog(host: AutoApp, script: Script, close: () -> Unit,
         if (message.isNotEmpty()) Text(message,Modifier.padding(12.dp),color = MaterialTheme.colorScheme.error)
         if (rows == null) LinearProgressIndicator(Modifier.fillMaxWidth())
         else if (rows!!.isEmpty()) Text("还没有记录，正常回放后可在这里查看。",Modifier.padding(16.dp))
+        if (changed.size>=2) {
+            Text("同一版本中有 ${changed.size} 步曾多次成功，最近连续两次找不到目标。请检查遮挡、游戏内更新或布局变化。",Modifier.padding(horizontal=16.dp))
+            TextButton({inspect(changed.map { it.address.root })},enabled=ready) { Text("只复测这些目标") }
+        }
         if (flagged.isNotEmpty()) Button({ inspect(flagged) }, Modifier.padding(12.dp).fillMaxWidth(),enabled = ready) {
             Text("复测 ${flagged.size} 个待核对步骤")
         }

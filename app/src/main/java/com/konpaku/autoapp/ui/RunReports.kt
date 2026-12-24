@@ -127,6 +127,9 @@ fun RunReports(host: AutoApp) {
             }
         }
         if (filtered.isNotEmpty()) item {
+            ReportInsights(host,filtered,scripts) { selected=it }
+        }
+        if (filtered.isNotEmpty()) item {
             val stats = remember(filtered) { filtered.taskSummary() }
             var more by rememberSaveable { mutableStateOf(false) }
             OutlinedCard(onClick={ more=!more },modifier=Modifier.fillMaxWidth()) {
@@ -135,7 +138,9 @@ fun RunReports(host: AutoApp) {
                         Text("任务统计",Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)
                         Text(if (more) "收起" else "查看原因",color=MaterialTheme.colorScheme.primary)
                     }
-                    Text("通过 ${stats.verified} · 失败 ${stats.failed} · 待核实 ${stats.review} · 跳过 ${stats.skipped}")
+                    val retained=filtered.sumOf { report -> report.items.count { !it.isLaunch && it.carried } }
+                    Text("通过 ${stats.verified} · 失败 ${stats.failed} · 待核实 ${stats.review} · 跳过 ${stats.skipped-retained}" +
+                        if (retained>0) " · 此前已完成 $retained" else "")
                     stats.averageMs?.let {
                         Text("平均 ${elapsed(it)} · 累计 ${elapsed(stats.totalMs)}",style=MaterialTheme.typography.bodyMedium)
                     }
@@ -180,7 +185,8 @@ private fun RunCard(run: RunReport, records: List<TaskRecord>, expandedInitially
                 }
                 TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起" else "查看详情") }
             }
-            Text(run.breakdown.entries.joinToString("   ") { (state, count) -> "${state.description} $count" },
+            Text(run.items.groupingBy { if(it.carried) "此前已完成" else it.state.description }
+                .eachCount().entries.joinToString("   ") { (name,count) -> "$name $count" },
                 color = if (run.interrupted > 0) colors.error else colors.primary,
                 style = MaterialTheme.typography.labelLarge)
             val summary = run.items.completionSummary()

@@ -13,7 +13,7 @@ internal fun TaskRecord.outcomeText(fallback: String): String = branchLabel() ?:
         TaskDetail.CONDITION -> "条件已满足"
         else -> fallback
     }
-    TaskState.SKIPPED -> if (detail == TaskDetail.OPTIONAL) "超时跳过" else fallback
+    TaskState.SKIPPED -> if (carried) "此前已完成" else if (detail == TaskDetail.OPTIONAL) "超时跳过" else fallback
     TaskState.FAILED -> if (detail == TaskDetail.HOME_MISS) "主页缺少入口" else fallback
     else -> fallback
 }
