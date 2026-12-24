@@ -332,6 +332,101 @@ class IconPlaybackTest {
         assertEquals(actual,store.scripts().single())
     }
 
+    @Test fun localRepairCommitsAfterResultAndWithdrawsOnNextMismatch() = fixture(0) { device, original ->
+        val target = step.copy(region=Region(70,88,207,200),timeoutMs=3_000)
+        val actual = original.copy(steps=listOf(target))
+        store.save(actual)
+        val third = scene(Color.rgb(110,120,156))
+        store.rememberIcon(actual,target,device.frames.last(),null)
+        try { store.rememberIcon(actual,target,third.png(),null) } finally { third.recycle() }
+        var pendingOnRelease = false
+        device.onUp = { pendingOnRelease = store.maskTrials(actual).singleOrNull()?.let {
+            it.mask == null && it.successes == 0
+        } == true }
+        val player = Player(device,vision,store,onPause={ error(it) }).apply { autoRepair = true }
+        assertEquals("已完成 1 轮",player.play(actual))
+        assertTrue(pendingOnRelease)
+        assertEquals(listOf(151 to 137),device.touches)
+        val accepted = store.maskTrials(actual).single()
+        assertTrue(accepted.mask?.weighted == true)
+        assertEquals(1,accepted.successes)
+        assertNull(store.recalledIcon(actual,target))
+        val changed = Device(listOf(device.frames.first(),device.destination),device.destination)
+        val reason = target.name + " · 等待目标超时"
+        val image = store.failure(actual,1,reason,device.frames.first())
+        val incident = requireNotNull(TemplateIncident.at(actual,0,target,false,image,reason))
+        assertNull(incident.beginMaskTrial(changed,store,vision,0))
+        assertNull(store.maskTrials(actual).single().mask)
+        assertNull(incident.beginMaskTrial(changed,store,vision,0))
+        assertTrue(changed.touches.isEmpty())
+        assertEquals(actual,store.scripts().single())
+    }
+
+    @Test fun competingPeaksAndDesaturatedIconsAreNotNegatives() {
+        val icon = Bitmap.createBitmap(48,48,Bitmap.Config.ARGB_8888)
+        val frame = Bitmap.createBitmap(80,48,Bitmap.Config.ARGB_8888)
+        val region = Rect(0,0,80,48)
+        val settings = Enhancement(weighted=true,mask=MaskGrid.excluding(
+            BooleanArray(MaskGrid.WIDTH*MaskGrid.HEIGHT) { it<128 }).encode())
+        try {
+            fun color(x: Int,y: Int) = if ((x%16 < 6) xor (y%13 < 4)) Color.YELLOW else Color.BLUE
+            for (y in 0 until 48) for (x in 0 until 80) {
+                frame.setPixel(x,y,color(x,y))
+                if (x<48) icon.setPixel(x,y,color(x,y))
+            }
+            assertNull(vision.matchEnhanced(frame,icon,region,settings))
+            assertFalse(vision.disprovesIcon(frame,icon,region,settings,.92f))
+            for (y in 0 until 48) for (x in 0 until 48)
+                frame.setPixel(x,y,if(color(x,y)==Color.BLUE) Color.BLACK else Color.WHITE)
+            assertFalse(vision.disprovesIcon(frame,icon,Rect(0,0,48,48),settings.copy(iconGray=true),.92f))
+        } finally { frame.recycle(); icon.recycle() }
+    }
+
+    @Test fun destinationMustDisproveTheIconBeforeAnyTrial() = fixture(0) { device, original ->
+        val target = step.copy(region=Region(70,88,207,200))
+        val actual = original.copy(steps=listOf(target))
+        store.save(actual)
+        device.frames.forEach { store.rememberIcon(actual,target,it,null) }
+        val reason = target.name + " · 等待目标超时"
+        val image = store.failure(actual,1,reason,device.frames.first())
+        val incident = requireNotNull(TemplateIncident.at(actual,0,target,false,image,reason))
+        // The result really is visible but the target remains clickable on this page.
+        val frame = scene(Color.BLACK)
+        val result = scene(Color.BLACK,end=true)
+        try {
+            val roi = Rect(343,12,464,122)
+            Canvas(frame).drawBitmap(result,roi,roi,null)
+            store.snapshot(actual,target.after,frame.png())
+            assertNull(incident.beginMaskTrial(device,store,vision,0))
+            assertEquals(0,device.scans)
+            assertTrue(store.maskTrials(actual).isEmpty())
+            assertTrue(device.touches.isEmpty())
+        } finally { frame.recycle(); result.recycle() }
+    }
+
+    @Test fun trialWhoseTapDidNotReachExpectedResultDoesNotLearnOrRepeat() = fixture(0) { demo, original ->
+        val target = step.copy(region=Region(70,88,207,200),timeoutMs=3_000)
+        val actual = original.copy(steps=listOf(target))
+        store.save(actual)
+        val third = scene(Color.rgb(110,120,156))
+        store.rememberIcon(actual,target,demo.frames.last(),null)
+        try { store.rememberIcon(actual,target,third.png(),null) } finally { third.recycle() }
+        val stuck = Device(listOf(demo.frames.first()),demo.frames.first())
+        val paused = CompletableDeferred<String>()
+        val player = Player(stuck,vision,store,onPause={ paused.complete(it) }).apply { autoRepair=true }
+        coroutineScope {
+            val run = async { player.play(actual) }
+            try {
+                val message = paused.await()
+                assertTrue(message,message.contains("已恢复原规则"))
+                assertEquals(listOf(151 to 137),stuck.touches)
+                assertNull(store.maskTrials(actual).single().mask)
+                assertNull(store.recalledIcon(actual,target))
+                assertEquals(actual,store.scripts().single())
+            } finally { player.stop(); run.await() }
+        }
+    }
+
     @Test fun duplicateOrChangedPageOrReplacedCaptureCannotAuthorizeRepair() = fixture(0) { device, actual ->
         val reason = step.name + " · 等待目标超时"
         val image = store.failure(actual,1,reason,device.frames.first())

@@ -15,15 +15,16 @@ internal fun Step.mayRepairOnce() = localIcon() && canCalibrateIcon() &&
 /** Every saved success is a holdout. The proposed mask was fitted only to the
  * recorded source and incident. Neither one is permitted to authorize a tap. */
 internal suspend fun TemplateIncident.trustedRepair(
-    device: IGameDevice, store: Store, vision: Vision
+    device: IGameDevice, store: Store, vision: Vision, previous: Enhancement? = null,
 ): TemplateCorrection? {
-    if (!step.mayRepairOnce()) return null
+    if (!step.allowsMaskTrial()) return null
     try {
         val files = store.iconSamples(script,step)
         if (files.size < 2) return null
-        val report = TemplateCorrection.inspect(this,store,vision) ?: return null
+        val report = TemplateCorrection.inspect(this,store,vision,automatic=true,previousMask=previous) ?: return null
         val fix = try { report.correction } finally { report.source.recycle(); report.failure.recycle() }
         if (fix == null || !fix.score.isFinite() || fix.score < .95f || fix.revised.allowRetry) return null
+        if (!fix.revised.enhance.isTrialMask() || !fix.rejectsDestination(store,vision)) return null
         val matcher = FrameMatcher(script,store,vision)
         for (file in files) {
             val bitmap = BitmapFactory.decodeFile(file.path) ?: return null

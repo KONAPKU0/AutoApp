@@ -807,6 +807,10 @@ class Player(
         val result = if (step.verifyResult) step.resultMarker(next?.let(::observation)) else null
         var sent: Target? = null
         var attempted = false
+        // One invocation, one attempt. Never put an automatic trial in the persistent
+        // correction map used by a user who has explicitly edited the paused step.
+        var trial: RepairTrial? = null
+        var trialAttempted = false
         var recovering: VerifiedProgress? = null
         var restartRequested = false
         val stats = book(script,step)
@@ -866,6 +870,12 @@ class Player(
                     if (previous != null) {
                         confirm(script, matcher, step, next, requireNotNull(result), previous, window(true), progress)
                         mark(AttemptResult.VERIFIED)
+                        trial?.let { current ->
+                            val clean = attempted && !previous.interrupted && gate.state == State.RUNNING &&
+                                !batchGuard.manualInput && !batchGuard.assisted
+                            if (clean && current.confirmed(store)) progress("已验证修复结果 · 可在设置撤销")
+                            else progress("未保留试用蒙版，已恢复原规则")
+                        }
                         previous.iconSample?.let { sample ->
                             // A failed save must never result in dispatching this tap a second time.
                             runCatching { store.rememberIcon(script, step, sample, previous.calibration) }
@@ -899,7 +909,7 @@ class Player(
                         lines.clear()
                         recovering = null
                     }
-                    val target = locate(script, matcher, step, inject, result, window(false), progress)
+                    val target = locate(script, matcher, step, inject, result, window(false), progress,trial?.fix)
                     locatedAt = SystemClock.uptimeMillis()
                     if (!inject || !target.hit.positive)
                         mark(if (target.hit.positive) AttemptResult.VERIFIED else AttemptResult.OPTIONAL)
@@ -919,6 +929,7 @@ class Player(
                 } catch (e: Finished) {
                     throw e
                 } catch (_: Interrupted) {
+                    trial = null
                     seconds = 0
                     recorded = true
                     sent?.iconSample = null
@@ -935,6 +946,10 @@ class Player(
                     if (auxiliary) throw e
                     if (e !is Miss) recorded = true
                     var reason = "${step.name} · ${e.message ?: "服务已断开"}"
+                    if (trial != null) {
+                        trial = null
+                        reason += " · 试用未通过，已恢复原规则"
+                    }
                     val targetMiss = !trialRun && e is Miss && sent == null && gate.state == State.RUNNING
                     if (!attempted && sent == null && !trialRun && !unverifiedAction && recovering == null &&
                         !batchGuard.manualInput &&
@@ -1011,17 +1026,19 @@ class Player(
                         }
                     }
                     if (autoRepair && adaptIcons && targetMiss && inject && !attempted && !unverifiedAction &&
+                        !trialAttempted && !batchGuard.assisted && recovering == null &&
                         !batchGuard.manualInput && !debugging && !auxiliary && corrected[step] == null &&
-                        policy.mode == FailureMode.PAUSE && step.mayRepairOnce()) {
+                        policy.mode == FailureMode.PAUSE && step.allowsMaskTrial()) {
+                        trialAttempted = true
                         val point = TemplateIncident.at(script,currentStep-1,step,false,failureImage,reason)
-                        val fix = point?.trustedRepair(device,store,vision)
+                        val proposed = point?.beginMaskTrial(device,store,vision,stats?.version ?: 0L) {
+                            reason += " · 已记住的蒙版复核失败，已回退并暂停试用"
+                        }
                         if (gate.state != State.RUNNING) continue
-                        if (fix != null && !batchGuard.manualInput) {
-                            corrected = java.util.IdentityHashMap<Step,TemplateCorrection>().apply {
-                                putAll(corrected)
-                                put(step,fix)
-                            }
-                            progress("历史样本和两帧现场已验证 · 仅本次使用推荐蒙版")
+                        if (proposed != null && !batchGuard.manualInput && !batchGuard.assisted) {
+                            trial = proposed
+                            progress(if (proposed.reused) "已重新验证本机蒙版 · 等待点击结果"
+                                else "已核对历史、反例和两帧现场 · 试用一次")
                             continue
                         }
                     }
@@ -1075,14 +1092,18 @@ class Player(
     private suspend fun locate(
         script: Script, matcher: FrameMatcher, step: Step, inject: Boolean,
         result: Outcome?, window: AdaptiveWait, progress: (String) -> Unit,
+        automatic: TemplateCorrection? = null,
     ): Target {
         val cadence = ObservationPace(window.typical)
         var loadingUntil = 0L
         val stableObservation = if ((!inject && step.stableObservation) || step.modeChange()) StableObservation() else null
-        val repair = corrected[step]?.takeIf { it.incident.script === script && inject && !auxiliary }
+        val repair = automatic ?: corrected[step]?.takeIf { it.incident.script === script && inject && !auxiliary }
         val collectIcon = repair == null && adaptIcons && inject && result != null && !auxiliary && !trialRun &&
             !debugging && step.canCollectIcon()
-        val calibration = if (collectIcon && step.imageGroup == null) IconCalibration(script, step, store, vision) else null
+        // For opted-in local icons keep collecting verified samples, but don't let the
+        // generic live calibrator bypass a veto or a revoked sidecar before the timeout.
+        val calibration = if (collectIcon && step.imageGroup == null && !(autoRepair && step.localIcon()))
+            IconCalibration(script, step, store, vision) else null
         var absent = false
         var sawTarget = false
         val checks = ObservationProgress(SystemClock.uptimeMillis())

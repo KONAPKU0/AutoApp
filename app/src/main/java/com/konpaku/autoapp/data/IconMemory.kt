@@ -94,7 +94,9 @@ internal fun Store.rememberIcon(script: Script, step: Step, sample: ByteArray, l
     if (learned != null && learned.weighted && !learned.autoMaskDisabled) {
         writeIcon(script, "$key.json", codec.encodeToString(learned).toByteArray())
     }
-    val files = folder.listFiles().orEmpty().filter { it.isFile }.sortedByDescending { it.lastModified() }
+    // Trial vetoes survive sample eviction. The explicit "clear calibration" action removes both.
+    val files = folder.listFiles().orEmpty().filter { it.isFile && it != trialLog(script) }
+        .sortedByDescending { it.lastModified() }
     var bytes = 0L
     files.forEachIndexed { index, file ->
         bytes += file.length()

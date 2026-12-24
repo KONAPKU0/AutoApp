@@ -140,6 +140,24 @@ class Vision(context: Context) : AutoCloseable {
         } finally { if (tile !== bitmap) tile.recycle() }
     }
 
+    /** Used only to disprove an icon on the recorded destination. No coordinates escape. */
+    @Synchronized
+    internal fun disprovesIcon(
+        bitmap: Bitmap, template: Bitmap, roi: Rect, settings: Enhancement, threshold: Float,
+    ): Boolean {
+        if (!Rect(0,0,bitmap.width,bitmap.height).contains(roi) ||
+            roi.width() !in template.width until template.width*2 ||
+            roi.height() !in template.height until template.height*2) return false
+        val tile = Bitmap.createBitmap(bitmap,roi.left,roi.top,roi.width(),roi.height())
+        return try {
+            val peak = withImage(tile) { area -> withImage(template) { ref ->
+                enhancedMatch(area,ref,settings,negativeProbe=true)
+            } } ?: return false
+            val limit = threshold - .04f
+            peak.score.isFinite() && peak.score < limit && peak.secondScore.isFinite() && peak.secondScore < limit
+        } finally { if (tile !== bitmap) tile.recycle() }
+    }
+
     /** A negative example may veto a candidate but can never supply its coordinates. */
     internal fun acceptAppearance(frame: Bitmap, rect: Rect, positive: Bitmap,
                                   negatives: List<String>, load: (String) -> Bitmap): Boolean {

@@ -43,6 +43,7 @@ internal data class TemplateReport(
 internal class TemplateCorrection private constructor(
     val incident: TemplateIncident, val revised: Step, val method: String, val score: Float,
     private val snapshot: ByteArray, private val popups: List<PopupRule>,
+    private val automatic: Boolean,
 ) {
     private val script get() = incident.script
     private val original get() = incident.step
@@ -53,7 +54,8 @@ internal class TemplateCorrection private constructor(
                 selectPopup(popups, popupWords(labels)) == null
 
         /** No network or device I/O. Score the actual prior rule, not an unenhanced proxy. */
-        fun inspect(incident: TemplateIncident, store: Store, vision: Vision): TemplateReport? {
+        fun inspect(incident: TemplateIncident, store: Store, vision: Vision,
+                    automatic: Boolean = false, previousMask: Enhancement? = null): TemplateReport? {
             val script = incident.script
             val step = incident.step
             val box = requireNotNull(step.templateBox)
@@ -93,13 +95,15 @@ internal class TemplateCorrection private constructor(
                 if (baseline == null || baseline.score < .96f || baseline.box.left != box.left || baseline.box.top != box.top)
                     return report("原模板位置不唯一或与录制图不符，请重新框选。")
                 val minimum = maxOf(.92f, step.threshold)
-                val profile = vision.optimizeIcon(source, box, listOf(frame), region, step.enhance, minimum)
+                val profile = if (previousMask == null)
+                    vision.optimizeIcon(source, box, listOf(frame), region, step.enhance, minimum)
+                else vision.replayMask(previousMask,source,frame,icon,roi,minimum)
                 if (profile == null || !profile.unique || profile.scores.size != 2 ||
                     profile.settings == step.enhance || profile.settings.mask.isEmpty())
                     return report("未找到能同时匹配录制图和现场的唯一蒙版，请手动核对。")
                 val revised = step.copy(enhance = profile.settings, threshold = minimum, allowRetry = false)
                 val candidate = TemplateCorrection(incident, revised, profile.method, profile.scores.last(),
-                    encoded.fingerprint(), popups)
+                    encoded.fingerprint(), popups, automatic)
                 if (candidate.find(matcher, source, oldLabels, store, vision) != Hit(step.x, step.y) ||
                     candidate.find(matcher, frame, labels, store, vision) == null)
                     return report("图标主体、落点或完成标志有变化，请手动处理。")
@@ -113,9 +117,11 @@ internal class TemplateCorrection private constructor(
 
     /** The ordinary matcher still owns all gesture restrictions and the relative touch offset. */
     fun find(matcher: FrameMatcher, frame: Bitmap, labels: List<Label>, store: Store, vision: Vision): Hit? {
+        if (automatic && !safeTrialLabels(labels,revised)) return null
         if (!safe(labels, revised.x, revised.y, popups) ||
             matcher.arrived(requireNotNull(revised.outcome), frame, labels, beforeTap = true)) return null
         val hit = matcher.find(revised, frame, labels) ?: return null
+        if (automatic && hit != Hit(revised.x,revised.y)) return null
         val evidence = matcher.evidence ?: return null
         if (!hit.positive || hit.approval || evidence.text.isNotEmpty() || !evidence.score.isFinite() ||
             evidence.secondScore >= evidence.score - .055f || abs(hit.x - revised.x) > 6 ||

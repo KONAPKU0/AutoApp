@@ -116,7 +116,8 @@ private fun correlationWeights(ref: Mat, mask: Mat, out: Mat) {
     }
 }
 
-private fun findPeak(area: Mat, ref: Mat, mask: Mat, scale: Int, weighted: Boolean = false): Label? {
+private fun findPeak(area: Mat, ref: Mat, mask: Mat, scale: Int, weighted: Boolean = false,
+                     negativeProbe: Boolean = false): Label? {
     MatOfDouble().scoped { mean -> MatOfDouble().scoped { std ->
         Core.meanStdDev(ref,mean,std,mask)
         if (std.toArray().none { it >= 4.0 }) return null
@@ -126,6 +127,34 @@ private fun findPeak(area: Mat, ref: Mat, mask: Mat, scale: Int, weighted: Boole
             correlationWeights(ref, mask, weights)
             Imgproc.matchTemplate(area, ref, scores, Imgproc.TM_CCOEFF_NORMED, weights)
         } else Imgproc.matchTemplate(area,ref,scores,Imgproc.TM_CCOEFF_NORMED,mask)
+        if (negativeProbe) {
+            // A missing/undefined peak cannot prove the target has gone away. The caller
+            // only probes a bounded local icon ROI. Inspect before clamping masked scores.
+            if (scores.total() !in 1L..(192L*192)) return null
+            val raw = FloatArray(scores.total().toInt())
+            scores.get(0,0,raw)
+            if (raw.all { !it.isFinite() }) {
+                MatOfDouble().scoped { mean -> MatOfDouble().scoped { std ->
+                    Core.meanStdDev(area,mean,std)
+                    if (std.toArray().all { it.isFinite() && it <= .001 })
+                        return Label("",Rect(0,0,ref.cols(),ref.rows()),0f)
+                } }
+            }
+            for ((i, score) in raw.withIndex()) {
+                if (score.isFinite() && score in -1.0005f..1.0005f) continue
+                val x = i % scores.cols()
+                val y = i / scores.cols()
+                // Correlation on a flat patch is undefined. Require independent proof
+                // of an actually uniform patch before treating that location as absent.
+                area.submat(y,y+ref.rows(),x,x+ref.cols()).scoped { part ->
+                    MatOfDouble().scoped { mean -> MatOfDouble().scoped { std ->
+                        Core.meanStdDev(part,mean,std,mask)
+                        if (std.toArray().any { !it.isFinite() || it > .001 }) return null
+                    } }
+                }
+                scores.put(y,x,floatArrayOf(-1f))
+            }
+        }
         if (weighted || !mask.empty()) {
             // Masked correlation on a flat candidate can return infinities and NaNs.
             Core.patchNaNs(scores,-1.0)
@@ -148,11 +177,12 @@ private fun findPeak(area: Mat, ref: Mat, mask: Mat, scale: Int, weighted: Boole
     }
 }
 
-internal fun enhancedMatch(area: Mat, ref: Mat, p: Enhancement): Label? = Mat().scoped { mask ->
+internal fun enhancedMatch(area: Mat, ref: Mat, p: Enhancement, negativeProbe: Boolean = false): Label? = Mat().scoped { mask ->
     createMask(p.mask,ref,mask)
     val count = if (mask.empty()) ref.total().toInt() else Core.countNonZero(mask)
     if (count < 16 || 5L*count < ref.total()) return null
-    val best = (if (!p.filtersActive && !p.iconGray && !p.iconContrast && !p.edges) findPeak(area,ref,mask,1,p.weighted) else {
+    val best = (if (!p.filtersActive && !p.iconGray && !p.iconContrast && !p.edges)
+        findPeak(area,ref,mask,1,p.weighted,negativeProbe) else {
         // Scale both sides by the same factor. Keep originals for colour verification below.
         val scale = p.scaleFor(area)
         ref.clone().scoped { template ->
@@ -163,11 +193,13 @@ internal fun enhancedMatch(area: Mat, ref: Mat, p: Enhancement): Label? = Mat().
                 candidate.iconFilter(p)
                 Mat().scoped { scaledMask ->
                     if (!mask.empty()) Imgproc.resize(mask,scaledMask,template.size(),0.0,0.0,Imgproc.INTER_NEAREST)
-                    findPeak(candidate,template,scaledMask,scale,p.weighted)
+                    findPeak(candidate,template,scaledMask,scale,p.weighted,negativeProbe)
                 }
             }
         }
     }) ?: return null
+    // Never let the colour penalty turn a strong, possibly disabled icon into a negative.
+    if (negativeProbe) return best
     val box = best.box
     area.submat(box.top,box.bottom,box.left,box.right).scoped { patch ->
         val colorError = Core.norm(patch,ref,Core.NORM_L1,mask) / (count*3.0*255.0)

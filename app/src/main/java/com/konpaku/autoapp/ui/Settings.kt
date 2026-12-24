@@ -106,15 +106,16 @@ internal fun Settings(host:AutoApp,ask:()->Unit,portrait:Boolean,onPortrait:(Boo
                 Text("确认点击结果后，本机保留每个图标最多三张不同背景的样本。手绘蒙版不会被替换。", style = MaterialTheme.typography.bodySmall)
                 if (options.adaptIcons) {
                     IdleOption(host,com.konpaku.autoapp.engine.AUTO_REPAIR,"超时后试用已验证蒙版")
-                    Text("仅适用于尚未点击的普通小图标。所有历史样本（至少两张）和两帧现场均通过才继续。仅本次生效，不修改原脚本。",style=MaterialTheme.typography.bodySmall)
+                    Text("普通小图标超时后，核对至少两张成功样本、录制的完成页反例和两帧现场。只点一次，结果通过才在本机记住。下次复核失败即回退，不修改脚本。",style=MaterialTheme.typography.bodySmall)
                 }
             }
+            MaskTrialSettings(host)
             TextButton(enabled = !host.active && host.busy.isBlank(), onClick = { confirmClear = true }) {
                 Text("清除图标校准记录")
             }
             if (confirmClear) AlertDialog(onDismissRequest = { confirmClear = false },
                 title = { Text("清除本机校准记录？") },
-                text = { Text("删除回放收集的样本和自动校准参数。保留脚本、录制素材和已保存的蒙版。") },
+                text = { Text("删除回放收集的样本、自动校准参数、修复记录和暂停试用的设置。保留脚本、录制素材和已保存的蒙版。") },
                 confirmButton = { TextButton(enabled = !host.active && host.busy.isBlank(), onClick = {
                     confirmClear = false
                     val scripts = host.scripts
