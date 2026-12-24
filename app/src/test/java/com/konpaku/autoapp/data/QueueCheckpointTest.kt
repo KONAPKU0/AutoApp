@@ -32,6 +32,34 @@ class QueueCheckpointTest {
     }
     private fun DailyLedger.preview() = recoverQueue(plans,scripts,{version}) { null }
 
+    @Test fun fortnightOfRestartsAtEveryBoundaryDoesNotRepeatOrDropSlots() {
+        ledger // Configure once. All further reads come from reopened stores.
+        val seen = hashSetOf<String>()
+        val expected = listOf(boot to 1,task to 3,task to 2,last to 1)
+        repeat(14) {
+            var db = reopen()
+            var runs = db.planBatch(plans,scripts,BatchMode.REMAINING)
+            db.beginManaged(runs,plans,scripts,{version},null) { null }
+            for (i in expected.indices) {
+                assertEquals(expected.drop(i),runs.flatMap { it.queue })
+                assertTrue(seen.add(runs.first().runId))
+                db.mark(runs.first(),0,TaskState.RUNNING)
+                db.finish(runs.first(),0,true)
+                db = reopen()
+                if (i == expected.lastIndex) {
+                    assertNull(db.snapshot.value.checkpoint)
+                } else {
+                    val resume = db.preview()
+                    assertFalse(resume.blocked)
+                    runs = resume.runs
+                    db.beginManaged(runs,plans,scripts,{version},resume) { null }
+                }
+            }
+            now = now.plusSeconds(86400)
+        }
+        assertEquals(56,seen.size)
+    }
+
     @Test fun preparationFailurePreservesTheLaunchAndRemainingOrderUntilExplicitSkip() {
         val runs = begin()
         ledger.mark(runs.first(),0,TaskState.FAILED,"启动失败")

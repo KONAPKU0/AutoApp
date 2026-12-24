@@ -271,6 +271,31 @@ class IconPlaybackTest {
         }
     }
 
+    @Test fun maskTrialNeedsTwoIndependentSuccessesAndTwoSafeLiveFrames() = fixture(0) { device, original ->
+        val target = step.copy(region=Region(70,88,207,200))
+        val actual = original.copy(steps=listOf(target))
+        store.save(actual)
+        val reason = target.name + " · 等待目标超时"
+        val image = store.failure(actual,1,reason,device.frames.first())
+        val incident = requireNotNull(TemplateIncident.at(actual,0,target,false,image,reason))
+        assertTrue(target.mayRepairOnce())
+        store.rememberIcon(actual,target,device.frames.last(),null)
+        assertNull(incident.trustedRepair(device,store,vision))
+        assertEquals(0,device.scans)
+        val third = scene(Color.rgb(110,120,156))
+        try { store.rememberIcon(actual,target,third.png(),null) } finally { third.recycle() }
+        assertEquals(2,store.iconSamples(actual,target).size)
+        val changed = Device(listOf(device.frames.first(),device.destination),device.destination)
+        assertNull(incident.trustedRepair(changed,store,vision))
+        assertTrue(changed.touches.isEmpty())
+        val fix = requireNotNull(incident.trustedRepair(device,store,vision))
+        assertEquals(2,device.scans)
+        assertFalse(fix.revised.allowRetry)
+        assertEquals(target.outcome,fix.revised.outcome)
+        assertTrue(device.touches.isEmpty())
+        assertEquals(actual,store.scripts().single())
+    }
+
     @Test fun duplicateOrChangedPageOrReplacedCaptureCannotAuthorizeRepair() = fixture(0) { device, actual ->
         val reason = step.name + " · 等待目标超时"
         val image = store.failure(actual,1,reason,device.frames.first())

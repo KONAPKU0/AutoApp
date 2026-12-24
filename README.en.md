@@ -6,6 +6,19 @@ AutoApp records and replays Android game routines on a virtual display. Record s
 
 **Android 10+ · ARM64 · Requires [Shizuku](https://shizuku.rikka.app/) · Simplified Chinese interface**
 
+## 5.0 · Recording and background recovery
+
+| Version | How to use it |
+| --- | --- |
+| 4.1–4.2 | Recording hints flag missing samples and unchanged results. Icon calibration keeps up to three successful examples with distinct backgrounds on this device. |
+| 4.3 | With failure captures enabled, scrub the incident timeline to see touch points and search areas. It holds up to 12 keyframes from the last 10 seconds, subject to storage limits and sensitive-screen filtering. |
+| 4.4 | Repair a missing target inside ordinary branches and loops while paused, then resume the current iteration after verification. Recording extra steps during playback remains limited to the top level. Optional mask repair is off by default. It applies to eligible icons only before input, after a timeout, with at least two historical successes. All samples and two current frames must pass. The change lasts for this run only. |
+| 4.5 | Save local page examples and check for false matches in the offline simulator. Explore paths through branches and loops under loading, timeout or popup scenarios. Simulated paths send no input and never count as live tests. |
+| 4.6 | Managed games run one at a time. After an interruption, review pending items on Today. Recovery checks the game day, versions and configuration. Uncertain input requires review. Stopping explicitly ends recovery. |
+| 4.7 | Review affected steps, images and historical results after a game package update. In-game content updates that keep the Android version code cannot be detected automatically. |
+| 4.8 | Filter steps without result checks, return to the same review after simulation, and find the next match across branches. |
+| 4.9–5.0 | Press Home during playback, then open Settings → Device and notifications → Background diagnostics. The latest interval shows frame reads, changes and scheduling gaps in memory. A timed wait can have no reads, and a static screen can produce identical frames. |
+
 ## 4.0 · Check recordings offline and repair paused steps
 
 **One game at a time.** The queue waits for Android to remove the previous virtual display. If removal cannot be confirmed, AutoApp blocks the next launch. Release and debug builds of 4.0 share this limit. Close any active preview in the other build before trying again. Android may still cache a previous game process.
@@ -99,7 +112,7 @@ Tap as usual. **设置 → 图片匹配 → 自动蒙版** (Automatic masks) is 
 | Fix an existing template | Choose **生成蒙版** or **重新生成蒙版**, or crop a new frame. Turn off **允许自动蒙版** for a single step. Replacing a hand-drawn mask requires confirmation. |
 | Handle a new background | **回放时校准图标** (Playback calibration) is on by default. If an ordinary image tap with an explicit result check misses, AutoApp checks the page, location and uniqueness, then verifies the target on a fresh frame. Uncertain matches follow the existing timeout policy. Only a verified result can save a calibration. Use **套用实机蒙版** to apply it in the editor. |
 
-Calibration leaves the script unchanged. The local cache holds up to two sample frames per target, with a limit of 12 MiB and 96 files per script. It stays out of script exports. Choose **清除图标校准记录** in Settings to clear it. For icons that change shape or look alike, narrow the search area or choose a more distinctive feature.
+Calibration leaves the script unchanged. The local cache holds up to three sample frames per target, with a limit of 12 MiB and 96 files per script. It stays out of script exports. Choose **清除图标校准记录** in Settings to clear it. For icons that change shape or look alike, narrow the search area or choose a more distinctive feature.
 
 ## 2.2 · Review and editing
 
