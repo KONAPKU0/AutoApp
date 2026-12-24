@@ -17,7 +17,7 @@ private val restrictedTrial = Regex(
     "spend|buy|purchase|confirm|claim|collect|summon|dispatch|battle|delete|sell|reset|redeem",
     RegexOption.IGNORE_CASE)
 
-private fun riskyTrial(value: String) = Safety.approval(value) || Safety.blocked(value) ||
+internal fun riskyTrial(value: String) = Safety.approval(value) || Safety.blocked(value) ||
     consequential.containsMatchIn(normalized(value)) || restrictedTrial.containsMatchIn(normalized(value))
 
 internal fun Step.allowsMaskTrial(): Boolean {

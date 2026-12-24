@@ -167,6 +167,8 @@ class Player(
         private set
     @Volatile private var missedTemplate: TemplateIncident? = null
     internal var autoRepair = false
+    internal var autoOffset = false
+    private var offsetUsed = false
     @Volatile private var corrected: Map<Step, TemplateCorrection> = emptyMap()
     internal val templateIncident get() = missedTemplate?.takeIf { !debugging && gate.state == State.PAUSED }
     internal fun useCorrection(fix: TemplateCorrection) {
@@ -344,6 +346,7 @@ class Player(
                 confirmed = false
                 unverifiedAction = false
                 routeUsed = false
+                offsetUsed = false
                 missingReceipt = false
                 attempt = 0
                 currentStep = 0
@@ -774,6 +777,7 @@ class Player(
         val labels: List<Label> = emptyList(),
         var iconSample: ByteArray? = null,
         val calibration: Enhancement? = null,
+        val relocation: NavigationOffset? = null,
     ) {
         val watch = OutcomeWatch(SystemClock.uptimeMillis(), reference != null)
         var interrupted = false
@@ -812,40 +816,133 @@ class Player(
 
     private suspend fun performLookup(
         script: Script, matcher: FrameMatcher, step: Step, next: Step?, inject: Boolean, progress: (String) -> Unit,
-    ): Hit {
-        val result = if (step.verifyResult) step.resultMarker(next?.let(::observation)) else null
-        var sent: Target? = null
-        var attempted = false
+    ): Hit = StepLookup(script,matcher,step,next,inject,progress).run()
+
+    // Isolate the dispatch state per invocation, including nested calls. Keep the cleanup
+    // outside the suspending retry loop so exceptions unwind through one small finally.
+    private inner class StepLookup(
+        private val script: Script, private val matcher: FrameMatcher, private val step: Step,
+        private val next: Step?, private val inject: Boolean, private val progress: (String) -> Unit,
+    ) {
+        private val result = if (step.verifyResult) step.resultMarker(next?.let(::observation)) else null
+        private var sent: Target? = null
+        private var attempted = false
         // One invocation, one attempt. Never put an automatic trial in the persistent
         // correction map used by a user who has explicitly edited the paused step.
-        var trial: RepairTrial? = null
-        var trialAttempted = false
-        var recovering: VerifiedProgress? = null
-        var restartRequested = false
-        val stats = book(script,step)
+        private var trial: RepairTrial? = null
+        private var shifted: NavigationOffset? = null
+        private var trialAttempted = false
+        private var recovering: VerifiedProgress? = null
+        private var restartRequested = false
+        private val stats = book(script,step)
         // The same history is used for pacing and deadlines. Trials and helper scripts have no book.
-        val track = stats?.let { runCatching { it.track(step) }.getOrNull() }
-        var seconds = if (stats != null) vision.adaptiveWaitSeconds else 0
-        var observed: AdaptiveWait? = null
-        fun window(verifying: Boolean): AdaptiveWait {
+        private val track = stats?.let { runCatching { it.track(step) }.getOrNull() }
+        private var seconds = if (stats != null) vision.adaptiveWaitSeconds else 0
+        private var observed: AdaptiveWait? = null
+        private fun window(verifying: Boolean): AdaptiveWait {
             val timeout = if (verifying && step.outcome == null) maxOf(step.timeoutMs,next?.timeoutMs ?: 0L)
                 else step.timeoutMs
             val typical = track?.typical(stats?.version ?: 0L,verifying) ?: 0L
             val cap = step.extraWaitLimit(seconds,script.recovery.mode,verifying)
             return AdaptiveWait(SystemClock.uptimeMillis(),timeout,cap,typical).also { observed = it }
         }
-        val start = SystemClock.uptimeMillis()
-        var locatedAt = 0L
-        var recorded = false
-        fun mark(status: AttemptResult) {
-            if (stats == null || recorded || sent?.interrupted == true || gate.state != State.RUNNING) return
+        private val start = SystemClock.uptimeMillis()
+        private var locatedAt = 0L
+        private var recorded = false
+        private fun mark(status: AttemptResult) {
+            val history = stats ?: return
+            if (recorded || sent?.interrupted == true || gate.state != State.RUNNING) return
             recorded = true
             val now = SystemClock.uptimeMillis()
             val found = if (locatedAt == 0L) now else locatedAt
             val verificationTime = if (sent != null) now-found else 0L
-            runCatching { stats.record(step,status,found-start,verificationTime,observed?.extraUsed(now) ?: 0L) }
+            runCatching { history.record(step,status,found-start,verificationTime,observed?.extraUsed(now) ?: 0L) }
         }
-        try {
+
+        suspend fun run(): Hit = try {
+            lookupLoop()
+        } finally {
+            sent?.reference?.recycle()
+        }
+
+        private suspend fun follow(permit: NavigationPermit) {
+            progress("确认当前位置与录制页面")
+            NavigationVision(script,store,vision).returnTo(step,permit,
+                capture={
+                    checkRunning()
+                    check(!batchGuard.manualInput) { "已手动接管" }
+                    verify(script)
+                    capture()
+                },
+                tap={ edge, nav, hit ->
+                    verify(script)
+                    gesture(script,nav,hit) {
+                        verify(script)
+                        check(!batchGuard.manualInput) { "已手动接管" }
+                        attempted=true
+                        acted=true
+                        confirmed=false
+                        unverifiedAction=true
+                        batchGuard.assisted=true
+                        event("ROUTE","${edge.from} → ${edge.to} · ${nav.text}")
+                    }
+                },
+                arrived={ edge ->
+                    attempted=false
+                    unverifiedAction=false
+                    event("RESULT","连续确认到达「${edge.to}」")
+                    progress("已返回「${edge.to}」")
+                })
+            checkRunning()
+            verify(script)
+            lines.clear()
+            progress("路径已核实 · 重新查找当前目标")
+        }
+
+        private suspend fun shiftTarget(relocation: NavigationOffset): Target {
+            // No retry reference or calibration sample, including after a user resume.
+            check(inject && result!=null)
+            val hit=relocation.confirm(capture={
+                checkRunning()
+                verify(script)
+                check(!batchGuard.assisted && !batchGuard.manualInput) { "已手动接管" }
+                capture()
+            },record={ proof ->
+                event("SHIFT",proof)
+                store.saveTrace(script,trace.toList())
+                progress(proof)
+            })
+            return Target(hit,relocation=relocation)
+        }
+
+        private suspend fun recoverPosition(last: VerifiedProgress) {
+            if (restartRequested) {
+                checkRunning()
+                restartRequested = false
+                checkNotNull(journal).consume(script,last)
+                attempt++
+                risky = true
+                lastFrame = null
+                progress("重启并核对断点 $attempt/${script.recovery.limit}")
+                checkNotNull(relaunch).invoke(script)
+            }
+            val deadline = SystemClock.uptimeMillis() + step.timeoutMs.coerceIn(3_000L,30_000L)
+            while (true) {
+                checkRunning()
+                try {
+                    last.verify(script,device,store,vision)
+                    break
+                } catch (pending: ScenePending) {
+                    if (SystemClock.uptimeMillis() >= deadline) throw pending
+                    waitWhileRunning(500)
+                }
+            }
+            checkRunning()
+            lines.clear()
+            recovering = null
+        }
+
+        private suspend fun lookupLoop(): Hit {
             while (true) {
                 awaitRunning(sent)
                 insertion = null
@@ -878,6 +975,10 @@ class Player(
                     val previous = sent
                     if (previous != null) {
                         confirm(script, matcher, step, next, requireNotNull(result), previous, window(true), progress)
+                        if (shifted!=null) {
+                            event("SHIFT","偏移后已核实完成条件 · 原脚本未改动")
+                            progress("偏移修复已验证")
+                        }
                         mark(AttemptResult.VERIFIED)
                         trial?.let { current ->
                             val clean = attempted && !previous.interrupted && gate.state == State.RUNNING &&
@@ -893,32 +994,14 @@ class Player(
                         return previous.hit
                     }
                     recovering?.let { last ->
-                        if (restartRequested) {
-                            checkRunning()
-                            restartRequested = false
-                            checkNotNull(journal).consume(script,last)
-                            attempt++
-                            risky = true
-                            lastFrame = null
-                            progress("重启并核对断点 $attempt/${script.recovery.limit}")
-                            checkNotNull(relaunch).invoke(script)
-                        }
-                        val deadline = SystemClock.uptimeMillis() + step.timeoutMs.coerceIn(3_000L,30_000L)
-                        while (true) {
-                            checkRunning()
-                            try {
-                                last.verify(script,device,store,vision)
-                                break
-                            } catch (pending: ScenePending) {
-                                if (SystemClock.uptimeMillis() >= deadline) throw pending
-                                waitWhileRunning(500)
-                            }
-                        }
-                        checkRunning()
-                        lines.clear()
-                        recovering = null
+                        recoverPosition(last)
                     }
-                    val target = locate(script, matcher, step, inject, result, window(false), progress,trial?.fix)
+                    val relocation=shifted
+                    val target = if (relocation==null) {
+                        locate(script, matcher, step, inject, result, window(false), progress,trial?.fix)
+                    } else {
+                        shiftTarget(relocation)
+                    }
                     locatedAt = SystemClock.uptimeMillis()
                     if (!inject || !target.hit.positive)
                         mark(if (target.hit.positive) AttemptResult.VERIFIED else AttemptResult.OPTIONAL)
@@ -931,6 +1014,11 @@ class Player(
                                 consequential.containsMatchIn(step.text + step.name))) unverifiedAction = true
                     }
                     gesture(script, step, target.hit) {
+                        if (relocation!=null) {
+                            verify(script)
+                            check(!batchGuard.assisted && !batchGuard.manualInput) { "已手动接管" }
+                            batchGuard.assisted=true
+                        }
                         attempted = true
                         if (result==null) missingReceipt = true
                     }
@@ -942,6 +1030,10 @@ class Player(
                     throw e
                 } catch (_: Interrupted) {
                     trial = null
+                    if (shifted!=null && !attempted) {
+                        sent=null
+                        shifted=null
+                    }
                     seconds = 0
                     recorded = true
                     sent?.iconSample = null
@@ -958,6 +1050,15 @@ class Player(
                     if (auxiliary) throw e
                     if (e !is Miss) recorded = true
                     var reason = "${step.name} · ${e.message ?: "服务已断开"}"
+                    if (shifted!=null) {
+                        val detail=if (attempted) "偏移操作已尝试，仅检查结果，不会重发" else "偏移修复已中止，未点击"
+                        event("SHIFT",detail)
+                        reason+=" · $detail"
+                        if (!attempted) {
+                            sent=null
+                            shifted=null
+                        }
+                    }
                     if (trial != null) {
                         trial = null
                         reason += " · 试用未通过，已恢复原规则"
@@ -1005,6 +1106,27 @@ class Player(
                             }
                         }
                     }
+                    // Distinguish a moved control on this page from a missing page. A trial
+                    // can replace the lookup only while the original action is still unsent.
+                    if (autoOffset && targetMiss && e.absent && !offsetUsed && !routeUsed && !missingReceipt &&
+                        inject && !attempted && result!=null && !unverifiedAction && (!acted || confirmed) &&
+                        !batchGuard.assisted && !batchGuard.manualInput && recovering==null && !trialAttempted &&
+                        corrected[step]==null && activePopup==null && !script.shared &&
+                        script.steps.getOrNull(currentStep-1)===step && script.recovery.mode==FailureMode.PAUSE &&
+                        step.offsetLabel()!=null) {
+                        val fix=try {
+                            NavigationOffset(script,step,store,vision).also { it.probe(checkNotNull(lastFrame)) }
+                        } catch (ex:CancellationException) { throw ex }
+                        catch (_:Exception) { null }
+                        if (fix!=null && gate.state==State.RUNNING) {
+                            offsetUsed=true
+                            shifted=fix
+                            recorded=true
+                            progress("检测到导航按钮偏移，正在核对两帧现场")
+                            continue
+                        }
+                        reason+=" · 未通过导航偏移核验"
+                    }
                     // A local permit can recover only a *missing* top-level goal, before its dispatch.
                     // Re-enter the normal locate loop at this exact cursor after verifying the last hop.
                     var routeError=false
@@ -1017,37 +1139,7 @@ class Player(
                         if (permit!=null) {
                             routeUsed=true
                             try {
-                                progress("确认当前位置与录制页面")
-                                NavigationVision(script,store,vision).returnTo(step,permit,
-                                    capture={
-                                        checkRunning()
-                                        check(!batchGuard.manualInput) { "已手动接管" }
-                                        verify(script)
-                                        capture()
-                                    },
-                                    tap={ edge, nav, hit ->
-                                        verify(script)
-                                        gesture(script,nav,hit) {
-                                            verify(script)
-                                            check(!batchGuard.manualInput) { "已手动接管" }
-                                            attempted=true
-                                            acted=true
-                                            confirmed=false
-                                            unverifiedAction=true
-                                            batchGuard.assisted=true
-                                            event("ROUTE","${edge.from} → ${edge.to} · ${nav.text}")
-                                        }
-                                    },
-                                    arrived={ edge ->
-                                        attempted=false
-                                        unverifiedAction=false
-                                        event("RESULT","连续确认到达「${edge.to}」")
-                                        progress("已返回「${edge.to}」")
-                                    })
-                                checkRunning()
-                                verify(script)
-                                lines.clear()
-                                progress("路径已核实 · 重新查找当前目标")
+                                follow(permit)
                                 continue
                             } catch (cancel:CancellationException) { throw cancel }
                             catch (done:Finished) { throw done }
@@ -1127,8 +1219,6 @@ class Player(
                     }
                 }
             }
-        } finally {
-            sent?.reference?.recycle()
         }
     }
 
@@ -1406,10 +1496,11 @@ class Player(
                 noteFrame(script,labels,result.region,loading,true)
                 checks.observed(SystemClock.uptimeMillis(),loading,false,true)?.let(progress)
                 val reached by lazy(LazyThreadSafetyMode.NONE) {
-                    if (step.modeChange()) matcher.find(step,bitmap,labels)?.positive == false
+                    if (sent.relocation!=null) sent.relocation.arrived(bitmap,labels)
+                    else if (step.modeChange()) matcher.find(step,bitmap,labels)?.positive == false
                     else matcher.arrived(result, bitmap, labels)
                 }
-                if (popup(script,labels,pending=true,window=window) { rule ->
+                if (sent.relocation==null && popup(script,labels,pending=true,window=window) { rule ->
                     rule.belongsToScript(inject = false, observed = { reached })
                 }) { watch.suspendRetries(); continue }
                 val now = SystemClock.uptimeMillis()

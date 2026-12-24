@@ -2,7 +2,7 @@ package com.konpaku.autoapp.data
 
 internal data class PathEntry(val time:Long,val round:Int,val step:Int,val type:String,val text:String) {
     val action get() = Kind.entries.firstOrNull { it.name==type }
-    val route get() = action!=null || type in setOf("BRANCH","SKIP","POPUP","ITERATION","ROUTE")
+    val route get() = action!=null || type in setOf("BRANCH","SKIP","POPUP","ITERATION","ROUTE","SHIFT")
     fun same(other:PathEntry) = round==other.round && step==other.step && type==other.type && text==other.text
 }
 

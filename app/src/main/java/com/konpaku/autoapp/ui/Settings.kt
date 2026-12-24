@@ -110,6 +110,8 @@ internal fun Settings(host:AutoApp,ask:()->Unit,portrait:Boolean,onPortrait:(Boo
                 }
             }
             MaskTrialSettings(host)
+            IdleOption(host,com.konpaku.autoapp.engine.AUTO_OFFSET,"超时后找回偏移的导航按钮")
+            Text("下次运行生效，仅用于默认暂停策略。任务、邮件等导航文字或带文字锚点的图标移出原框时，核对录制前后画面、页面地标与两帧现场。每个脚本最多一次，未确认结果就暂停，不修改原脚本。可在运行路径查看偏移量。",style=MaterialTheme.typography.bodySmall)
             TextButton(enabled = !host.active && host.busy.isBlank(), onClick = { confirmClear = true }) {
                 Text("清除图标校准记录")
             }
