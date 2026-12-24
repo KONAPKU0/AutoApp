@@ -12,7 +12,7 @@ Save an automatic schedule in **托管 → 定时设置**, then select **设置 
 
 AutoApp encrypts the PIN locally using Android Keystore and excludes it from script exports. The local Shizuku wake service needs the PIN during unlock. An unattended unlocked phone is accessible to others. Normal system locking applies after the task. An unconfirmed PIN attempt suspends further attempts until you reconfigure it. Turning off the schedule retains the PIN. Select **关闭并删除** to remove it.
 
-Try a wait-only script with one scheduled run before leaving the phone unattended. Avoid overlapping automation apps. If the system input recipient cannot be verified, the run stops.
+Select **测试解锁 → 确认测试**, immediately lock the phone with the power button, then wait about 20 seconds. This one-time test does not launch a game or change your schedule. Avoid overlapping automation apps. If the system input recipient cannot be verified, the run stops.
 
 ## 5.0 · Recording and background recovery
 

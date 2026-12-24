@@ -879,6 +879,61 @@ class AutoApp : Application() {
         }
     }
 
+    /** Explicit, one-shot UI test. No alarm registration, ledger writes or game queue. */
+    internal fun testScheduledUnlock() {
+        if (!uiResumed || !availableForSchedule || service != null || scheduledPin.state.value != PinState.ENABLED) {
+            notice = "请先退出其他任务并确认解锁设置"
+            return
+        }
+        task("正在测试定时解锁") {
+            val deadline = android.os.SystemClock.elapsedRealtime() + 60_000L
+            preparingAlarm = true
+            alarmCancelled = false
+            try {
+                link.refresh()
+                check(link.access == DeviceLink.Access.READY) { "请先启动并授权 Shizuku" }
+                val ticket = scheduler.ticket
+                check(ticket.rule.mode != ScheduleMode.AUTO ||
+                    ticket.due !in System.currentTimeMillis()..(System.currentTimeMillis()+90_000)) {
+                    "即将执行定时托管，请稍后测试"
+                }
+                status = "请按电源键锁屏，20 秒后测试一次"
+                beginService()
+                val testService = withTimeoutOrNull(4000) {
+                    while (service == null) delay(100)
+                    service
+                } ?: error("测试服务未启动")
+                fun valid() = preparingAlarm && !alarmCancelled && !active && game == null &&
+                    service === testService && link.access == DeviceLink.Access.READY &&
+                    android.os.SystemClock.elapsedRealtime() < deadline
+                android.util.Log.i("AutoApp.WakeTest","started")
+                repeat(20) {
+                    check(valid()) { "测试已取消" }
+                    delay(1000)
+                }
+                check(valid()) { "测试已取消" }
+                val lock = getSystemService(android.app.KeyguardManager::class.java)!!
+                check(lock.isKeyguardLocked && lock.isDeviceLocked) { "手机未进入安全锁屏，未测试 PIN" }
+                android.util.Log.i("AutoApp.WakeTest","locked")
+                status = "正在验证定时解锁"
+                testService.update()
+                unlockForSchedule(test=true,valid=::valid)
+                notice = "定时解锁测试成功，未启动游戏"
+                android.util.Log.i("AutoApp.WakeTest","verified")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                notice = if (e is IllegalStateException) e.message.orEmpty() else "测试未通过，请检查设备服务"
+                android.util.Log.i("AutoApp.WakeTest","stopped")
+            } finally {
+                preparingAlarm = false
+                status = ""
+                stopService(Intent(this@AutoApp,RunService::class.java))
+            }
+            scheduler.reportUnlockTest(notice)
+        }
+    }
+
     internal fun startScheduled(token: String?, caller: RunService, startId: Int) {
         val grant = scheduler.claim(token)
         if (grant == null || !availableForSchedule) {

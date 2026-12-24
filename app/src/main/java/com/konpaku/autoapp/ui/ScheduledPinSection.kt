@@ -62,12 +62,35 @@ internal fun ScheduledPinSection(host: AutoApp, ready: Boolean, automatic: Boole
         }
     }
     when (state) {
-        PinState.OFF -> Text("可选，仅对定时自动托管生效。",style=style)
+        PinState.OFF -> Text("可选，仅用于定时自动托管和手动确认的解锁测试。",style=style)
         PinState.BLOCKED -> Text("解锁未成功，已暂停自动解锁。请先手动核对锁屏 PIN，再重新配置。",style=style,color=colors.error)
         PinState.ENABLED -> {
             Text("PIN 已保存在本机。关闭定时任务不会删除 PIN。",style=style)
-            Text("首次测试请设置一次真实的定时自动托管，锁屏后不操作，到点查看执行记录。测试提醒不会解锁。",
-                style=style,color=colors.onSurfaceVariant)
+            val idle = ready && !saving && !editing && !host.active && host.busy.isBlank()
+            var confirming by remember(idle) { mutableStateOf(false) }
+            OutlinedButton(enabled=idle,onClick={ confirming=true }) { Text("测试解锁") }
+            if (confirming && idle) AlertDialog(
+                onDismissRequest={ confirming=false },
+                properties=DialogProperties(securePolicy=SecureFlagPolicy.SecureOn),
+                title={ Text("测试一次锁屏解锁？") },
+                text={
+                    Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+                        Text("本次只测试一次解锁，不会启动游戏或修改定时计划。")
+                        Text("确认后请立即按电源键锁屏。AutoApp 不会自动锁屏，约 20 秒后会尝试解锁。")
+                        Text("请留在手机旁，不要截屏，锁屏后请勿操作，直到测试结束。")
+                        Text("测试失败请手动解锁，可能需要重新配置 PIN。",color=colors.error)
+                    }
+                },
+                confirmButton={
+                    Button(onClick={
+                        if (confirming && !host.active && host.busy.isBlank() && store.state.value==PinState.ENABLED) {
+                            confirming=false
+                            host.testScheduledUnlock()
+                        }
+                    }) { Text("确认测试") }
+                },
+                dismissButton={ TextButton(onClick={ confirming=false }) { Text("取消") } }
+            )
         }
     }
     if (error.isNotEmpty()) Text(error,color=colors.error,style=style)
@@ -111,7 +134,7 @@ private fun PinDialog(saving: Boolean, close: () -> Unit, enable: (String) -> Un
         text={
             Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(6.dp)) {
                 val style = MaterialTheme.typography.bodySmall
-                Text("仅用于定时自动托管。PIN 在本机加密保存，执行时交给 Shizuku 解锁服务。请只在你信任的设备上启用。",style=style)
+                Text("仅用于定时自动托管和手动确认的解锁测试。PIN 在本机加密保存，执行时交给 Shizuku 解锁服务。请只在你信任的设备上启用。",style=style)
                 Text("手机解锁后旁人可能操作，任务结束后按系统设置锁屏。提交 PIN 后未能确认解锁，将暂停自动解锁，直到重新配置。",
                     style=style,color=MaterialTheme.colorScheme.error)
                 Text(if (size==0) "请输入 4 至 16 位数字" else "●".repeat(size),

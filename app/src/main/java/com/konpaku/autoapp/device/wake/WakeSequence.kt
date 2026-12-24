@@ -2,7 +2,7 @@
 package com.konpaku.autoapp.device.wake
 
 internal enum class WakeResult {
-    READY, BUSY, CANCELLED, UNSUPPORTED, SCREEN_OFF, REJECTED, NOT_CONFIGURED
+    READY, BUSY, CANCELLED, UNSUPPORTED, SCREEN_OFF, REJECTED, NOT_CONFIGURED, WINDOW_UNVERIFIED
 }
 
 internal interface LockPanel {
@@ -13,6 +13,7 @@ internal interface LockPanel {
     fun dismiss(): Boolean
     fun failedDismiss(): DismissEvent?
     fun available(): Boolean
+    fun recipientReady(): Boolean = true
     fun pressDigit(value: Int): Boolean
     fun enter(): Boolean
 }
@@ -64,6 +65,8 @@ internal class WakeSequence(
             return WakeResult.UNSUPPORTED
         fun ready() = active() && panel.displayOn() && panel.locked() && panel.needsPin() &&
             panel.failedDismiss() == null
+        if (!ready()) return WakeResult.UNSUPPORTED
+        if (!panel.recipientReady()) return WakeResult.WINDOW_UNVERIFIED
         if (!ready()) return WakeResult.UNSUPPORTED
         val digits = claim() ?: return WakeResult.NOT_CONFIGURED
         try {

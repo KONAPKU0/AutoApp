@@ -18,15 +18,21 @@ import rikka.shizuku.Shizuku
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
-/** The only caller is the locally claimed AUTO alarm, after it found work. */
-internal suspend fun AutoApp.unlockForSchedule(valid: () -> Boolean) {
+/** Called by a claimed AUTO alarm or an explicitly confirmed local test. */
+internal suspend fun AutoApp.unlockForSchedule(test:Boolean = false, valid: () -> Boolean) {
     val vault = scheduledPin
-    if (vault.state.value == PinState.OFF) return
+    if (vault.state.value == PinState.OFF) {
+        check(!test) { "未配置定时解锁" }
+        return
+    }
     val lock = getSystemService(KeyguardManager::class.java)!!
     val displays = getSystemService(DisplayManager::class.java)!!
     fun ready() = displays.getDisplay(Display.DEFAULT_DISPLAY)?.state == Display.STATE_ON &&
         !lock.isKeyguardLocked && !lock.isDeviceLocked
-    if (ready()) return
+    if (ready()) {
+        check(!test) { "手机已解锁，未测试 PIN" }
+        return
+    }
     check(vault.state.value == PinState.ENABLED) { "自动解锁已暂停，请手动解锁并重新配置 PIN" }
 
     val args = Shizuku.UserServiceArgs(ComponentName(this,ScheduledWakeDevice::class.java))
@@ -46,6 +52,7 @@ internal suspend fun AutoApp.unlockForSchedule(valid: () -> Boolean) {
     val expires = SystemClock.elapsedRealtime() + 35_000L
     val armed = AtomicReference<CharArray?>()
     val permit = object : IScheduledPermit.Stub() {
+        override fun needsPin() = live.get() && lock.isDeviceSecure && lock.isDeviceLocked
         override fun active():Boolean {
             val uid = Binder.getCallingUid()
             if (uid != 2000 && uid != 0 || !live.get() || SystemClock.elapsedRealtime() >= expires) return false
@@ -82,12 +89,14 @@ internal suspend fun AutoApp.unlockForSchedule(valid: () -> Boolean) {
         armed.get()?.fill('\u0000')
         runCatching { Shizuku.unbindUserService(args,connection,true) }
     }
+    if (test) android.util.Log.i("AutoApp.WakeTest","result=" + result.name)
     check(valid()) { "定时托管已取消或过期" }
     if (result == WakeResult.READY) {
         // Allow the system to finish the screen transition before starting the game.
         delay(500)
         if (valid() && ready()) {
             armed.get()?.let { vault.confirm(it) }
+            check(!test || armed.get()!=null) { "系统自行解锁，未使用 PIN" }
             return
         }
     }

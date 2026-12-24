@@ -73,6 +73,11 @@ internal class BatchScheduler(private val host: AutoApp) {
         } catch (_:Exception) { "未能登记测试提醒，请检查通知和系统后台设置。" }
     }
 
+    fun reportUnlockTest(result:String) {
+        probeMessage = result
+        report("定时解锁测试",result,false,46)
+    }
+
     fun receiveTest() {
         probeMessage = if(alertsAllowed) "已收到测试闹钟，已请求显示通知。" else "已收到测试闹钟，但通知已关闭。"
         report("托管提醒测试","定时接收正常，没有启动游戏。",false,45)

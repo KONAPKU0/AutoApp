@@ -1,6 +1,5 @@
 package com.konpaku.autoapp.device.wake
 
-import android.app.KeyguardManager
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.hardware.display.DisplayManager
@@ -33,12 +32,17 @@ class ScheduledWakeDevice(private val context: Context) : IScheduledWake.Stub() 
                 return WakeResult.CANCELLED.ordinal
             }
             val end = SystemClock.elapsedRealtime() + 20_000L
-            val run = WakeSequence(SystemPanel(shell),{
+            val run = WakeSequence(SystemPanel(shell,permit),{
                 SystemClock.elapsedRealtime() < end && permit.active()
             },SystemClock::elapsedRealtime,Thread::sleep)
             run.run { permit.claim() }.ordinal
-        } catch (_: Throwable) {
+        } catch (failure: Throwable) {
             // Exceptions from input services can contain event descriptions. Never log them.
+            if (BuildConfig.DEBUG) {
+                val at = failure.stackTrace.firstOrNull { it.fileName == "ScheduledWakeDevice.kt" }?.lineNumber
+                val kind = (failure.cause ?: failure).javaClass.simpleName
+                android.util.Log.i("AutoApp.WakeTest","unsupported type=$kind at=$at")
+            }
             WakeResult.UNSUPPORTED.ordinal
         } finally { Binder.restoreCallingIdentity(token) }
     }
@@ -46,9 +50,9 @@ class ScheduledWakeDevice(private val context: Context) : IScheduledWake.Stub() 
 
 /** MAA-Meow's wake/dismiss sequence. Require a system-owned recipient, even during
  * focus changes. Never fall back to untargeted input or a command-line credential. */
-private class SystemPanel(private val shell:Context) : LockPanel {
-    private val display = shell.getSystemService(DisplayManager::class.java)!!
-    private val lock = shell.getSystemService(KeyguardManager::class.java)!!
+private class SystemPanel(private val shell:Context,private val permit:IScheduledPermit) : LockPanel {
+    private val display = DisplayManager::class.java.getDeclaredConstructor(Context::class.java)
+        .apply { isAccessible = true }.newInstance(shell)
     private val window by lazy { service("window","android.view.IWindowManager") }
     private val input by lazy { service("input","android.hardware.input.IInputManager") }
     private var listener = KeyguardDismissWatcher {}
@@ -59,7 +63,8 @@ private class SystemPanel(private val shell:Context) : LockPanel {
     @Suppress("DEPRECATION")
     private val systemUi by lazy {
         shell.packageManager.getApplicationInfo("com.android.systemui",0).also {
-            check(it.flags and ApplicationInfo.FLAG_SYSTEM != 0 && it.uid in 10000 until 100000)
+            check(it.flags and ApplicationInfo.FLAG_SYSTEM != 0 &&
+                (it.uid == android.os.Process.SYSTEM_UID || it.uid in 10000 until 100000))
         }.uid
     }
 
@@ -78,12 +83,21 @@ private class SystemPanel(private val shell:Context) : LockPanel {
     }
 
     override fun displayOn() = display.getDisplay(Display.DEFAULT_DISPLAY)?.state == Display.STATE_ON
-    override fun locked() = lock.isKeyguardLocked
-    override fun needsPin() = lock.isDeviceLocked
+    // The shell context lacks the attribution expected by HyperOS KeyguardManager.
+    // Read window state through WindowManager, and account lock state in the app.
+    override fun locked() = window.first.getMethod("isKeyguardLocked").invoke(window.second) as Boolean
+    override fun needsPin() = permit.needsPin()
     override fun wakeDisplay() {
         val (api,proxy) = service("power","android.os.IPowerManager")
-        api.getMethod("wakeUp",Long::class.java,Int::class.java,String::class.java,String::class.java)
-            .invoke(proxy,SystemClock.uptimeMillis(),2,"autoapp:scheduled",shell.packageName)
+        val specific = api.methods.firstOrNull { it.name=="wakeUpWithDisplayId" && it.parameterCount==5 }
+        if (specific != null) {
+            runCatching { specific.invoke(proxy,SystemClock.uptimeMillis(),2,"autoapp:scheduled",
+                shell.packageName,Display.DEFAULT_DISPLAY) }
+        }
+        if (!displayOn()) runCatching {
+            api.getMethod("wakeUp",Long::class.java,Int::class.java,String::class.java,String::class.java)
+                .invoke(proxy,SystemClock.uptimeMillis(),2,"autoapp:scheduled",shell.packageName)
+        }
     }
 
     override fun dismiss():Boolean {
@@ -96,11 +110,22 @@ private class SystemPanel(private val shell:Context) : LockPanel {
     }
     override fun failedDismiss() = listener.consumeRetryable()
 
+    override fun recipientReady():Boolean {
+        // Resolve targeted delivery before consuming the one-use credential.
+        inject
+        val uid = systemUi
+        val process = ProcessBuilder("/system/bin/dumpsys","-t","1","window").start()
+        return try {
+            val verified = process.inputStream.bufferedReader().useLines { LockWindow.verified(it,uid) }
+            verified && process.waitFor(250,java.util.concurrent.TimeUnit.MILLISECONDS) && process.exitValue()==0
+        } finally { process.destroy() }
+    }
+
     private fun press(code:Int):Boolean {
         val recipient = systemUi
         val method = inject
-        if (!displayOn() || !locked() || !needsPin() || !lock.isDeviceSecure ||
-            listener.lastEvent != null || !available()) return false
+        if (!available() || !recipientReady() || !displayOn() || !locked() || !needsPin() ||
+            listener.lastEvent != null) return false
         val start = SystemClock.uptimeMillis()
         fun deliver(action:Int):Boolean {
             val event = KeyEvent(start,SystemClock.uptimeMillis(),action,code,0,0,
