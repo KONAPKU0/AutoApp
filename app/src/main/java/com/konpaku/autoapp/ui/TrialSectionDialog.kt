@@ -166,7 +166,7 @@ internal fun TrialSectionDialog(host: AutoApp, script: Script, initial: TrialSec
         }
     }
     if (confirm) AlertDialog(onDismissRequest = {confirm=false},title={Text("实际运行第 $start 至 $end 步？")},
-        text={Text("只运行一次，包含选中步骤的分支与循环。不计入日常完成。"+
+        text={Text("区间调试会执行所选分支和循环。每个点击步骤只点一次，不自动重试，超时暂停，不计入日常完成。"+
             if (append) "核验终点后开始录制，新步骤插入第 $end 步之后。"
             else "执行完终点会暂停，点继续即结束，不会运行后续步骤。")},
         confirmButton={ TextButton({ confirm=false;close();host.trySection(script,section,matched) }) { Text("开始") } },

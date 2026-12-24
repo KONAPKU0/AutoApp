@@ -189,6 +189,8 @@ class Player(
         private set
     @Volatile private var missedTemplate: TemplateIncident? = null
     internal var autoRepair = false
+    internal var autoOptimize = false
+    private val checkedSamples = mutableSetOf<Pair<String,Int>>()
     internal var autoOffset = false
     private var offsetUsed = false
     @Volatile private var corrected: Map<Step, TemplateCorrection> = emptyMap()
@@ -801,7 +803,10 @@ class Player(
                 val rounds = hit.reading?.rounds ?: 1
                 repeat(rounds) { iteration ->
                     if (rounds > 1) event("ITERATION", "数值循环 · 第 ${iteration+1}/$rounds 次")
-                    executeSteps(script, matcher, branch, round, index,
+                    val body = if (step.numberRule == null) branch else currentChild(script,step).let {
+                        if (hit.positive) it.yes else it.no
+                    }
+                    executeSteps(script, matcher, body, round, index,
                         completion=step.takeIf { hit.positive && it.completionGuard!=null })
                 }
             }
@@ -835,6 +840,7 @@ class Player(
         val labels: List<Label> = emptyList(),
         var iconSample: ByteArray? = null,
         val calibration: Enhancement? = null,
+        val optimized: OptimizedIcon? = null,
         val relocation: NavigationOffset? = null,
     ) {
         var clicks = 1
@@ -852,11 +858,13 @@ class Player(
         // Catch a repaired child here, below the IF / LOOP call stack. Its already executed
         // siblings, phase, round, loop cursor and parent branch are never replayed.
         if (auxiliary || trialRun) return performLookup(script,matcher,step,next,inject,progress)
+        var temporary: Step? = null
         while (true) {
             val current=scheduledVersion(script)
             val target=currentChild(current,step)
             try {
-                return performLookup(current,matcher,target,next?.let { currentChild(current,it) },inject,progress)
+                return StepLookup(current,matcher,temporary ?: target,next?.let { currentChild(current,it) },
+                    inject,progress,target).run()
             } catch (change: ChildEdit) {
                 val point=change.point
                 check(point.script === current && point.target === target && point.round==currentRound &&
@@ -864,9 +872,10 @@ class Player(
                 if (change.currentOnly) {
                     journal?.invalidate()
                     lines.clear()
-                    return performLookup(current,matcher,point.address.step(change.update),
-                        next?.let { currentChild(current,it) },inject,progress)
+                    temporary = point.address.step(change.update)
+                    continue
                 }
+                temporary = null
                 adoptRevision(current,change.update,point.address,change.resume)
                 lastFrame=null
                 lastFailure=""
@@ -886,6 +895,7 @@ class Player(
     private inner class StepLookup(
         private val script: Script, private val matcher: FrameMatcher, private val step: Step,
         private val next: Step?, private val inject: Boolean, private val progress: (String) -> Unit,
+        private val originalStep: Step = step,
     ) {
         private val result = if (step.verifyResult) step.resultMarker(next?.let(::observation)) else null
         private var receiptOverride: Outcome? = null
@@ -1063,16 +1073,27 @@ class Player(
                             progress("偏移修复已验证")
                         }
                         mark(AttemptResult.VERIFIED)
+                        val clean = attempted && !previous.interrupted && gate.state == State.RUNNING &&
+                            !batchGuard.manualInput && !batchGuard.assisted
                         trial?.let { current ->
-                            val clean = attempted && !previous.interrupted && gate.state == State.RUNNING &&
-                                !batchGuard.manualInput && !batchGuard.assisted
                             if (clean && current.confirmed(store)) progress("已验证修复结果 · 可在设置撤销")
                             else progress("未保留试用蒙版，已恢复原规则")
                         }
-                        previous.iconSample?.let { sample ->
+                        previous.optimized?.let { optimized ->
+                            if (clean && previous.iconSample != null && optimized.confirm(store)) progress("已验证自动优化 · 可在设置中撤销")
+                            else progress("未保留优化蒙版，已恢复原规则")
+                        }
+                        previous.iconSample?.takeIf { clean }?.let { sample ->
                             // A failed save must never result in dispatching this tap a second time.
-                            runCatching { store.rememberIcon(script, step, sample, previous.calibration) }
-                                .onSuccess { if (previous.calibration != null) progress("已验证并保存图标蒙版") }
+                            val learn = autoOptimize && step.eligibleForOptimization()
+                            runCatching {
+                                val added = store.rememberIcon(script,step,sample,previous.calibration,distinctOnly=learn)
+                                val first = learn && checkedSamples.add(script.id to currentStep)
+                                if (learn && (added || first) && previous.optimized == null &&
+                                    store.optimizeSuccessfulIcon(script,currentStep-1,step,vision,stats?.version ?: 0L))
+                                    progress("已筛选图标蒙版 · 原规则未命中时将复核")
+                                else if (previous.calibration != null) progress("已验证并保存图标蒙版")
+                            }
                         }
                         return previous.hit
                     }
@@ -1323,11 +1344,11 @@ class Player(
                         if (!routeError && e is Miss && !debugging && !trialRun && !auxiliary && attempted &&
                             sent != null && shifted == null && recovering == null && result != null) {
                             val source = scheduledVersion(script)
-                            receipt = ReceiptPoint.at(source,currentChild(source,step),currentStep-1,receiptOverride ?: result)
+                            receipt = ReceiptPoint.at(source,currentChild(source,originalStep),currentStep-1,receiptOverride ?: result)
                         }
                         if (!routeError && targetMiss && !debugging && corrected[step] == null && recovering==null)
-                            insertion = InsertionPoint.at(script,step,currentStep-1,currentRound,attempted)
-                                ?: InsertionPoint.child(script,step,currentStep-1,currentRound,attempted,lastFrame)
+                            insertion = InsertionPoint.at(script,originalStep,currentStep-1,currentRound,attempted)
+                                ?: InsertionPoint.child(script,originalStep,currentStep-1,currentRound,attempted,lastFrame)
                         if (cursor == null && !routeError && targetMiss && !debugging && inject && corrected[step] == null)
                             missedTemplate = TemplateIncident.at(script, currentStep-1, step, attempted, failureImage, reason)
                         if (!debugging) runCatching { store.recordResult(script, "已暂停 · $reason") }
@@ -1377,12 +1398,20 @@ class Player(
         val checkingTask=parent!=null || step.completionGuard!=null
         val scriptedPackage = script.game.pkg.takeIf { matcher.scripted }
         val repair = automatic ?: corrected[step]?.takeIf { cursor == null && it.incident.script === script && inject && !auxiliary }
-        val collectIcon = cursor == null && repair == null && adaptIcons && inject && result != null && !auxiliary && !trialRun &&
+        val collectIcon = cursor == null && (step.clicks == null || step.clicks.mode == ClickMode.ONCE) &&
+            repair == null && adaptIcons && inject && result != null && !auxiliary && !trialRun &&
             !debugging && step.canCollectIcon()
         // For opted-in local icons keep collecting verified samples, but don't let the
         // generic live calibrator bypass a veto or a revoked sidecar before the timeout.
-        val calibration = if (collectIcon && step.imageGroup == null && !(autoRepair && step.localIcon()))
-            IconCalibration(script, step, store, vision) else null
+        val optimizedMode = collectIcon && autoOptimize && step.eligibleForOptimization()
+        val optimized = if (optimizedMode && !batchGuard.manualInput && !batchGuard.assisted)
+            store.optimizedIcon(script,currentStep-1,step,book(script,step)?.version ?: 0L) else null
+        val calibration = when {
+            optimizedMode -> optimized?.let { IconCalibration(script,step,store,vision,it.mask) }
+            collectIcon && step.imageGroup == null && !(autoRepair && step.localIcon()) ->
+                IconCalibration(script,step,store,vision)
+            else -> null
+        }
         var absent = false
         var sawTarget = false
         var endMessage = ""
@@ -1590,6 +1619,15 @@ class Player(
                             checkRunning()
                             verify(script)
                             if (!window.dispatchAllowed(SystemClock.uptimeMillis())) break
+                            if (repaired != null && optimized != null) {
+                                if (batchGuard.manualInput || batchGuard.assisted || sample == null) continue
+                                val pending = optimized.reserve(store) ?: continue
+                                progress("优化蒙版通过现场复核，等待点击结果")
+                                checkRunning()
+                                verify(script)
+                                if (!window.dispatchAllowed(SystemClock.uptimeMillis())) break
+                                return Target(hit,iconSample=sample,optimized=pending)
+                            }
                             if (repaired != null) progress("已在新画面复核图标蒙版，等待点击结果")
                             if (step.clicks != null && !debugging && !auxiliary) {
                                 if (step.clicks.mode == ClickMode.RETRY && result != null)
@@ -1691,7 +1729,7 @@ class Player(
                     }
                     if (arrived) sent.reachedOnce = true
                     val plan = step.clicks
-                    if (plan != null && !sent.reachedOnce && plan.needsResult && !sent.interrupted &&
+                    if (plan != null && sent.optimized == null && !sent.reachedOnce && plan.needsResult && !sent.interrupted &&
                         sent.relocation == null && !debugging && !auxiliary && window.dispatchAllowed(now) &&
                         plan.canRepeat(sent.clicks,now-sent.clickedAt,
                             sent.reference?.let { matcher.samePage(it,bitmap,sent.hit) } == true, true)) {

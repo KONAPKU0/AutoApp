@@ -17,6 +17,11 @@ internal data class MaskTrialRecord(
     val successes: Int = 0,
     val mask: Enhancement? = null,
     val revoked: Boolean = false,
+    val optimized: Boolean = false,
+    val sampleCount: Int = 0,
+    val negatives: Int = 0,
+    val baseline: Int = 0,
+    val improved: Int = 0,
 )
 
 internal fun Enhancement.isTrialMask(): Boolean = weighted && mask.isNotEmpty() &&
@@ -49,7 +54,9 @@ internal fun Store.maskTrialKey(script: Script, index: Int, version: Long): Stri
     hash.update(Json.encodeToString(script.game).toByteArray())
     hash.update(Json.encodeToString(step).toByteArray())
     val buffer = ByteArray(16 * 1024)
-    for (name in listOf(step.image, step.before, step.after, step.outcome?.image.orEmpty()).filter { it.isNotBlank() }) {
+    val names = listOf(step.image, step.before, step.after, step.outcome?.image.orEmpty()) +
+        step.imageGroup?.negative.orEmpty()
+    for (name in names.filter { it.isNotBlank() }) {
         val file = file(script,name)
         require(file.isFile && file.length() in 1..12L*1024*1024)
         hash.update("|${file.length()}|".toByteArray())
@@ -73,8 +80,9 @@ internal fun Store.reserveMaskTrial(
     val entry = rows.singleOrNull { it.index == index && it.key == key }
     if (previous != entry || entry != null && (entry.revoked || entry.mask?.isTrialMask() != true))
         return@synchronized null
-    val pending = MaskTrialRecord(index,key,script.steps[index].name.take(80),UUID.randomUUID().toString(),
-        successes = entry?.successes ?: 0)
+    val token = UUID.randomUUID().toString()
+    val pending = entry?.copy(token=token, mask=null) ?:
+        MaskTrialRecord(index,key,script.steps[index].name.take(80),token)
     writeTrials(script,rows.filterNot { it.index == index } + pending)
     pending
 }
@@ -88,6 +96,21 @@ internal fun Store.confirmMaskTrial(script: Script, pending: MaskTrialRecord, ma
         writeTrials(script,rows - pending + verified)
         true
     }
+
+/** Prepare a local candidate, never replacing a user veto, an in-flight action or a prior live trial. */
+internal fun Store.prepareOptimization(
+    script: Script, index: Int, key: String, mask: Enhancement, samples: Int, negatives: Int,
+    baseline: Int, improved: Int,
+): Boolean = synchronized(this) {
+    val rows = maskTrials(script)
+    if (rows.any { it.index == index && it.key == key } || !mask.isTrialMask() ||
+        samples !in 3..5 || negatives < 1 || baseline !in 0..100 || improved !in 92..100 ||
+        improved <= baseline) return@synchronized false
+    val candidate = MaskTrialRecord(index,key,script.steps[index].name.take(80),UUID.randomUUID().toString(),
+        mask=mask, optimized=true, sampleCount=samples, negatives=negatives, baseline=baseline, improved=improved)
+    writeTrials(script,rows.filterNot { it.index == index } + candidate)
+    true
+}
 
 /** Undo never restores a failed mask. Re-enable only permits an entirely new trial. */
 internal fun Store.changeMaskTrial(script: Script, expected: MaskTrialRecord): Boolean = synchronized(this) {

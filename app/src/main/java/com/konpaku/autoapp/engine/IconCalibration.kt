@@ -144,6 +144,7 @@ internal fun sameIconPage(before: Bitmap, frame: Bitmap, exclude: Region): Boole
 /** Lifetime is a single lookup. Only the first missed observation is retained in memory. */
 internal class IconCalibration(
     private val script: Script, private val step: Step, private val store: Store, private val vision: Vision,
+    private val prepared: Enhancement? = null,
 ) {
     private var prior: ByteArray? = null
     private var attempts = 0
@@ -159,7 +160,8 @@ internal class IconCalibration(
     }
 
     fun propose(frame: Bitmap, bytes: ByteArray, labels: List<Label>): Step? {
-        if (!step.canCalibrateIcon() || !safeIconPage(labels, step.x, step.y)) return null
+        if (prepared == null && !step.canCalibrateIcon() || prepared != null && !step.eligibleForOptimization() ||
+            !safeIconPage(labels, step.x, step.y)) return null
         val old = prior
         prior = bytes
         if (old == null || attempts >= 2) return null
@@ -198,8 +200,11 @@ internal class IconCalibration(
                     }
                     return true
                 }
-                val saved = candidate ?: remembered
+                // An opted-in optimization may only use the exact mask validated offline.
+                // It cannot generate a different mask from the current live scene.
+                val saved = prepared ?: candidate ?: remembered
                 val profile = if (saved != null && fits(saved)) saved else {
+                    if (prepared != null) return null
                     for (file in store.iconSamples(script, step)) {
                         val sample = BitmapFactory.decodeFile(file.path) ?: continue
                         if (sameIconPage(before, sample, box)) samples += sample else sample.recycle()

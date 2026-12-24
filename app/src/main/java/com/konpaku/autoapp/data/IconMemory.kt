@@ -62,6 +62,12 @@ internal fun representativeIcons(samples: List<IntArray>): List<Int> {
     return keep
 }
 
+/** Reject near-duplicates before rotating the holdout or rerunning optimization. */
+internal fun newBackground(sample: IntArray, existing: List<IntArray>) =
+    sample.isNotEmpty() && existing.none { prior ->
+        prior.size == sample.size && sample.indices.sumOf { kotlin.math.abs(sample[it]-prior[it]) } < sample.size * 5
+    }
+
 private fun signature(bytes: ByteArray, box: Region): IntArray? {
     val bitmap = android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.size) ?: return null
     return try {
@@ -76,16 +82,19 @@ private fun signature(bytes: ByteArray, box: Region): IntArray? {
     } finally { bitmap.recycle() }
 }
 
-internal fun Store.rememberIcon(script: Script, step: Step, sample: ByteArray, learned: Enhancement?) {
-    if (sample.isEmpty() || sample.size > MAX_BYTES || step.image.isBlank() || step.enhance.autoMaskDisabled) return
+internal fun Store.rememberIcon(
+    script: Script, step: Step, sample: ByteArray, learned: Enhancement?, distinctOnly: Boolean = false,
+): Boolean {
+    if (sample.isEmpty() || sample.size > MAX_BYTES || step.image.isBlank() || step.enhance.autoMaskDisabled) return false
     val folder = iconDirectory(script)
     val key = iconKey(script, step)
     val existing = iconSamples(script,step)
     val keep = runCatching {
         val box = requireNotNull(step.templateBox)
         val signatures = (listOf(sample) + existing.map { it.readBytes() }).map { requireNotNull(signature(it,box)) }
+        if (distinctOnly && !newBackground(signatures.first(),signatures.drop(1))) return false
         representativeIcons(signatures).drop(1).map { existing[it-1] }
-    }.getOrElse { existing.take(1) }
+    }.getOrElse { if (distinctOnly) return false else existing.take(1) }
     val target = (0..2).map { File(folder,"$key-$it.jpg") }.first { it !in keep }
     writeIcon(script, target.name, sample)
     val last = keep.maxOfOrNull { it.lastModified() } ?: 0L
@@ -102,6 +111,7 @@ internal fun Store.rememberIcon(script: Script, step: Step, sample: ByteArray, l
         bytes += file.length()
         if (index >= MAX_FILES || bytes > MAX_BYTES) file.delete()
     }
+    return true
 }
 
 internal fun Store.clearIconMemory(script: Script) {

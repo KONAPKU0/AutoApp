@@ -37,7 +37,10 @@ internal fun safeTrialLabels(labels: List<Label>, step: Step): Boolean {
 /** The post-action recording is a negative only if it proves the configured destination.
  * Reject still-visible icons, close calls, ambiguous appearances and an unchanged core. */
 internal fun TemplateCorrection.rejectsDestination(store: Store, vision: Vision): Boolean {
-    val script = incident.script
+    return rejectsDestination(incident.script,incident.step,revised,store,vision)
+}
+
+internal fun rejectsDestination(script: Script, old: Step, revised: Step, store: Store, vision: Vision): Boolean {
     val matcher = FrameMatcher(script,store,vision)
     val after = BitmapFactory.decodeFile(store.file(script,revised.after).path) ?: return false
     try {
@@ -47,7 +50,7 @@ internal fun TemplateCorrection.rejectsDestination(store: Store, vision: Vision)
         val icon = BitmapFactory.decodeFile(store.file(script,revised.image).path) ?: return false
         try {
             val roi = requireNotNull(revised.region).let { Rect(it.left,it.top,it.right,it.bottom) }
-            for (candidate in listOf(incident.step,revised)) {
+            for (candidate in listOf(old,revised)) {
                 if (!vision.disprovesIcon(after,icon,roi,candidate.enhance,candidate.threshold)) return false
             }
         } finally { icon.recycle() }
@@ -96,7 +99,7 @@ internal suspend fun TemplateIncident.beginMaskTrial(
         val key = store.maskTrialKey(script,index,version)
         val prior = store.maskTrials(script).singleOrNull { it.index == index && it.key == key }
         val lease = if (prior != null) {
-            if (prior.mask == null || prior.revoked) return null
+            if (prior.optimized || prior.mask == null || prior.revoked) return null
             store.reserveMaskTrial(script,index,key,prior) ?: return null
         } else null
         val fix = trustedRepair(device,store,vision,prior?.mask)

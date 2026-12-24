@@ -9,6 +9,7 @@ import kotlin.math.abs
 
 internal data class IconHistory(
     val message: String, val suggestion: Enhancement? = null, val comparison: List<String> = emptyList(),
+    val baseline: Int = 0, val improved: Int = 0,
 )
 
 private fun Float.percent() = if (isFinite()) "${(this * 100).toInt()}%" else "无法验证"
@@ -110,6 +111,7 @@ internal fun checkIconHistory(script: Script, step: Step, store: Store, vision: 
             return reject("未确认背景持续变化")
         if (!improvesHistory(old,scores,trials[winner].negatives,step.threshold)) return reject("独立验证后没有可靠改善")
         return IconHistory("推荐 ${profile.method} · 原图与 ${files.size} 张样本均命中，最新一次独立验证 · 反例 ${negatives.size} 张\n" +
-            "最低匹配分 ${old.min().percent()} → ${scores.min().percent()} · 保存步骤后生效",profile.settings,comparison)
+            "最低匹配分 ${old.min().percent()} → ${scores.min().percent()} · 保存步骤后生效",profile.settings,comparison,
+            (old.min()*100).toInt(),(scores.min()*100).toInt())
     } finally { loaded.forEach { it.recycle() } }
 }

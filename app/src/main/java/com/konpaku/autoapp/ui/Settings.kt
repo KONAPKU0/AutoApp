@@ -105,6 +105,8 @@ internal fun Settings(host:AutoApp,ask:()->Unit,portrait:Boolean,onPortrait:(Boo
                 AssistSwitch("回放时校准图标", options.adaptIcons) { change(options.copy(adaptIcons = it)) }
                 Text("确认点击结果后，本机保留每个图标最多三张不同背景的样本。手绘蒙版不会被替换。", style = MaterialTheme.typography.bodySmall)
                 if (options.adaptIcons) {
+                    IdleOption(host,com.konpaku.autoapp.engine.AUTO_OPTIMIZE_ICONS,"成功后自动优化图标")
+                    Text("下次运行生效。普通图片点击积累三张不同背景的成功样本后，自动比较蒙版，核对最新样本和完成页反例。先用原规则，未命中时再复核优化方案。中断或结果未通过会撤回方案，不改脚本。",style=MaterialTheme.typography.bodySmall)
                     IdleOption(host,com.konpaku.autoapp.engine.AUTO_REPAIR,"超时后试用已验证蒙版")
                     Text("普通小图标超时后，核对至少两张成功样本、录制的完成页反例和两帧现场。只点一次，结果通过才在本机记住。下次复核失败即回退，不修改脚本。",style=MaterialTheme.typography.bodySmall)
                 }

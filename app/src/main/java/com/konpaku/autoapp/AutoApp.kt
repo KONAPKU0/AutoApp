@@ -1488,6 +1488,7 @@ class AutoApp : Application() {
             })
         p.batchGuard.managed = managed
         p.autoRepair = displayPrefs.getBoolean(com.konpaku.autoapp.engine.AUTO_REPAIR,false)
+        p.autoOptimize = displayPrefs.getBoolean(com.konpaku.autoapp.engine.AUTO_OPTIMIZE_ICONS,false)
         p.autoOffset = displayPrefs.getBoolean(com.konpaku.autoapp.engine.AUTO_OFFSET,false)
         if (managed && run != null) {
             p.batchGuard.currentGameDay = { ledger.dateFor(run.plan.game) == run.date }
