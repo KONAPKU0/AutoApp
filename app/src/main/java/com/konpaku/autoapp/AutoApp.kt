@@ -14,6 +14,7 @@ import com.konpaku.autoapp.engine.DebugPoint
 import com.konpaku.autoapp.engine.RepairSession
 import com.konpaku.autoapp.engine.TemplateCorrection
 import com.konpaku.autoapp.engine.InsertionPoint
+import com.konpaku.autoapp.engine.ReceiptPoint
 import com.konpaku.autoapp.engine.LiveNotice
 import com.konpaku.autoapp.engine.LiveNoticeLearning
 import com.konpaku.autoapp.engine.ProgressJournal
@@ -92,6 +93,9 @@ class AutoApp : Application() {
     var recorder by mutableStateOf<Recorder?>(null)
     private var supplement by mutableStateOf<InsertionPoint?>(null)
     internal val inserting get() = supplement != null
+    internal val recordingPoint get() = supplement
+    internal val canReviseReceipt get() = player?.receiptPoint?.takeIf { paused && !switching && busy.isBlank() &&
+        recorder == null && it.script === inProgress && repairs.baseline(it.script) == it.script }
     internal val canInsert get() = player?.insertionPoint?.takeIf { paused && !switching && busy.isBlank() &&
         recorder == null && it.script === inProgress && repairs.baseline(it.script) == it.script }
     var player by mutableStateOf<Player?>(null)
@@ -629,7 +633,7 @@ class AutoApp : Application() {
     }
 
     internal fun recordMissing(point: InsertionPoint) {
-        if (point.nested || canInsert !== point) return
+        if (canInsert !== point) return
         val remote = link.device ?: return
         val display = displayId
         task("准备现场补录") {
@@ -715,6 +719,7 @@ class AutoApp : Application() {
 
     internal fun finishSupplement(
         optional: Boolean, saveOnly: Boolean = false, asNotice: ((LiveNotice) -> Unit)? = null,
+        keep: Boolean = true,
     ) {
         val point = supplement ?: return
         val r = recorder ?: return
@@ -757,25 +762,39 @@ class AutoApp : Application() {
                 withContext(Dispatchers.IO) { store.save(raw) }
                 status = "补录已独立保存 · 原任务仍暂停"
                 if (saveOnly) return@task
-                val updated = withContext(Dispatchers.IO) {
-                    val analyzed = Analyzer(vision, store, assistant.options.mask).analyze(raw,r.iconSamples)
-                    point.prepare(analyzed,optional,store,vision,remote)
-                }
-                check(current()) { "暂停位置已变化" }
-                withContext(Dispatchers.IO) {
-                    synchronized(store) {
-                        check(store.scripts().singleOrNull { it.id == source.id } == source) { "原脚本已变更" }
-                        store.save(updated)
+                if (!keep) {
+                    // The player is still suspended in its original lookup. Nothing has to
+                    // be inserted or replayed for a one-off demonstration.
+                    withContext(Dispatchers.IO) {
+                        verifyNext(point.block,point.address.index,remote,store,vision)
+                        check(store.scripts().singleOrNull { it.id == source.id } == source && current()) {
+                            "原脚本或暂停位置已改变"
+                        }
+                        store.delete(raw)
                     }
-                    runCatching { store.delete(raw) }
+                    check(current()) { "暂停位置已变化" }
+                    notice = "已核对当前目标，本轮继续，原脚本未修改"
+                } else {
+                    val updated = withContext(Dispatchers.IO) {
+                        val analyzed = Analyzer(vision, store, assistant.options.mask).analyze(raw,r.iconSamples)
+                        point.prepare(analyzed,optional,store,vision,remote)
+                    }
+                    check(current()) { "暂停位置已变化" }
+                    withContext(Dispatchers.IO) {
+                        synchronized(store) {
+                            check(store.scripts().singleOrNull { it.id == source.id } == source) { "原脚本已变更" }
+                            store.save(updated)
+                        }
+                        runCatching { store.delete(raw) }
+                    }
+                    session.saved(source, updated)
+                    edits.record(source,updated)
+                    if (editing?.id == source.id) editing = updated
+                    check(current()) { "已保存补录，任务已结束" }
+                    p.applyInsertion(point,updated)
+                    inProgress = updated
+                    notice = "已插入 ${raw.steps.size} 步，本轮不重复刚才的操作"
                 }
-                session.saved(source, updated)
-                edits.record(source,updated)
-                if (editing?.id == source.id) editing = updated
-                check(current()) { "已保存补录，任务已结束" }
-                p.applyInsertion(point,updated)
-                inProgress = updated
-                notice = "已插入 ${raw.steps.size} 步，本轮不重复刚才的操作"
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 if (p === player) status = status + " · " + (e.message ?: "补录未能合并")
@@ -1342,8 +1361,47 @@ class AutoApp : Application() {
                 refresh()
             }
             check(current()) { "暂停位置变化，已取消续跑" }
-            p.useRepairedTarget(point,update)
-            inProgress = update
+            p.useRepairedTarget(point,update,keep)
+            if (keep) inProgress = update
+        } finally {
+            busy = ""
+            savingDebugEdit = false
+        }
+        togglePause()
+    }
+
+    internal suspend fun repairReceipt(point: ReceiptPoint, result: Outcome, keep: Boolean) {
+        val p = checkNotNull(player)
+        val session = repairs
+        val source = point.script
+        val remote = checkNotNull(link.device) { "设备已断开" }
+        val display = displayId
+        fun active() = !cancelBatch && !switching && paused && p === player && p.receiptPoint === point &&
+            inProgress === source && session === repairs && remote === link.device && display > 0 && displayId == display
+        check(!savingDebugEdit && canReviseReceipt === point && active()) { "暂停位置已改变" }
+        val update = point.withMarker(result)
+        savingDebugEdit = true
+        busy = "检查完成条件，不会再次点击"
+        try {
+            cancelTouch()
+            withContext(input) { /* Await queued preview touches. */ }
+            withContext(Dispatchers.IO) { point.verify(result,remote,store,vision) }
+            check(active()) { "现场已变化，请重新核对" }
+            withContext(NonCancellable + Dispatchers.IO) {
+                synchronized(store) {
+                    check(store.scripts().singleOrNull { it.id == source.id } == source && active()) { "脚本或设备已变化" }
+                    if (keep) store.save(update)
+                }
+            }
+            if (keep) {
+                session.saved(source,update)
+                edits.record(source,update)
+                if (editing?.id == source.id) editing = update
+                refresh()
+            }
+            check(active()) { "暂停位置已变化，未继续执行" }
+            p.reviseReceipt(point,result,update.takeIf { keep })
+            if (keep) inProgress = update
         } finally {
             busy = ""
             savingDebugEdit = false

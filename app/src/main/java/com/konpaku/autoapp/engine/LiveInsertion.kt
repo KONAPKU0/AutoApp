@@ -27,7 +27,7 @@ internal class InsertionPoint private constructor(
             return InsertionPoint(script,index,round)
         }
 
-        /** A child is repair-only. An identity shared by different paths is never guessed. */
+        /** Only ordinary, uniquely located IF/LOOP children can be changed in place. */
         fun child(script:Script,step:Step,index:Int,round:Int,dispatched:Boolean,scene:ByteArray?):InsertionPoint? {
             if (dispatched || scene==null || scene.isEmpty() || !step.safeDestination() ||
                 step.sharedGroup!=null || step.kind.isTap() && (!step.verifyResult || step.outcome==null)) return null
@@ -37,7 +37,7 @@ internal class InsertionPoint private constructor(
             while (owner!=null) {
                 val container=owner.step(script)
                 if (!container.enabled || container.sharedGroup!=null || container.pageRoutes.isNotEmpty() ||
-                    container.demonstratedWidth!=0 || container.kind !in setOf(Kind.IF,Kind.LOOP)) return null
+                    container.demonstratedWidth!=0 || container.completionGuard!=null || container.kind !in setOf(Kind.IF,Kind.LOOP)) return null
                 owner=owner.parent
             }
             return InsertionPoint(script,index,round,address,scene)
@@ -46,7 +46,6 @@ internal class InsertionPoint private constructor(
 
     /** Optional blocks skip only when their own first target is absent. No skip after a gesture. */
     fun plan(capture: Script, optional: Boolean): Script {
-        require(!nested) { "子步骤仅支持修复目标，补录请停止后编辑" }
         require(capture.game == script.game && capture.steps.size in 1..999)
         val items = capture.steps.mapIndexed { i, part ->
             require(part.safeDestination() && part.kind.isTap() && part.before.isNotBlank() &&
@@ -104,16 +103,14 @@ internal suspend fun InsertionPoint.prepare(
     val selected = plan(capture,optional)
     val inferred = capture.steps.last().outcome == null
     validateInsertion(selected,script,inferred,store,vision)
-    verifyNext(script,index,remote,store,vision,selected.steps.last().outcome,
+    val slot = address.index
+    verifyNext(block,slot,remote,store,vision,selected.steps.last().outcome,
         previousSource = if (inferred) script else capture)
-    val merged = store.splice(script,index,0,capture)
-    val end = index + capture.steps.size
-    val inserted = plan(merged.copy(steps=merged.steps.subList(index,end)),optional)
-    val update = merged.copy(steps=merged.steps.take(index) + inserted.steps + merged.steps.drop(end))
-    check(update.steps.drop(end) == script.steps.drop(index)) { "目标位置变化，无法合并" }
-    check(update.steps.count { it.lostJump } <= script.steps.count { it.lostJump }) { "补录会改变跳转目标" }
-    checkScript(update,1,null)
-    return update
+    // Splice into a temporary empty block only to import the referenced assets.
+    // Timeout destinations are remapped once, by mergeInserted on the actual branch.
+    val imported = store.splice(block.copy(steps=emptyList()),0,0,capture)
+    val inserted = plan(imported,optional)
+    return mergeInserted(inserted.steps)
 }
 
 /** Recorded taps must match their own screenshots. Verify that their result was not already present. */

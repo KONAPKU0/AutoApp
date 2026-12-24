@@ -108,6 +108,13 @@ private fun PreviewControls(host: AutoApp, onRotate:(Boolean)->Unit) {
     val paused = host.paused
     val recording = host.recorder != null
     var flagged by remember(host.recorder,host.steps) { mutableStateOf("") }
+    val receipt = host.canReviseReceipt
+    var checking by remember(paused) { mutableStateOf<com.konpaku.autoapp.engine.ReceiptPoint?>(null) }
+    checking?.let { point ->
+        if (paused && host.inProgress === point.script && host.player?.receiptPoint === point) {
+            ReceiptEditor(host,point) { checking = null }
+        }
+    }
     val insertion = host.canInsert
     var liveEdit by remember(paused) { mutableStateOf<com.konpaku.autoapp.engine.InsertionPoint?>(null) }
     var keepEdit by remember(paused) { mutableStateOf(false) }
@@ -128,17 +135,24 @@ private fun PreviewControls(host: AutoApp, onRotate:(Boolean)->Unit) {
     }
     if (finish && host.inserting) {
         var optional by remember { mutableStateOf(true) }
+        var keep by remember { mutableStateOf(true) }
         AlertDialog(
             onDismissRequest = { finish = false },
-            title = { Text("把补录插入暂停步骤之前？") },
+            title = { Text("结束现场补录") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
-                    Text("请先回到原步骤的目标画面。合并后本轮不会重放刚才的操作，后续轮次会使用新步骤。核对失败时补录独立保存。")
+                    host.recordingPoint?.let { Text(it.address.label(it.script) + " · " + it.target.name) }
+                    Text("请先回到原步骤的目标画面。本轮不会重放刚示范的操作，核对失败时补录独立保存。")
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(keep, onCheckedChange = { keep = it })
+                        Text("插入当前步骤之前，保存到脚本并用于以后各轮")
+                    }
+                    if (!keep) Text("仅本轮使用，继续后不改动原脚本。")
+                    if (keep) Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(optional, onCheckedChange = { optional = it })
                         Text("以后等 3 秒仍未出现首个目标，就跳过这段补录")
                     }
-                    if (host.steps == 1) {
+                    if (host.steps == 1 && host.recordingPoint?.nested == false) {
                         HorizontalDivider()
                         Text("只关闭了一次临时公告？可单独核对这次示范。不会插入原脚本，也不会自动继续。",style=MaterialTheme.typography.bodySmall)
                         OutlinedButton(onClick = {
@@ -149,7 +163,7 @@ private fun PreviewControls(host: AutoApp, onRotate:(Boolean)->Unit) {
                 }
             },
             confirmButton = {
-                Button({ finish = false; host.finishSupplement(optional) }) { Text("核对并继续") }
+                Button({ finish = false; host.finishSupplement(optional,keep=keep) }) { Text("核对并继续") }
             },
             dismissButton = {
                 TextButton({ finish = false; host.finishSupplement(false,saveOnly=true) }) { Text("仅另存，保持暂停") }
@@ -204,9 +218,10 @@ private fun PreviewControls(host: AutoApp, onRotate:(Boolean)->Unit) {
                         })
                     }
                     Control(if(paused) "继续" else "暂停", { host.togglePause(); expanded = !paused })
+                    if (receipt != null) Control("修改完成条件",{ checking = receipt })
                     if (insertion != null) {
                         Control("修复",{ liveEdit=insertion })
-                        if (!insertion.nested) Control("补录 / 关窗",{ host.recordMissing(insertion); expanded=false })
+                        Control(if (insertion.nested) "补录" else "补录 / 关窗",{ host.recordMissing(insertion); expanded=false })
                     }
                     if (host.inserting) Control("结束补录",{ finish = true },true)
                     else Control(if(recording) "结束录制" else "停止",host::stopAction,true)

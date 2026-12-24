@@ -53,7 +53,7 @@ class InsertionPointTest {
         val update=point.retarget(step.copy(text="INBOX"))
         assertEquals("INBOX",update.steps.single().no.single().yes.last().text)
         assertEquals(step.outcome,point.address.step(update).outcome)
-        assertTrue(runCatching { point.plan(clip,false) }.isFailure)
+        assertEquals("MAIL", point.plan(clip,false).steps.single().outcome?.text)
         assertTrue(runCatching { point.retarget(step.copy(outcome=null)) }.isFailure)
         assertNull(InsertionPoint.child(source,step,0,1,true,scene))
         assertNull(InsertionPoint.child(source,step,0,1,false,null))

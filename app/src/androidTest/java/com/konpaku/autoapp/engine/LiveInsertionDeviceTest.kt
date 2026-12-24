@@ -105,6 +105,56 @@ class LiveInsertionDeviceTest {
         }
     }
 
+    @Test fun nestedInsertionSkipsJustTheDemonstratedIteration() = runBlocking {
+        withTimeout(40_000) {
+            val target = wait.copy(timeoutMs = 2_000)
+            val loop = Step("普通循环",Kind.LOOP,count = 2,yes = listOf(target))
+            val source = Script(game,"补录",listOf(loop))
+            val clip = Script(game,"新增",listOf(close))
+            store.save(source)
+            store.snapshot(clip,close.before,modal)
+            store.save(clip)
+            screen.bytes = modal
+            val paused = CompletableDeferred<String>()
+            val player = Player(screen,app.vision,store,onPause = { check(paused.complete(it)) { it } },
+                onProgress = { _,_,name -> if (name == close.name) screen.bytes = modal })
+            val run = async { player.play(source) }
+            val reason = paused.await()
+            val point = checkNotNull(player.insertionPoint) { reason }
+            assertTrue(point.nested)
+            screen.bytes = home
+            val update = point.prepare(clip,false,store,app.vision,screen)
+            player.applyInsertion(point,update)
+            player.resume()
+            assertEquals("已完成 1 轮",run.await())
+            assertEquals(1,screen.down)
+        }
+    }
+
+    @Test fun changingResultAfterTimeoutNeverSendsTheTapAgain() = runBlocking {
+        withTimeout(40_000) {
+            val tap = close.copy(outcome = Outcome("MISSING"), timeoutMs = 2_500, allowRetry = false)
+            val source = Script(game,"修复",listOf(tap))
+            store.snapshot(source,tap.before,modal)
+            store.save(source)
+            screen.bytes = modal
+            val paused = CompletableDeferred<String>()
+            val player = Player(screen,app.vision,store,onPause = { check(paused.complete(it)) { it } })
+            val run = async { player.play(source) }
+            val reason = paused.await()
+            val point = checkNotNull(player.receiptPoint) { reason }
+            assertEquals(1,screen.down)
+            assertNull(player.insertionPoint)
+            val marker = Outcome("HOME")
+            point.verify(marker,screen,store,app.vision)
+            player.reviseReceipt(point,marker,null)
+            player.resume()
+            assertEquals("已完成 1 轮",run.await())
+            assertEquals(1,screen.down)
+            assertEquals(source,store.scripts().single())
+        }
+    }
+
     @Test fun nestedRepairChecksPausedPageAndKeepsLoopPosition() = runBlocking {
         withTimeout(40_000) {
             val missing=mail.copy(text="OLD",timeoutMs=2500)

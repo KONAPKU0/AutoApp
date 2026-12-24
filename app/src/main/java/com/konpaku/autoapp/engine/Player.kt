@@ -14,6 +14,7 @@ import com.konpaku.autoapp.data.Outcome
 import com.konpaku.autoapp.data.Point
 import com.konpaku.autoapp.data.Script
 import com.konpaku.autoapp.data.Step
+import com.konpaku.autoapp.data.StepAddress
 import com.konpaku.autoapp.data.Store
 import com.konpaku.autoapp.data.FailureMode
 import com.konpaku.autoapp.data.TimeoutAction
@@ -108,7 +109,29 @@ class Player(
     private class ResumeInsertion(val script: Script, val index: Int) : Exception()
     @Volatile private var insertion: InsertionPoint? = null
     @Volatile private var inserted: ResumeInsertion? = null
-    private class ChildEdit(val point:InsertionPoint,val update:Script) : Exception()
+    private class ChildEdit(
+        val point: InsertionPoint, val update: Script, val resume: StepAddress = point.address,
+        val currentOnly: Boolean = false,
+    ) : Exception()
+    private class ReceiptEdit(val point: ReceiptPoint, val result: Outcome, val update: Script?)
+    @Volatile private var receipt: ReceiptPoint? = null
+    @Volatile private var receiptEdit: ReceiptEdit? = null
+    internal val receiptPoint get() = receipt?.takeIf { gate.state == State.PAUSED && !debugging }
+
+    internal fun reviseReceipt(point: ReceiptPoint, result: Outcome, saved: Script?) {
+        check(receiptPoint === point && !trialRun && !auxiliary &&
+            (saved == null || saved == point.withMarker(result))) { "暂停位置或结果已改变" }
+        receiptEdit = ReceiptEdit(point,result,saved)
+        receipt = null
+        pausedPoint = null
+    }
+
+    private fun adoptRevision(old: Script, update: Script, address: StepAddress, resume: StepAddress = address) {
+        childTargets.getOrPut(old.id) { java.util.IdentityHashMap() }.bindRevision(old,update,address,resume)
+        revised[old.id] = update
+        journal?.invalidate()
+        lines.clear()
+    }
     @Volatile private var childEdit:ChildEdit? = null
     private val childTargets = mutableMapOf<String,java.util.IdentityHashMap<Step,Step>>()
 
@@ -118,11 +141,11 @@ class Player(
         while (true) target=edits[target] ?: return target
     }
     internal val insertionPoint get() = insertion?.takeIf { gate.state == State.PAUSED && !debugging }
-    internal fun useRepairedTarget(point: InsertionPoint, update: Script) {
+    internal fun useRepairedTarget(point: InsertionPoint, update: Script, keep: Boolean = true) {
         check(insertionPoint === point && !trialRun && !auxiliary && update == point.retarget(point.address.step(update))) {
             "目标位置或脚本已改变"
         }
-        if (point.nested) childEdit=ChildEdit(point,update)
+        if (point.nested || !keep) childEdit=ChildEdit(point,update,currentOnly = !keep)
         else inserted = ResumeInsertion(update,point.index)
         insertion = null
         missedTemplate = null
@@ -144,14 +167,11 @@ class Player(
 
     /** Resume at the original target, never by replaying the manual demonstration. */
     internal fun applyInsertion(point: InsertionPoint, update: Script) {
-        val count = update.steps.size - point.script.steps.size
-        val at = point.index + count
-        check(!point.nested && insertionPoint === point && count > 0 && update.id == point.script.id &&
-            update.game == point.script.game && update.steps.drop(at) == point.script.steps.drop(point.index)) {
-            "原脚本或暂停位置已改变"
-        }
+        check(insertionPoint === point && !trialRun && !auxiliary) { "原脚本或暂停位置已改变" }
+        val resume = point.afterInsertion(update)
         checkScript(update,totalRounds,null)
-        inserted = ResumeInsertion(update,at)
+        if (point.nested) childEdit = ChildEdit(point,update,resume)
+        else inserted = ResumeInsertion(update,resume.index)
         insertion = null
         missedTemplate = null
         pausedPoint = null
@@ -411,6 +431,8 @@ class Player(
             inserted = null
             resumeBoundary = null
             revised.clear()
+            receipt = null
+            receiptEdit = null
             childTargets.clear()
             childEdit=null
             timeline.clear()
@@ -451,6 +473,7 @@ class Player(
         val start = resumeBoundary
         for (round in (start?.round ?: 1)..rounds) {
             matcher.numbers.clear()
+            script = scheduledVersion(script)
             var offset = if (start != null && start.round == round) start.next else 0
             risky = offset > 0
             confirmed = false
@@ -711,7 +734,7 @@ class Player(
             Kind.STOP -> throw Finished("脚本已结束")
             Kind.LOOP -> if (step.demonstratedWidth == 0) repeat(step.count) {
                 event("ITERATION","第 ${it+1}/${step.count} 次")
-                executeSteps(script, matcher, step.yes, round, index)
+                executeSteps(script, matcher, currentChild(script,step).yes, round, index)
             } else {
                 val bodies = step.yes.chunked(step.demonstratedWidth)
                 for ((n, body) in bodies.withIndex()) {
@@ -751,7 +774,7 @@ class Player(
                     onProgress(round, index, "页面「${step.yes[page].name}」 · " +
                         (actions.singleOrNull()?.name ?: "按设置跳过"))
                     actions
-                } else if (hit.positive) step.yes else step.no
+                } else if (hit.positive) currentChild(script,step).yes else currentChild(script,step).no
                 val choice = if (step.pageRoutes.isNotEmpty()) "页面「${step.yes[checkNotNull(hit.page)].name}」"
                     else if (hit.positive) "条件成立" else "条件不成立"
                 event("BRANCH",choice+" → "+(branch.firstOrNull { it.enabled }?.name ?: "空分支"))
@@ -823,17 +846,19 @@ class Player(
             } catch (change: ChildEdit) {
                 val point=change.point
                 check(point.script === current && point.target === target && point.round==currentRound &&
-                    point.index==currentStep-1 && point.nested) { "子步骤位置已改变" }
-                val changed=point.address.step(change.update)
-                check(changed !== target)
-                childTargets.getOrPut(script.id) { java.util.IdentityHashMap() }[target]=changed
-                revised[script.id]=change.update
-                journal?.invalidate()
+                    point.index==currentStep-1 && (point.nested || change.currentOnly)) { "子步骤位置已改变" }
+                if (change.currentOnly) {
+                    journal?.invalidate()
+                    lines.clear()
+                    return performLookup(current,matcher,point.address.step(change.update),
+                        next?.let { currentChild(current,it) },inject,progress)
+                }
+                adoptRevision(current,change.update,point.address,change.resume)
                 lastFrame=null
                 lastFailure=""
                 failureImage=""
                 lines.clear()
-                progress("重新核对子步骤 · ${point.address.label(current)}")
+                progress("重新核对子步骤 · ${change.resume.label(change.update)}")
             }
         }
     }
@@ -849,6 +874,7 @@ class Player(
         private val next: Step?, private val inject: Boolean, private val progress: (String) -> Unit,
     ) {
         private val result = if (step.verifyResult) step.resultMarker(next?.let(::observation)) else null
+        private var receiptOverride: Outcome? = null
         private var sent: Target? = null
         private val cursor = step.listSearch?.let(::ListCursor)
         private var attempted = false
@@ -971,6 +997,22 @@ class Player(
             while (true) {
                 awaitRunning(sent)
                 insertion = null
+                receipt = null
+                receiptEdit?.let { edit ->
+                    receiptEdit = null
+                    val dispatched = checkNotNull(sent)
+                    val source = scheduledVersion(script)
+                    check(attempted && edit.point.script === source && edit.point.step === currentChild(source,step) &&
+                        edit.point.address.root == currentStep-1 && !trialRun && !auxiliary && recovering == null)
+                    dispatched.interrupted = true
+                    dispatched.watch.suspendRetries()
+                    dispatched.iconSample = null
+                    trial = null
+                    receiptOverride = edit.result
+                    if (edit.update != null) adoptRevision(source,edit.update,edit.point.address)
+                    lines.clear()
+                    progress("已更新完成条件 · 仅检查结果")
+                }
                 childEdit?.let { change ->
                     childEdit=null
                     check(!attempted && sent==null && !trialRun && !auxiliary && recovering==null)
@@ -999,7 +1041,9 @@ class Player(
                     }
                     val previous = sent
                     if (previous != null) {
-                        confirm(script, matcher, step, next, requireNotNull(result), previous, window(true), progress)
+                        val check = receiptOverride
+                        val rule = if (check == null) step else step.copy(outcome = check, allowRetry = false)
+                        confirm(script, matcher, rule, next, check ?: requireNotNull(result), previous, window(true), progress)
                         if (shifted!=null) {
                             event("SHIFT","偏移后已核实完成条件 · 原脚本未改动")
                             progress("偏移修复已验证")
@@ -1262,6 +1306,11 @@ class Player(
                         if (!routeError && !trialRun && e !is ManualScreen && currentStep > 0 && recovering == null &&
                             (!attempted || sent != null))
                             pausedPoint = script.livePoint(currentStep-1,step,sent != null)
+                        if (!routeError && e is Miss && !debugging && !trialRun && !auxiliary && attempted &&
+                            sent != null && shifted == null && recovering == null && result != null) {
+                            val source = scheduledVersion(script)
+                            receipt = ReceiptPoint.at(source,currentChild(source,step),currentStep-1,receiptOverride ?: result)
+                        }
                         if (!routeError && targetMiss && !debugging && corrected[step] == null && recovering==null)
                             insertion = InsertionPoint.at(script,step,currentStep-1,currentRound,attempted)
                                 ?: InsertionPoint.child(script,step,currentStep-1,currentRound,attempted,lastFrame)
@@ -1545,7 +1594,11 @@ class Player(
         checkRunning()
         verify(script)
         check(parent==null) { "未能复核原任务，未点击，请手动核对" }
-        throw Miss(if (endMessage.isEmpty()) "等待目标超时" else "$endMessage，等待目标超时",absent)
+        throw Miss(if (cursor == null) "等待目标超时" else when {
+            endMessage.isNotEmpty() -> "$endMessage，未找到目标"
+            sawTarget -> "已找到列表项，但行内按钮缺失或目标未稳定"
+            else -> "列表查找超时，可增加等待时间或减少滑动次数"
+        },absent)
     }
 
     private fun List<Label>.loading() = any { it.score >= .70f && isLoadingLabel(it.text) }
@@ -1634,7 +1687,10 @@ class Player(
                             val fresh = capture(scriptedPackage)
                             try {
                                 val words = matcher.read(fresh)
-                                if (!words.loading() && identifyPopup(words) == null &&
+                                if (!words.loading() && matcher.arrived(result,fresh,words)) {
+                                    sent.reachedOnce = true
+                                    watch.suspendRetries()
+                                } else if (!words.loading() && identifyPopup(words) == null &&
                                     matcher.find(step,fresh,words) == found && matcher.sameTarget(bitmap,fresh,found) &&
                                     !matcher.arrived(result,fresh,words,beforeTap=true)) {
                                     checkRunning()

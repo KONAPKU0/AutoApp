@@ -99,8 +99,15 @@ internal suspend fun inspectFrame(
 internal suspend fun captureForEditor(host: AutoApp, game:Game): Bitmap {
     val display = host.displayId
     val debugPoint = host.player?.debugPoint
-    fun permitted() = if (debugPoint == null) !host.active else host.paused &&
-        !debugPoint.restricted && debugPoint.script.game == game && host.player?.debugPoint === debugPoint
+    val receipt = host.canReviseReceipt
+    val insertion = host.canInsert
+    fun permitted() = when {
+        debugPoint != null -> host.paused && !debugPoint.restricted && debugPoint.script.game == game &&
+            host.player?.debugPoint === debugPoint
+        receipt != null -> receipt.script.game == game && host.canReviseReceipt === receipt
+        insertion != null -> insertion.script.game == game && host.canInsert === insertion
+        else -> !host.active
+    }
     check(permitted() && host.game == game && display > 0) { "请先启动对应游戏并保留虚拟屏" }
     val device = requireNotNull(host.link.device) { "设备未连接" }
     return withContext(Dispatchers.IO) {
