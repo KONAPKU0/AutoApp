@@ -14,6 +14,7 @@ import com.konpaku.autoapp.AutoApp
 import com.konpaku.autoapp.data.*
 import com.konpaku.autoapp.engine.isTap
 import com.konpaku.autoapp.engine.navigationTarget
+import com.konpaku.autoapp.engine.clickSummary
 import com.konpaku.autoapp.engine.modeChange
 import kotlinx.coroutines.*
 
@@ -250,14 +251,11 @@ internal fun RecognitionEditor(
             }
             val failureText = buildList {
                 if (timeout.valid) add(timeout.applyTo(draft).timeoutSummary(script.steps,index))
-                if (tap && clicks != null) clicks?.let { plan ->
-                    add(plan.mode.title + when (plan.mode) {
-                        ClickMode.ONCE -> ""
-                        ClickMode.COUNT -> " · ${plan.count} 次"
-                        else -> " · 最多 ${plan.count} 次"
-                    })
-                    if (verify && expected != null) add("结果超时${plan.timeout.title}")
-                } else if (canRetry && retry) add("最多重试 2 次")
+                if (tap) {
+                    val hasResult = verify && expected != null
+                    add(draft.copy(clicks=clicks,allowRetry=retry).clickSummary(hasResult))
+                    if (hasResult) add("结果超时"+(clicks?.timeout ?: ReceiptTimeout.PAUSE).title)
+                }
             }.joinToString(" · ")
             SectionToggle(StepSection.FAILURE.title,failureText,show == StepSection.FAILURE,failureIssue) {
                 show = if (show == StepSection.FAILURE) null else StepSection.FAILURE
@@ -265,8 +263,9 @@ internal fun RecognitionEditor(
             if (show == StepSection.FAILURE) {
                 TimeoutControls(timeout, script.recovery.mode, script.steps, index) { timeout = it }
                 if (mode) Text("连续两帧确认战斗模式。已是自动会跳过切换。")
-                if (tap) ClickOptions(clicks ?: ClickPlan(),verify && expected != null) { clicks=it; retry=false }
-                if (canRetry && clicks == null) ToggleLine("原页面无响应时最多重试 2 次", retry) { retry = it }
+                if (tap) ClickOptions(clicks ?: ClickPlan(),verify && expected != null,
+                    canRetry,canRetry && clicks==null && retry,
+                    { clicks=null; retry=true }) { clicks=it; retry=false }
             }
             val invalidDelay = (delay.toLongOrNull() ?: -1L) !in 0L..3_600_000L
             SectionToggle(StepSection.DELAY.title,if (delay == "0") "立即执行" else "$delay 毫秒",

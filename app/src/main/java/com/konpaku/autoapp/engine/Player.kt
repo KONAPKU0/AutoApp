@@ -1853,6 +1853,7 @@ class Player(
                                     sent.reachedOnce = true
                                     watch.suspendRetries()
                                 } else if (!words.loading() && identifyPopup(words) == null &&
+                                    (plan.mode != ClickMode.RETRY || sent.reference?.let { matcher.samePage(it,fresh,found) } == true) &&
                                     matcher.find(step,fresh,words) == found && matcher.sameTarget(bitmap,fresh,found) &&
                                     !matcher.arrived(result,fresh,words,beforeTap=true)) {
                                     checkRunning()

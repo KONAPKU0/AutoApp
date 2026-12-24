@@ -392,7 +392,7 @@ internal class FrameMatcher(
     /** A repeat requires positive evidence of the same visible navigation label and page.
      * A different title, new popup or an image-only approximation invalidates that evidence. */
     fun navigationVisible(step: Step, hit: Hit, labels: List<Label>): Boolean {
-        if (!step.allowRetry || !(step.navigationTarget() || step.modeChange()) || hit.approval || !hit.positive) return false
+        if (!step.navigationRetryEnabled() || hit.approval || !hit.positive) return false
         val label = labels.singleOrNull { matchesText(it.text, step.text) } ?: return false
         return label.score >= .80f && label.box.contains(hit.x, hit.y) &&
             labels.none { Safety.approval(it.text) } &&

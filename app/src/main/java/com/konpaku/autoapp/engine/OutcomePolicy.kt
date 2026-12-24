@@ -40,6 +40,22 @@ internal fun Step.navigationTarget(): Boolean =
 
 // A one-way mode change needs an explicit, local, textual witness at the same control.
 // This is deliberately separate from navigation, which also grants repair privileges.
+/** One policy drives both the editor and playback. An explicit plan always wins. */
+internal fun Step.navigationRetryEnabled() =
+    clicks == null && allowRetry && verifyResult && (navigationTarget() || modeChange())
+
+internal fun Step.clickSummary(hasResult: Boolean): String {
+    val p = clicks
+    if (p == null) return if (hasResult && navigationRetryEnabled())
+        "导航无响应时重试 · 最多点 ${1+OutcomeWatch.MAX_RETRIES} 次 · 间隔 ${OutcomeWatch.RETRY_MS} ms"
+    else "只点一次"
+    return p.mode.title + when (p.mode) {
+        com.konpaku.autoapp.data.ClickMode.ONCE -> ""
+        com.konpaku.autoapp.data.ClickMode.COUNT -> " · ${p.count} 次"
+        else -> " · 最多 ${p.count} 次"
+    } + if (p.mode != com.konpaku.autoapp.data.ClickMode.ONCE) " · 间隔 ${p.intervalMs} ms" else ""
+}
+
 private val combatModes = mapOf("手动" to "自动", "手動" to "自動", "manual" to "auto", "手動操作" to "自動操作")
 internal fun Step.modeChange(marker: Outcome? = outcome): Boolean {
     if (listSearch != null) return false
