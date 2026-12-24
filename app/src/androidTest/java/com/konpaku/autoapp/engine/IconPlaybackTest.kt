@@ -178,11 +178,47 @@ class IconPlaybackTest {
         store.rememberIcon(actual,step,device.frames.last(),null)
         val report = requireNotNull(checkIconHistory(actual,step,store,vision))
         assertTrue(report.message,report.suggestion?.weighted == true)
+        assertTrue(report.comparison.first().startsWith("原图"))
+        assertEquals(1,report.comparison.count { it.endsWith("入选") })
+        assertTrue(report.comparison.last().startsWith("独立验证"))
         val grouped = step.copy(imageGroup=ImageGroup(box,negative=listOf("icon.png")))
         device.frames.forEach { store.rememberIcon(actual,grouped,it,null) }
-        assertNull(checkIconHistory(actual,grouped,store,vision)?.suggestion)
+        val blocked = requireNotNull(checkIconHistory(actual,grouped,store,vision))
+        assertNull(blocked.suggestion)
+        assertTrue(blocked.comparison.toString(),blocked.comparison.any { it.contains("反例未排除") })
         assertEquals(actual,store.scripts().single())
         assertTrue(device.touches.isEmpty())
+    }
+
+    @Test fun duplicateOnNewestFrameCannotTrainOrSelectAnotherCandidate() = fixture(0) { device, actual ->
+        val duplicate = scene(Color.rgb(85,157,101), duplicate = true)
+        try {
+            store.rememberIcon(actual,step,device.frames.first(),null)
+            store.rememberIcon(actual,step,duplicate.png(),null)
+            val report = requireNotNull(checkIconHistory(actual,step,store,vision))
+            assertNull(report.suggestion)
+            assertEquals(1,report.comparison.count { it.endsWith("入选") })
+            assertTrue(report.message,report.message.contains("独立验证"))
+            assertTrue(device.touches.isEmpty())
+        } finally { duplicate.recycle() }
+    }
+
+    @Test fun disabledStateInsideAnIgnoredRegionVetoesPerfectWeightedMatch() = fixture(0) { device, actual ->
+        val disabled = scene(Color.BLACK)
+        try {
+            val cells = BooleanArray(MaskGrid.WIDTH * MaskGrid.HEIGHT) { i ->
+                val x = i % MaskGrid.WIDTH
+                val y = i / MaskGrid.WIDTH
+                x in 35..93 && y in 17..47
+            }
+            val target = step.copy(enhance = Enhancement(mask = MaskGrid.excluding(cells).encode(), weighted = true))
+            val matcher = FrameMatcher(actual,store,vision)
+            assertNotNull(matcher.find(target,disabled,emptyList()))
+            Canvas(disabled).drawRect(123f,130f,158f,158f,Paint().apply { color = Color.LTGRAY })
+            assertNull(matcher.find(target,disabled,emptyList()))
+            assertTrue(matcher.vetoed)
+            assertTrue(device.touches.isEmpty())
+        } finally { disabled.recycle() }
     }
 
     @Test fun fallbackOcrUsesRecordedPointWhenWordMoves() = fixture(0) { device, actual ->

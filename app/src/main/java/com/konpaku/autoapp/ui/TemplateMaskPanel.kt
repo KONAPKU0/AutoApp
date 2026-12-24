@@ -170,6 +170,14 @@ internal fun TemplateMaskPanel(
         }
         history?.let { report ->
             Text(report.message,style = MaterialTheme.typography.bodySmall)
+            if (report.comparison.isNotEmpty()) {
+                var details by remember(report) { mutableStateOf(false) }
+                TextButton({ details = !details }) { Text(if (details) "收起对比" else "查看识别方案对比") }
+                if (details) {
+                    Text("最新样本仅验证入选方案。正例分越高越好，反例分越低越好。", style = MaterialTheme.typography.bodySmall)
+                    report.comparison.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+                }
+            }
             report.suggestion?.let { next ->
                 TextButton({ replace(next) }) { Text("试用历史蒙版") }
             }

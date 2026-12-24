@@ -13,6 +13,7 @@ internal data class IconProfile(
     val originalScores: List<Float>,
     val unique: Boolean,
     val method: String,
+    val minLead: Float = 0f,
 )
 
 private data class Observation(val frame: Bitmap, val left: Int, val top: Int)
@@ -23,6 +24,8 @@ private data class Observation(val frame: Bitmap, val left: Int, val top: Int)
 internal fun Vision.optimizeIcon(
     frame: Bitmap, box: Region, samples: List<Bitmap>, search: Region,
     base: Enhancement = Enhancement(), threshold: Float = .90f,
+    // Offline comparison visits every valid rendering. Live calls retain the fast path.
+    onCandidate: ((IconProfile) -> Unit)? = null,
 ): IconProfile? {
     val w = box.right - box.left
     val h = box.bottom - box.top
@@ -71,21 +74,25 @@ internal fun Vision.optimizeIcon(
             )
             for ((rule, description) in variants) {
                 val scores = mutableListOf<Float>()
+                var lead = Float.POSITIVE_INFINITY
                 for (observation in observations) {
                     val hit = matchEnhanced(observation.frame, template, bounds, rule) ?: break
                     if (!hit.score.isFinite() || hit.score < maxOf(.88f, threshold) ||
-                        !observation.agrees(hit) || hit.secondScore >= hit.score - .055f) break
+                        !observation.agrees(hit) || !hit.secondScore.isFinite() || hit.secondScore >= hit.score - .055f) break
                     scores += hit.score
+                    lead = minOf(lead, hit.score - hit.secondScore)
                 }
                 if (scores.size != observations.size) continue
+                val kind = if (samplesGrid.isEmpty()) "单帧" else "多帧对齐"
+                val profile = IconProfile(rule, scores, original, true, "$kind · $description", lead)
+                onCandidate?.invoke(profile)
                 val quality = scores.min() + scores.average().toFloat() * .05f
                 if (quality > highest + .001f) {
-                    val kind = if (samplesGrid.isEmpty()) "单帧" else "多帧对齐"
                     highest = quality
-                    best = IconProfile(rule, scores, original, true, "$kind · $description")
+                    best = profile
                 }
                 // Avoid additional expensive image transforms when the colour rule is definitive.
-                if (scores.min() > .991f) return best
+                if (onCandidate == null && scores.min() > .991f) return best
             }
         }
         return best

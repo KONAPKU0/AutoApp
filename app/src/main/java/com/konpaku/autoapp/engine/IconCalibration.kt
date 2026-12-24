@@ -36,6 +36,20 @@ internal fun safeIconPage(labels: List<Label>, x: Int, y: Int): Boolean {
 private fun difference(a: Int, b: Int) = maxOf(abs((a and 255) - (b and 255)),
     abs(((a ushr 8) and 255) - ((b ushr 8) and 255)), abs(((a ushr 16) and 255) - ((b ushr 16) and 255)))
 
+/** The stored mask might suppress a changing badge. Check the original, unfiltered
+ * centre before accepting even a perfect weighted match. Never supply coordinates. */
+internal fun sameIconState(template: Bitmap, frame: Bitmap, box: Rect): Boolean {
+    if (box.left < 0 || box.top < 0 || box.right > frame.width || box.bottom > frame.height || box.isEmpty)
+        return false
+    val state = IconStateEvidence()
+    for (i in 8..16) for (j in 8..16) {
+        val a = template.getPixel(template.width * i / 24,template.height * j / 24)
+        val b = frame.getPixel(box.left + box.width() * i / 24,box.top + box.height() * j / 24)
+        state.observe(a,b)
+    }
+    return state.preserved()
+}
+
 /** An unfamiliar static badge inside an unchanged border is not evidence of animation.
  * Check the centre and press area in the original pixels, including those a new mask hides. */
 internal fun Step.sameCore(source: Bitmap, live: Bitmap, dx: Int, dy: Int, mask: MaskGrid): Boolean {
@@ -47,15 +61,19 @@ internal fun Step.sameCore(source: Bitmap, live: Bitmap, dx: Int, dy: Int, mask:
     fun stable(cx: Int, cy: Int): Boolean {
         var kept = 0
         var similar = 0
+        val state = IconStateEvidence()
         for (i in -4..4) for (j in -4..4) {
             val col = (cx + i * w / 24).coerceIn(box.left, box.right - 1)
             val row = (cy + j * h / 24).coerceIn(box.top, box.bottom - 1)
             val index = ((row - box.top) * MaskGrid.HEIGHT / h) * MaskGrid.WIDTH +
                 (col - box.left) * MaskGrid.WIDTH / w
             if (!mask.masked(index)) kept++
-            if (difference(source.getPixel(col,row), live.getPixel(col + dx,row + dy)) <= 42) similar++
+            val before = source.getPixel(col,row)
+            val now = live.getPixel(col + dx,row + dy)
+            state.observe(before, now)
+            if (difference(before, now) <= 42) similar++
         }
-        return kept >= 41 && similar >= 70
+        return kept >= 41 && similar >= 70 && state.preserved()
     }
     return stable(box.left + w / 2, box.top + h / 2) && stable(x,y)
 }
