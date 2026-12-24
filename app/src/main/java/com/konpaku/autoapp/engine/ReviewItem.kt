@@ -3,6 +3,7 @@ package com.konpaku.autoapp.engine
 import com.konpaku.autoapp.data.Kind
 import com.konpaku.autoapp.data.Script
 import com.konpaku.autoapp.data.Step
+import com.konpaku.autoapp.data.StepAddress
 import com.konpaku.autoapp.recorder.RecordingChange
 import com.konpaku.autoapp.recorder.RecordingPlan
 import com.konpaku.autoapp.recorder.RecordingProposal
@@ -12,6 +13,17 @@ internal enum class ReviewStatus(val label: String) {
 }
 
 internal data class ChildReview(val positive: Boolean, val item: ReviewItem)
+
+/** A parent may be flagged solely because a child failed. Take the user to the concrete issue. */
+internal fun List<ReviewItem>.reviewTargets(): Set<StepAddress> = buildSet {
+    fun visit(row: ReviewItem, address: StepAddress) {
+        if (!row.needsReview) return
+        val children = row.children.filter { it.item.needsReview }
+        if (children.isEmpty()) add(address)
+        else children.forEach { visit(it.item,StepAddress(it.item.index,address,it.positive)) }
+    }
+    for (row in this@reviewTargets) visit(row,StepAddress(row.index))
+}
 
 /** An observed pass rate, never a probability inferred from a self match. */
 internal data class RepeatEvidence(val tested: Int, val passed: Int, val shifted: Boolean = false) {

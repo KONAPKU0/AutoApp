@@ -14,10 +14,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -39,6 +41,8 @@ import com.konpaku.autoapp.data.move
 import com.konpaku.autoapp.data.changeSelected
 import com.konpaku.autoapp.data.deferredReviews
 import com.konpaku.autoapp.data.StepAddress
+import com.konpaku.autoapp.data.StepFilter
+import com.konpaku.autoapp.data.stepIndex
 import com.konpaku.autoapp.data.duplicateStep
 import com.konpaku.autoapp.data.nextAfter
 import com.konpaku.autoapp.data.replaceSibling
@@ -60,7 +64,10 @@ fun Editor(host: AutoApp, script: Script) {
     var dialog by rememberSaveable(script.id) { mutableStateOf("") }
     var reviewing by rememberSaveable(script.id) { mutableStateOf(false) }
     var simulating by rememberSaveable(script.id) { mutableStateOf(false) }
-    var finding by rememberSaveable(script.id) { mutableStateOf(false) }
+    var finding by rememberSaveable(script.id) { mutableStateOf<StepFilter?>(null) }
+    val simple = host.simpleHome
+    val reviewState = rememberSaveableStateHolder()
+    val incomplete = remember(script) { script.stepIndex().count { it.missing && !it.disabled } }
     var batch by rememberSaveable(script.id) { mutableStateOf<IntArray?>(null) }
     var bulkSelection by rememberSaveable(script.id) { mutableStateOf<IntArray?>(null) }
     var location by rememberSaveable(script.id) { mutableStateOf<StepAddress?>(null) }
@@ -185,27 +192,31 @@ fun Editor(host: AutoApp, script: Script) {
                                 Text("追加录制")
                             }
                         }
+                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = { reviewing = true }, enabled = ready, modifier = Modifier.weight(1.4f),
+                                contentPadding = PaddingValues(horizontal = 8.dp,vertical = 8.dp)) {
+                                Text(if (pending.isEmpty()) "集中检查" else "集中检查 · 待办 ${pending.size}")
+                            }
+                            OutlinedButton(enabled=ready,onClick={simulating=true},modifier=Modifier.weight(1f)) {
+                                Text("离线试跑")
+                            }
+                        }
+                        if (incomplete > 0) TextButton(enabled = ready,
+                            onClick = { finding = StepFilter.INCOMPLETE }, modifier = Modifier.fillMaxWidth()) {
+                            Text("缺完成检查 · $incomplete 项")
+                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null)
+                        }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            TextButton(enabled=ready,onClick={finding=StepFilter.ALL}) { Text("找步骤") }
                             TextButton({ index = -1; bulkSelection = null; dialog = "bulk" }, enabled = ready) { Text("多选与粘贴") }
+                            TextButton(onClick = { dialog = "debug" }, enabled = ready) { Text("断点调试") }
+                        }
+                        if (!simple || tools) Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly) {
                             val undo = host.edits.undo(script)
                             val redo = host.edits.redo(script)
                             TextButton({ if (undo != null) host.saveEdit(undo,-1) else dialog = "undo" },
                                 enabled = ready) { Text("撤销") }
                             TextButton({ redo?.let { host.saveEdit(it,1) } }, enabled = ready && redo != null) { Text("重做") }
-                        }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            FilledTonalButton(onClick = { reviewing = true }, enabled = ready) {
-                                Text(if (pending.isEmpty()) "集中检查" else "集中检查 · 待办 ${pending.size}")
-                            }
-                            FilledTonalButton(onClick = { dialog = "debug" }, enabled = ready) { Text("断点调试") }
-                        }
-                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(enabled=ready,onClick={finding=true},modifier=Modifier.weight(1f)) {
-                                Text("找步骤")
-                            }
-                            OutlinedButton(enabled=ready,onClick={simulating=true},modifier=Modifier.weight(1f)) {
-                                Text("离线试跑")
-                            }
                         }
                         TextButton(modifier = Modifier.fillMaxWidth(), onClick = { tools = !tools }) {
                             Text(if (tools) "收起工具" else "重新分析、历史与更多")
@@ -244,9 +255,11 @@ fun Editor(host: AutoApp, script: Script) {
                     }
                 }
             }
-            item { RecordingAdvice(host, script, ready) }
-            item { ScriptHealth(host, script, ready) { index = it; dialog = "step" } }
-            item { ScriptRecovery(host, script) }
+            if (!simple || tools) {
+                item { RecordingAdvice(host, script, ready) }
+                item { ScriptHealth(host, script, ready) { index = it; dialog = "step" } }
+                item { ScriptRecovery(host, script) }
+            }
             if (missing > 0) item {
                 Surface(color = colors.surfaceVariant, shape = RoundedCornerShape(16.dp)) {
                     Row(Modifier.padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
@@ -343,18 +356,29 @@ fun Editor(host: AutoApp, script: Script) {
     }
     // Keep the review underneath the step dialog, including while the edit is being saved.
     if (simulating) SimulationDialog(host,script,{ simulating = false },::openAt)
-    if (reviewing) RecordingReview(host, script, queue, selected, close = {
-        reviewing = false
-        if (batch != null) {
-            bulkSelection = batch
-            batch = null
-            dialog = "bulk"
-        } else if (host.draftFlow?.uses(script.id) == true) {
-            host.editing = null
-            host.screen = "编排流程"
-        }
-    }, edit = ::openAt, update = ::update)
-    if (finding) StepFinder(script,ready,{ finding=false }) { openAt(it,false) }
+    // Suspend the review's OCR work during simulation, retaining the active tab and scroll position.
+    if (reviewing && !simulating) reviewState.SaveableStateProvider(script.id) {
+        RecordingReview(host, script, queue, selected, close = {
+            reviewState.removeState(script.id)
+            reviewing = false
+            if (batch != null) {
+                bulkSelection = batch
+                batch = null
+                dialog = "bulk"
+            } else if (host.draftFlow?.uses(script.id) == true) {
+                host.editing = null
+                host.screen = "编排流程"
+            }
+        }, edit = ::openAt, update = ::update, opened = location.takeIf { dialog == "detail" },
+            simulate = { simulating = true }, append = {
+            reviewState.removeState(script.id)
+            reviewing = false
+            host.recordEdit(script,script.steps.size,0)
+        })
+    }
+    finding?.let { initial ->
+        StepFinder(script,ready,initial,{ finding=null }) { openAt(it,false) }
+    }
     if (!ready) return
     val dismiss = { dialog = "" }
     when (dialog) {
@@ -410,7 +434,7 @@ fun Editor(host: AutoApp, script: Script) {
             val slot = if (bound) 0 else row
             val marker = current.resultMarker(siblings.steps.getOrNull(slot + 1)?.takeIf { it.enabled })
             val follow = queue.nextAfter(address)
-            val process: ((Step) -> Unit)? = if (!reviewing || current.reviewHint == null) null else { edited ->
+            val process: ((Step) -> Unit)? = if (!reviewing || simulating || current.reviewHint == null) null else { edited ->
                 val saved = address.replace(script, edited.copy(reviewHint = null))
                 dismiss()
                 host.saveEdit(saved) {

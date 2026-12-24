@@ -61,7 +61,7 @@ internal fun Settings(host:AutoApp,ask:()->Unit,portrait:Boolean,onPortrait:(Boo
                 FilterChip(host.simpleHome, { host.chooseHome(true) }, { Text("极简模式") })
                 FilterChip(!host.simpleHome, { host.chooseHome(false) }, { Text("专业模式") })
             }
-            Text("极简模式打开今日进度，专业模式打开游戏库并常驻流程和脚本入口。切换后保留托管选择。",fontSize=14.sp)
+            Text("极简模式打开今日进度，编辑器将体检、录制建议和异常处理收在「重新分析、历史与更多」。专业模式打开游戏库并常驻这些工具。切换后保留托管选择。",fontSize=14.sp)
         }
         Group("设备与通知") {
             AccessPill(host)

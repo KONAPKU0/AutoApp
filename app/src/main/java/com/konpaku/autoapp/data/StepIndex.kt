@@ -42,3 +42,14 @@ internal fun Script.stepIndex() = buildList {
     }
     visit(steps,null,true,true)
 }
+
+/** Walk the whole tree, even if an edit just removed the current step from the filter. */
+internal fun List<StepEntry>.nextMatch(after: StepAddress?, matches: Set<StepAddress>): StepAddress? {
+    if (matches.isEmpty()) return null
+    val cursor = indexOfFirst { it.at == after }
+    for (offset in 1..size) {
+        val at = get((cursor + offset) % size).at
+        if (at != after && at in matches) return at
+    }
+    return null
+}

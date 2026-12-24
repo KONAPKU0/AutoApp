@@ -62,7 +62,7 @@ internal fun RecordingSaved(count: Int, close: () -> Unit) {
             verticalAlignment = Alignment.Top) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("已保存 $count 步", style = MaterialTheme.typography.titleSmall)
-                Text("打开「录制建议」预览条件分支、等待和完成标志。勾选并应用后可在历史中撤销。试跑会实际操作游戏，请确认起始画面。",
+                Text("先在「集中检查」处理待办。「离线试跑」只读本地截图，单步试跑和运行脚本会实际操作游戏。",
                     style = MaterialTheme.typography.bodySmall)
             }
             IconButton(onClick = close) { Icon(Icons.Default.Close, "关闭录制提示") }

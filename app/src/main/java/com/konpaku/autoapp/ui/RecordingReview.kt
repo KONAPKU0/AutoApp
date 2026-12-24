@@ -25,10 +25,13 @@ import com.konpaku.autoapp.data.ReviewChoice
 import com.konpaku.autoapp.data.Script
 import com.konpaku.autoapp.data.Step
 import com.konpaku.autoapp.data.StepAddress
+import com.konpaku.autoapp.data.stepIndex
+import com.konpaku.autoapp.data.nextMatch
 import com.konpaku.autoapp.data.ReviewSource
 import com.konpaku.autoapp.engine.OfflineReview
 import com.konpaku.autoapp.engine.ReviewItem
 import com.konpaku.autoapp.engine.ReviewStatus
+import com.konpaku.autoapp.engine.reviewTargets
 import com.konpaku.autoapp.recorder.RecordingPlan
 import kotlinx.coroutines.*
 
@@ -37,7 +40,8 @@ private enum class ReviewFilter { DEFERRED, ALL, ISSUES, CHANGES, NOTICES }
 @Composable
 internal fun RecordingReview(host: AutoApp, script: Script, pending: List<DeferredReview>,
                              selected: Set<Int>?, close: () -> Unit, edit: (StepAddress, Boolean) -> Unit,
-                             update: (Int, Step) -> Unit) {
+                             update: (Int, Step) -> Unit, opened: StepAddress?,
+                             simulate: () -> Unit, append: () -> Unit) {
     val batch = selected != null
     val total = selected?.size ?: script.steps.size
     var round by remember(script.id) { mutableIntStateOf(0) }
@@ -58,7 +62,7 @@ internal fun RecordingReview(host: AutoApp, script: Script, pending: List<Deferr
         filter = next
     }
     var expanded by rememberSaveable(script.id) { mutableStateOf(false) }
-    var omitted by remember(script.id, script.steps.size) { mutableStateOf(emptySet<Int>()) }
+    var omitted by rememberSaveable(script.id,script.steps.size) { mutableStateOf(emptySet<Int>()) }
     // Don't lay out a truncated list underneath a scrolled viewport during a recheck.
     var restoring by remember(script, round) { mutableStateOf(listState.canScrollBackward) }
     val ready = !host.active && host.busy.isBlank()
@@ -100,6 +104,15 @@ internal fun RecordingReview(host: AutoApp, script: Script, pending: List<Deferr
             ReviewFilter.CHANGES -> proposals.any { it.index == row.index }
         }
     }
+    val tree = remember(script) { script.stepIndex() }
+    var cursor by rememberSaveable(script.id,filter) { mutableStateOf<StepAddress?>(null) }
+    LaunchedEffect(opened) { if (opened != null) cursor = opened }
+    fun inspect(address:StepAddress, compare:Boolean) {
+        cursor = address
+        edit(address,compare)
+    }
+    val targets = if (deferred) pending.mapTo(mutableSetOf()) { it.address } else list.reviewTargets()
+    val next = tree.nextMatch(cursor,targets)
     FullEditorDialog({ if (ready) close() }) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(if (batch) "批量试识别" else "集中检查", Modifier.weight(1f), style = typography.titleLarge)
@@ -115,13 +128,24 @@ internal fun RecordingReview(host: AutoApp, script: Script, pending: List<Deferr
                 modifier = Modifier.fillMaxWidth())
             if (batch) Text("已匹配 ${rows.count { it.status == ReviewStatus.MATCHED }} · 需核对 $flagged · 略过 ${rows.count { it.status == ReviewStatus.SKIPPED }}",
                 style = typography.labelLarge, color = colors.primary)
-            Text(if (deferred) "选用候选会立即保存。编辑时可确认当前项并继续处理下一项。"
+            Text(if (deferred) "选用候选会立即保存。待办可逐项核对。"
                 else if (batch) "按原步骤编号比对本地截图，不点击游戏、不改写规则。"
                 else "体检 · 复测通过 ${rows.count { !it.needsReview && it.repeat?.reliable == true }} · 待核对 ${rows.count { it.needsReview && it.status != ReviewStatus.PROBLEM }} · 需修正 ${rows.count { it.status == ReviewStatus.PROBLEM }}",
                 style = typography.bodySmall, color = colors.onSurfaceVariant)
             if (notice.isNotBlank()) Text(notice, color = colors.error, style = typography.bodySmall)
             if (!ready) Text(host.busy, style = typography.bodySmall)
             else if (host.notice.isNotBlank()) Text(host.notice, style = typography.bodySmall, color = colors.primary)
+            if (!batch) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                val compact = PaddingValues(horizontal=5.dp,vertical=8.dp)
+                if (next != null) FilledTonalButton(enabled = ready,onClick = { inspect(next,false) },
+                    modifier=Modifier.weight(1.2f),contentPadding=compact) {
+                    Text(if (cursor == null) "开始核对" else "核对下一项")
+                }
+                OutlinedButton(enabled = ready,onClick = simulate,
+                    modifier=Modifier.weight(1f),contentPadding=compact) { Text("离线试跑") }
+                TextButton(enabled = ready,onClick = append,
+                    modifier=Modifier.weight(1f),contentPadding=compact) { Text("追加录制") }
+            }
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (pending.isNotEmpty() || deferred) FilterChip(deferred,
                     { select(ReviewFilter.DEFERRED) }, { Text("稍后处理 ${pending.size}") })
@@ -146,13 +170,15 @@ internal fun RecordingReview(host: AutoApp, script: Script, pending: List<Deferr
                     TextButton({ select(ReviewFilter.ALL) }) { Text("查看全部步骤") }
                 }
                 items(pending, key = { it.path }) { entry ->
-                    DeferredCard(host, script, entry, ready, edit) { choice ->
+                    DeferredCard(host, script, entry, ready, ::inspect) { choice ->
                         runCatching {
                             val image = choice?.image.orEmpty()
                             require(image.isEmpty() || host.store.file(script, image).length() > 0L) {
                                 "原模板已缺失，请编辑此步重新选图"
                             }
-                            update(entry.index, entry.resolve(choice))
+                            val resolved = entry.resolve(choice)
+                            cursor = entry.address
+                            update(entry.index, resolved)
                         }.onFailure { notice = it.message ?: "无法应用录制建议" }
                     }
                 }
@@ -198,7 +224,7 @@ internal fun RecordingReview(host: AutoApp, script: Script, pending: List<Deferr
                                 overflow = TextOverflow.Ellipsis, style = typography.titleSmall)
                             Text(if (row.status == ReviewStatus.MATCHED && row.needsReview) "待复核" else row.status.label,
                                 style = typography.labelMedium, color = color)
-                            TextButton(enabled = ready, onClick = { edit(StepAddress(index), false) }) { Text("编辑") }
+                            TextButton(enabled = ready, onClick = { inspect(StepAddress(index), false) }) { Text("编辑") }
                         }
                         if (pending.any { it.index == index }) Text("有稍后处理的提示", color = colors.tertiary)
                         if (row.status >= ReviewStatus.INCOMPLETE || row.notice != null && index !in ignored)
@@ -217,9 +243,9 @@ internal fun RecordingReview(host: AutoApp, script: Script, pending: List<Deferr
                         if (advice.isNotEmpty()) Text("AI 提示 · $advice", style = typography.bodySmall,
                             color = colors.primary)
                         if (step.kind.canReidentify) {
-                            TextButton(enabled = ready, onClick = { edit(StepAddress(index), true) }) { Text("重新识别此步") }
+                            TextButton(enabled = ready, onClick = { inspect(StepAddress(index), true) }) { Text("重新识别此步") }
                         } else if (step.yes.isNotEmpty() || step.no.isNotEmpty()) {
-                            ChildSteps(host, script, StepAddress(index), ready, row, edit)
+                            ChildSteps(host, script, StepAddress(index), ready, row, ::inspect)
                         }
                         proposals.firstOrNull { it.index == index }?.let { suggestion ->
                             val checked = index !in omitted

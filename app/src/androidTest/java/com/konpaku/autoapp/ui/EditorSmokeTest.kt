@@ -247,6 +247,38 @@ class EditorSmokeTest {
         }
     }
 
+    @Test fun reviewAndFinderShortcutsKeepContextAndNeverPlay() {
+        val tap=Step("入口",Kind.TAP_TEXT,text="Open",x=60,y=45,
+            outcome=Outcome("Inbox"),reviewHint=ReviewHint("待复核目标"))
+        val other=tap.copy(name="返回",text="Back",outcome=Outcome("Home"))
+        val script=Script(Game("example.review.shortcuts","Demo"),"连续复核",listOf(tap,other))
+        withScript(script) {
+            node("集中检查 · 待办 2")
+            node("开始核对")
+            node("编辑第 1 步",false)
+            node("取消")
+            node("离线试跑")
+            node("脚本健康报告",false)
+            node("关闭")
+            node("稍后处理 2",false)
+            node("核对下一项")
+            node("编辑第 2 步",false)
+            node("取消")
+            node("关闭")
+            node("找步骤")
+            node("待处理")
+            node("从首项编辑")
+            node("编辑第 1 步",false)
+            node("取消")
+            node("下一匹配项")
+            node("编辑第 2 步",false)
+            node("取消")
+            node("完成")
+            check(app.screen=="编辑" && app.editing==script && !app.active)
+            check(app.store.scripts().single { it.id==script.id } == script)
+        }
+    }
+
     @Test fun findAndReturnToANestedPendingStep() {
         val child=Step("待看入口",Kind.TAP_TEXT,text="Open",x=55,y=45,outcome=Outcome("Opened"),
             reviewHint=ReviewHint("标记"))
