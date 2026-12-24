@@ -38,7 +38,7 @@ internal suspend fun inspectFrame(
             val marker = step.outcome ?: return@withContext FrameInspection(false,"请先选择完成条件",labels=words)
             matcher.arrived(marker,frame,words)
         } else hit?.positive == true
-        if (!ok && hit == null && !result && step.kind in setOf(Kind.TAP_IMAGE,Kind.WAIT_IMAGE) &&
+        if (!ok && hit == null && !result && step.listSearch == null && step.kind in setOf(Kind.TAP_IMAGE,Kind.WAIT_IMAGE) &&
             step.image.isNotBlank() && step.region != null && step.before.isNotBlank() && step.templateBox != null &&
             safeIconPage(words,step.x,step.y)) {
             val ref = BitmapFactory.decodeFile(host.store.file(script,step.before).path)
@@ -68,6 +68,8 @@ internal suspend fun inspectFrame(
         val details = buildString {
             append(when {
                 hit?.positive == false -> if (step.kind == Kind.IF) "符合条件二" else "已到达，跳过点击"
+                !ok && !result && step.listSearch != null && evidence != null && matcher.vetoed ->
+                    "找到列表项，未定位到同一行按钮或相对触点超出列表"
                 !ok && matcher.matchCount > 1 -> "文字重复，请缩小范围"
                 !ok -> "未命中"
                 evidence == null -> "录制位置一致"

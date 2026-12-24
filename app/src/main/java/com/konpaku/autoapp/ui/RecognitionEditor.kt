@@ -48,7 +48,8 @@ internal fun RecognitionEditor(
     var problem by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     val valid = name.isNotBlank() && (delay.toLongOrNull() ?: -1) in 0L..3_600_000L
-    val targetStep = target.applyTarget(step)
+    var search by remember(step) { mutableStateOf(step.listSearch) }
+    val targetStep = target.applyTarget(step).copy(listSearch=search)
     val expected = if (!tap) null else combined
     val mode = targetStep.copy(verifyResult=verify,outcome=expected).modeChange()
     val canRetry = tap && verify && (targetStep.navigationTarget() || mode) && expected != null
@@ -61,7 +62,7 @@ internal fun RecognitionEditor(
         frames = if (capture == null) step.frames else (step.frames + step.after)
             .filter(String::isNotBlank).distinct().takeLast(4))
     val clickValid = clicks?.let { runCatching { it.checkInput(verify && expected != null) }.isSuccess } ?: true
-    val canSave = !saving && valid && validRules && timeout.valid && clickValid
+    val canSave = !saving && valid && validRules && timeout.valid && clickValid && search?.error(script.game,draft) == null
     fun save(advance: Boolean = false) {
         val modified = timeout.applyTo(draft).copy(name = name.trim(), delayMs = delay.toLong(),
             reviewHint = step.reviewHint.takeUnless { reviewed },
@@ -166,6 +167,9 @@ internal fun RecognitionEditor(
                         TextButton(onClick={ secondary.add(ResultDraft(null)) }) { Text("＋ 添加完成条件") }
                     if (!primary.valid || secondary.any { !it.valid }) Text("区域变化需要从操作前画面框选图片。")
                 }
+            }
+            if (tap && (target.mode != MatchMode.ORIGINAL || search != null)) {
+                ListSearchPanel(host,script,index,draft,target) { search = it }
             }
             Text("执行设置", style = MaterialTheme.typography.titleMedium)
             NumberField("执行前延时 (ms)", delay) { delay = it }

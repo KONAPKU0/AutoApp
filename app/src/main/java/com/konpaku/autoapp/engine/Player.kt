@@ -832,6 +832,7 @@ class Player(
     ) {
         private val result = if (step.verifyResult) step.resultMarker(next?.let(::observation)) else null
         private var sent: Target? = null
+        private val cursor = step.listSearch?.let(::ListCursor)
         private var attempted = false
         // One invocation, one attempt. Never put an automatic trial in the persistent
         // correction map used by a user who has explicitly edited the paused step.
@@ -1004,7 +1005,7 @@ class Player(
                     }
                     val relocation=shifted
                     val target = if (relocation==null) {
-                        locate(script, matcher, step, inject, result, window(false), progress,trial?.fix)
+                        locate(script, matcher, step, inject, result, window(false), progress,trial?.fix,cursor)
                     } else {
                         shiftTarget(relocation)
                     }
@@ -1142,7 +1143,7 @@ class Player(
                     }
                     // Distinguish a moved control on this page from a missing page. A trial
                     // can replace the lookup only while the original action is still unsent.
-                    if (autoOffset && targetMiss && e.absent && !offsetUsed && !routeUsed && !missingReceipt &&
+                    if (cursor == null && autoOffset && targetMiss && e.absent && !offsetUsed && !routeUsed && !missingReceipt &&
                         inject && !attempted && result!=null && !unverifiedAction && (!acted || confirmed) &&
                         !batchGuard.assisted && !batchGuard.manualInput && recovering==null && !trialAttempted &&
                         corrected[step]==null && activePopup==null && !script.shared &&
@@ -1164,7 +1165,7 @@ class Player(
                     // A local permit can recover only a *missing* top-level goal, before its dispatch.
                     // Re-enter the normal locate loop at this exact cursor after verifying the last hop.
                     var routeError=false
-                    if (targetMiss && e.absent && !routeUsed && !missingReceipt && !attempted &&
+                    if (cursor == null && targetMiss && e.absent && !routeUsed && !missingReceipt && !attempted &&
                         (!acted || confirmed) && !unverifiedAction && !batchGuard.assisted &&
                         !batchGuard.manualInput && recovering==null && !trialAttempted && corrected[step]==null &&
                         script.steps.getOrNull(currentStep-1)===step && script.recovery.mode==FailureMode.PAUSE &&
@@ -1221,7 +1222,7 @@ class Player(
                             else -> Unit
                         }
                     }
-                    if (autoRepair && adaptIcons && targetMiss && inject && !attempted && !unverifiedAction &&
+                    if (cursor == null && autoRepair && adaptIcons && targetMiss && inject && !attempted && !unverifiedAction &&
                         !trialAttempted && !batchGuard.assisted && recovering == null &&
                         !batchGuard.manualInput && !debugging && !auxiliary && corrected[step] == null &&
                         policy.mode == FailureMode.PAUSE && step.allowsMaskTrial()) {
@@ -1246,7 +1247,7 @@ class Player(
                         if (!routeError && targetMiss && !debugging && corrected[step] == null && recovering==null)
                             insertion = InsertionPoint.at(script,step,currentStep-1,currentRound,attempted)
                                 ?: InsertionPoint.child(script,step,currentStep-1,currentRound,attempted,lastFrame)
-                        if (!routeError && targetMiss && !debugging && inject && corrected[step] == null)
+                        if (cursor == null && !routeError && targetMiss && !debugging && inject && corrected[step] == null)
                             missedTemplate = TemplateIncident.at(script, currentStep-1, step, attempted, failureImage, reason)
                         if (!debugging) runCatching { store.recordResult(script, "已暂停 · $reason") }
                         onPause(reason)
@@ -1286,7 +1287,7 @@ class Player(
     private suspend fun locate(
         script: Script, matcher: FrameMatcher, step: Step, inject: Boolean,
         result: Outcome?, window: AdaptiveWait, progress: (String) -> Unit,
-        automatic: TemplateCorrection? = null,
+        automatic: TemplateCorrection? = null, cursor: ListCursor? = null,
     ): Target {
         val cadence = ObservationPace(window.typical)
         var loadingUntil = 0L
@@ -1294,8 +1295,8 @@ class Player(
         val parent=matcher.completionParent
         val checkingTask=parent!=null || step.completionGuard!=null
         val scriptedPackage = script.game.pkg.takeIf { matcher.scripted }
-        val repair = automatic ?: corrected[step]?.takeIf { it.incident.script === script && inject && !auxiliary }
-        val collectIcon = repair == null && adaptIcons && inject && result != null && !auxiliary && !trialRun &&
+        val repair = automatic ?: corrected[step]?.takeIf { cursor == null && it.incident.script === script && inject && !auxiliary }
+        val collectIcon = cursor == null && repair == null && adaptIcons && inject && result != null && !auxiliary && !trialRun &&
             !debugging && step.canCollectIcon()
         // For opted-in local icons keep collecting verified samples, but don't let the
         // generic live calibrator bypass a veto or a revoked sidecar before the timeout.
@@ -1303,6 +1304,8 @@ class Player(
             IconCalibration(script, step, store, vision) else null
         var absent = false
         var sawTarget = false
+        var endMessage = ""
+        cursor?.resetObservation()
         val checks = ObservationProgress(SystemClock.uptimeMillis())
         while (SystemClock.uptimeMillis() < window.deadline) {
             checkRunning()
@@ -1316,7 +1319,8 @@ class Player(
                 window.observe(SystemClock.uptimeMillis(),loading)?.let(progress)
                 if (!matcher.scripted && checkingTask && (labels.any { Safety.blocked(it.text) } ||
                         Suggestions.privateScreen(labels.map { it.text }))) throw ManualScreen()
-                noteFrame(script,labels,step.region,loading,false)
+                noteFrame(script,labels,step.listSearch?.area ?: step.region,loading,false)
+                if (loading) cursor?.resetObservation()
                 checks.observed(SystemClock.uptimeMillis(),loading,sawTarget,false)?.let(progress)
                 val matched by lazy(LazyThreadSafetyMode.NONE) {
                     if (repair == null) matcher.find(observation(step), bitmap, labels)
@@ -1334,6 +1338,7 @@ class Player(
                     })
                 }) {
                     stableObservation?.observe(null)
+                    cursor?.resetObservation()
                     continue
                 }
                 val now = SystemClock.uptimeMillis()
@@ -1344,6 +1349,40 @@ class Player(
                     loadingUntil = now + 500
                 } else if (now >= loadingUntil) {
                     var candidate = matched
+                    if (cursor != null) {
+                        val search = requireNotNull(step.listSearch)
+                        check(inject && !auxiliary && parent == null) { "自动辅助动作不支持滚动列表" }
+                        if (candidate != null || matcher.vetoed) sawTarget = true
+                        val sample = search.area.listSample(bitmap)
+                        val choice = if (matcher.vetoed) {
+                            cursor.resetObservation()
+                            ListDecision.WAIT
+                        } else cursor.observe(now,sample,candidate)
+                        if (choice != ListDecision.MATCH) {
+                            checkRunning()
+                            if (choice == ListDecision.SWIPE && window.dispatchAllowed(SystemClock.uptimeMillis())) {
+                                progress("滑动列表 ${cursor.count+1}/${search.limit}")
+                                checkRunning()
+                                verify(script)
+                                val drag = search.swipe()
+                                val start = drag.events.first()
+                                if (gesture(script,drag,Hit(start.x,start.y),retryWindow=window,searchSwipe=true) {
+                                    acted = true
+                                    cursor.afterSwipe(SystemClock.uptimeMillis(), sample)
+                                    event("SCROLL","列表${search.direction.label}滑动 ${cursor.count}/${search.limit}")
+                                }) lines.clear()
+                            }
+                            if (choice == ListDecision.EDGE || choice == ListDecision.LIMIT) {
+                                absent = !sawTarget
+                                if (endMessage.isEmpty()) {
+                                    endMessage = if (choice == ListDecision.EDGE) "列表未再移动" else "已达滑动上限"
+                                    progress("$endMessage，等待目标出现")
+                                }
+                            }
+                            pollDelay(cadence,loadingUntil,window.pollUntil(SystemClock.uptimeMillis()),verifying=false)
+                            continue
+                        }
+                    }
                     var repaired: Step? = null
                     if (candidate == null && calibration != null && recordedReward == null && identifyPopup(labels) == null) {
                         val replacement = lastFrame?.let { bytes ->
@@ -1401,7 +1440,13 @@ class Player(
                                 }
                             }
                             val masked = chosen.enhance.weighted || chosen.enhance.mask.isNotEmpty() || chosen.imageGroup != null
-                            if (parent!=null) {
+                            if (cursor != null) {
+                                val live = freshLabels
+                                !live.loading() && identifyPopup(live) == null &&
+                                    matcher.find(chosen, fresh, live) == hit &&
+                                    matcher.sameTarget(bitmap, fresh, hit) &&
+                                    (result == null || !matcher.arrived(result, fresh, live, beforeTap = true))
+                            } else if (parent!=null) {
                                 val live=freshLabels
                                 if (!matcher.scripted && (live.any { Safety.blocked(it.text) } ||
                                     Suggestions.privateScreen(live.map { it.text }))) throw ManualScreen()
@@ -1482,7 +1527,7 @@ class Player(
         checkRunning()
         verify(script)
         check(parent==null) { "未能复核原任务，未点击，请手动核对" }
-        throw Miss("等待目标超时",absent)
+        throw Miss(if (endMessage.isEmpty()) "等待目标超时" else "$endMessage，等待目标超时",absent)
     }
 
     private fun List<Label>.loading() = any { it.score >= .70f && isLoadingLabel(it.text) }
@@ -1644,7 +1689,8 @@ class Player(
     }
 
     private suspend fun gesture(script: Script, step: Step, hit: Hit,
-                                retryWindow: AdaptiveWait? = null, dispatch: () -> Unit = {}): Boolean {
+                                retryWindow: AdaptiveWait? = null, searchSwipe: Boolean = false,
+                                dispatch: () -> Unit = {}): Boolean {
         batchGuard.attemptedInput = true
         // Retire the prior boundary before a DOWN can reach the device, including popup helpers.
         journal?.invalidate()
@@ -1684,7 +1730,7 @@ class Player(
                     // that is already in flight when the game's day changes.
                     if (batchGuard.currentGameDay?.invoke() == false)
                         throw Finished("已停止 · 游戏已跨刷新时间，请核对新的未完成任务")
-                    debug?.dispatch()
+                    if (!searchSwipe) debug?.dispatch()
                     dispatch()
                     first = false
                 }

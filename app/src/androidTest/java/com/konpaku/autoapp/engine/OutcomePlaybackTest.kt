@@ -10,6 +10,10 @@ import android.view.Surface
 import androidx.test.platform.app.InstrumentationRegistry
 import com.konpaku.autoapp.AutoApp
 import com.konpaku.autoapp.data.Game
+import com.konpaku.autoapp.data.ClickMode
+import com.konpaku.autoapp.data.ClickPlan
+import com.konpaku.autoapp.data.ListSearch
+import com.konpaku.autoapp.data.ResultSense
 import com.konpaku.autoapp.data.IncidentPhase
 import com.konpaku.autoapp.data.Reports
 import com.konpaku.autoapp.data.incidentFrames
@@ -118,6 +122,29 @@ class OutcomePlaybackTest {
         }
         store.save(script)
         return store.scripts().single().also { assertEquals(script, it) }
+    }
+
+    @Test fun listRetryWaitsForNewTitleAndOldButtonToDisappear() = runBlocking {
+        withTimeout(25_000) {
+            device.nextFrame = { if (device.taps.size < 2) reward else arrived }
+            val result = Outcome(text="REWARDS", all=true,
+                more=listOf(Outcome(text="领取奖励",sense=ResultSense.DISAPPEARS)))
+            val action = Step("查找",Kind.TAP_TEXT,text="领取奖励",outcome=result,
+                clicks=ClickPlan(ClickMode.UNTIL,4,400),listSearch=ListSearch(Region(10,80,500,286)))
+            val task = Script(game,"测试",listOf(action))
+            val player = Player(device,app.vision,store,onPause={ error(it) })
+            assertEquals("已完成 1 轮",player.play(task))
+            assertEquals(2,device.taps.size)
+        }
+    }
+
+    @Test fun fixedCountRunsOnlyTheRequestedNumber() = runBlocking {
+        withTimeout(15_000) {
+            val step=Step("连点",Kind.TAP,x=260,y=160,verifyResult=false,
+                clicks=ClickPlan(ClickMode.COUNT,3,150))
+            Player(device,app.vision,store,onPause={ error(it) }).play(Script(game,"连点",listOf(step)))
+            assertEquals(3,device.taps.size)
+        }
     }
 
     @After fun cleanup() { root.deleteRecursively() }

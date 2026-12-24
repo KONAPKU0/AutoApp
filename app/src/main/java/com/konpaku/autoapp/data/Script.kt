@@ -157,6 +157,7 @@ data class Step(
     val clicks: ClickPlan? = null,
     // Older IF steps share the primary region and threshold, without secondary filters.
     val secondCondition: ConditionStyle? = null,
+    val listSearch: ListSearch? = null,
 )
 
 @Serializable

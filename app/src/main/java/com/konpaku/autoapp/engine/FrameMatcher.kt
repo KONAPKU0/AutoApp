@@ -79,7 +79,7 @@ internal class FrameMatcher(
             val seen = if (active) guard.action else guard.done
             return Hit(seen.x, seen.y, positive = active)
         }
-        val region = step.region?.let { Rect(it.left, it.top, it.right, it.bottom) }
+        val region = (step.listSearch?.area ?: step.region)?.let { Rect(it.left, it.top, it.right, it.bottom) }
         if (step.modeChange()) {
             val after = requireNotNull(step.outcome)
             val both = labels.filter { region!!.contains(it.box.centerX(),it.box.centerY()) &&
@@ -137,6 +137,13 @@ internal class FrameMatcher(
                     ?.copy(positive = false)
             }
             return null
+        }
+        step.listSearch?.let { search ->
+            val item = evidence?.box ?: return null
+            val button = search.destination(item.centerX(),item.centerY(),labels.filter { it.score >= .76f }
+                .map { ListWord(it.text,it.box.centerX(),it.box.centerY()) })
+            if (button == null) vetoed = true // Do not scroll away from an item whose button is still loading.
+            return button
         }
         if (!scripted && step.kind != Kind.WAIT_IMAGE && step.kind != Kind.WAIT_TEXT) {
             val near = Rect(target.x - 48, target.y - 24, target.x + 48, target.y + 24)
@@ -304,6 +311,13 @@ internal class FrameMatcher(
                     (region == null || region.contains(label.box.centerX(), label.box.centerY()))
             }
             matchCount = found.size
+            if (step.listSearch != null && text == step.text) {
+                check(found.size <= 1) { "列表中存在多个同名目标，请改用更完整的文字或图片" }
+                found.singleOrNull()?.let {
+                    evidence = it
+                    return Hit(it.box.centerX(),it.box.centerY())
+                }
+            }
             if ((verifyingTarget || step.targetLink!=null) && step.kind==Kind.TAP_TEXT &&
                 text==step.text && found.size>1) {
                 vetoed=true
@@ -338,10 +352,17 @@ internal class FrameMatcher(
         val box = matchImage(image, step.threshold, bitmap, region,
             if (image == step.image) step.enhance else Enhancement(),
             if (image == step.image) step.imageGroup else null, labels,
-            checkRivals = step.kind == Kind.TAP_IMAGE && image == step.image && (step.localIcon() || step.layoutVersion>0),
+            checkRivals = image == step.image && (step.listSearch != null || step.kind == Kind.TAP_IMAGE && (step.localIcon() || step.layoutVersion>0)),
             requireSingle = step.layoutVersion>0,
             linkedTarget = (verifyingTarget || step.targetLink!=null) && step.kind.isTap() && image == step.image,
             checkTapState = step.kind == Kind.TAP_IMAGE && image == step.image) ?: return null
+        if (step.listSearch != null && image == step.image) {
+            val hit = evidence ?: return null
+            check(hit.secondScore < step.threshold || hit.score - hit.secondScore > .04f) {
+                "列表中存在相似图片，请增加定位文字或重新框选目标"
+            }
+            return Hit(box.centerX(),box.centerY())
+        }
         if (step.kind.isTap() && step.templateBox != null && image == step.image) return relativeHit(step, box)
         // A crop at the border is clamped, so its centre need not be the original press point.
         if (step.before.isNotBlank() && step.events.isNotEmpty() && step.image == image) {

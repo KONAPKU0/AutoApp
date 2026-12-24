@@ -66,7 +66,7 @@ internal fun FrameWorkbench(
     host: AutoApp, script: Script, index: Int, draft: Step, rule: RecognitionRule, result: Boolean,
     initial: FrameTool, previous: SampleSource?, onSource: (SampleSource) -> Unit,
     capture: SampleSource?, onCapture: ((SampleSource) -> Unit)?,
-    close: () -> Unit, apply: (RecognitionRule) -> Unit
+    close: () -> Unit, fixedTool: Boolean = false, apply: (RecognitionRule) -> Unit
 ) {
     val scope = rememberCoroutineScope()
     val game = script.game
@@ -233,7 +233,7 @@ internal fun FrameWorkbench(
             verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 FrameTool.entries.filter {
-                    if (initial == FrameTool.REJECT || initial == FrameTool.EXTRA || initial == FrameTool.ANCHOR) it == initial
+                    if (fixedTool || initial == FrameTool.REJECT || initial == FrameTool.EXTRA || initial == FrameTool.ANCHOR) it == initial
                     else it != FrameTool.REJECT && it != FrameTool.EXTRA && it != FrameTool.ANCHOR &&
                         (it != FrameTool.POINT || tap) && (it != FrameTool.SUGGEST || result)
                 }.forEach { option ->
@@ -245,7 +245,7 @@ internal fun FrameWorkbench(
             if (frame != null) Text("双指缩放和平移，点画面标签可刷新。", style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (analyzing) LinearProgressIndicator(Modifier.fillMaxWidth())
-            inspection?.suggestedArea?.takeIf { tool == FrameTool.TEST }?.let { area ->
+            inspection?.suggestedArea?.takeIf { tool == FrameTool.TEST && !fixedTool }?.let { area ->
                 TextButton({ apply(rule.copy(region = area, maskReport = null)) }) { Text("采用扩大的搜索范围") }
             }
             if (result && frame != null && onCapture != null && source != capture &&

@@ -42,6 +42,7 @@ internal fun Step.navigationTarget(): Boolean =
 // This is deliberately separate from navigation, which also grants repair privileges.
 private val combatModes = mapOf("手动" to "自动", "手動" to "自動", "manual" to "auto", "手動操作" to "自動操作")
 internal fun Step.modeChange(marker: Outcome? = outcome): Boolean {
+    if (listSearch != null) return false
     val scope = region ?: return false
     return kind == Kind.TAP_TEXT && verifyResult && marker != null && marker.more.isEmpty() &&
         marker.sense == com.konpaku.autoapp.data.ResultSense.APPEARS && region == marker.region &&
