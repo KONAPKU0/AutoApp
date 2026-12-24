@@ -30,6 +30,34 @@ class OfflineSimulationDeviceTest {
         outcome=Outcome(image="finished.png",region=area,threshold=.97f))
     @After fun cleanup() { root.deleteRecursively() }
 
+    @Test fun sharedButtonsRejectTwoIdenticalPeaksInAWideAreaOnInspectionAndPlayback() {
+        val broad=target.copy(region=frame)
+        val script=Script(game,"共享图标",listOf(broad))
+        save(script,false)
+        val inspection=FrameMatcher(script,store,app.vision,verifyingTarget=true)
+        val playback=FrameMatcher(script,store,app.vision)
+        val linked=broad.copy(targetLink=TargetLink("a".repeat(64),"b".repeat(64)))
+        val image=Bitmap.createBitmap(game.width,game.height,Bitmap.Config.ARGB_8888)
+        try {
+            val canvas=Canvas(image)
+            store.readTargetFrame(script,broad.before) { canvas.drawBitmap(it,0f,0f,null) }
+            assertNotNull(inspection.find(broad,image,emptyList()))
+            assertNotNull(playback.find(linked,image,emptyList()))
+            val original=Bitmap.createBitmap(image,crop.left,crop.top,crop.right-crop.left,crop.bottom-crop.top)
+            try { canvas.drawBitmap(original,240f,40f,null) } finally { original.recycle() }
+            assertNull(inspection.find(broad,image,emptyList()))
+            assertTrue(inspection.vetoed)
+            assertNull(playback.find(linked,image,emptyList()))
+            assertTrue(playback.vetoed)
+            val fallback=linked.copy(kind=Kind.TAP_TEXT,text="Menu")
+            assertNull(playback.find(fallback,image,emptyList()))
+            assertTrue(playback.vetoed)
+            val labels=listOf(Label("Menu",Rect(40,40,120,80),.99f),Label("Menu",Rect(240,40,320,80),.99f))
+            assertNull(playback.find(fallback,image,labels))
+            assertTrue(playback.vetoed)
+        } finally { image.recycle() }
+    }
+
     @Test fun widenedTextRegionRefusesAmbiguousOrPartialLabelsAtPlayback() {
         val user=Step("普通入口",Kind.TAP_TEXT,x=70,y=70,text="Menu",region=Region(10,10,270,150),
             layoutVersion=12,fuzzy=true)

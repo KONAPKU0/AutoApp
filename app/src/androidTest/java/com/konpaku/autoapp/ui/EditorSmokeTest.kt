@@ -113,6 +113,44 @@ class EditorSmokeTest {
         }
     }
 
+    @Test fun todayTodoShortcutOpensTheRecordingReviewWithoutStartingAQueue() {
+        val demo = Script(Game("test.local.quickreview","示例"),"合成待办",listOf(
+            Step("示例按钮",Kind.TAP_TEXT,x=90,y=45,text="Menu",outcome=Outcome(text="Inbox"),
+                reviewHint=ReviewHint("检查示例菜单"))))
+        val previous=app.screen
+        val simple=app.simpleHome
+        val hadPreference=app.displayPrefs.contains("simpleHome")
+        val scripts=app.scripts
+        val edited=app.editing
+        val review=app.reviewAfterRecording
+        val ledger=app.ledger.snapshot.value
+        check(app.draftFlow==null && !app.active && app.busy.isBlank())
+        launch()
+        try {
+            test.runOnMainSync {
+                app.chooseHome(true)
+                app.scripts=listOf(demo)
+                app.screen="今日"
+            }
+            node("待办 1",scroll=true)
+            node("检查示例菜单",false)
+            check(app.editing==demo && app.screen=="编辑")
+            node("关闭")
+            node("统一目标库",scroll=true)
+            node("关闭")
+            check(!app.active && app.ledger.snapshot.value==ledger)
+        } finally {
+            test.runOnMainSync {
+                app.reviewAfterRecording=review
+                app.scripts=scripts
+                app.chooseHome(simple)
+                if (!hadPreference) app.displayPrefs.edit().remove("simpleHome").apply()
+                app.editing=edited
+                app.screen=previous
+            }
+        }
+    }
+
     @Test fun stabilityAndGroupToolsStayOnTheSyntheticScript() {
         val script = Script(Game("test.local.reviewtools", "Test"), "复测工具",
             listOf(Step("检查页面",Kind.WAIT_TEXT,text="Tasks")))

@@ -98,7 +98,7 @@ private fun ColumnScope.TargetResults(host:AutoApp,script:Script,at:StepAddress,
         return
     }
     val passed=plan.uses.indices.filter { plan.uses[it].passed }.toSet()
-    val bulk=passed.filterNot { plan.uses[it].manualOnly }.toSet()
+    val bulk=plan.bulkSelection()
     if (plan.uses.isEmpty()) {
         Text("没有找到同游戏其他普通脚本中的关联或候选。请核对模板、文字和点击位置。")
         return
@@ -126,7 +126,8 @@ private fun ColumnScope.TargetResults(host:AutoApp,script:Script,at:StepAddress,
             Text("替换检测文字、模板、蒙版、阈值与查找范围。各自的录制画面、触点、超时和完成条件保留。每次更新都需确认。")
             selected.sorted().forEach { index ->
                 val row=plan.uses[index]
-                Text(row.script.name+" · "+row.at.label(row.script)+" · "+row.at.step(row.script).name)
+                Text(row.script.name+" · "+row.at.label(row.script)+" · "+row.at.step(row.script).name +
+                    if (row.manualOnly) "\n"+row.reason else "")
             }
         }},
         confirmButton={TextButton({close();host.updateTargets(script,plan,selected,emptyList())},enabled=ready) { Text("确认更新") }},

@@ -43,6 +43,8 @@ internal fun TodayScreen(host: AutoApp, check: (TaskRecord) -> Unit) {
     val board = remember(ledger,host.flows,host.scripts,now) { todayBoard(ledger,host.flows,host.scripts,now) }
     val colors = MaterialTheme.colorScheme
     var detail by remember { mutableStateOf<TaskRecord?>(null) }
+    var chooseRecording by remember { mutableStateOf(false) }
+    if (chooseRecording) QuickRecording(host) { chooseRecording=false }
     var opened by rememberSaveable { mutableStateOf("") }
     val ready = !host.active && host.busy.isBlank() && !host.configuringBatch && !host.preparingAlarm
     fun run() {
@@ -62,7 +64,7 @@ internal fun TodayScreen(host: AutoApp, check: (TaskRecord) -> Unit) {
         board.total > 0 && board.remaining == 0 -> "查看执行报告"
         board.remaining > 0 -> "执行剩余日常"
         host.games.isEmpty() -> "添加第一款游戏"
-        host.scripts.isEmpty() -> "去游戏库录制"
+        host.scripts.isEmpty() -> "录制第一个脚本"
         host.flows.isEmpty() -> "编排第一个流程"
         board.selected == 0 -> "选择托管流程"
         else -> "查看托管安排"
@@ -74,7 +76,7 @@ internal fun TodayScreen(host: AutoApp, check: (TaskRecord) -> Unit) {
             board.total > 0 && board.remaining == 0 -> host.screen = "执行报告"
             board.remaining > 0 -> run()
             host.games.isEmpty() -> host.screen = "添加游戏"
-            host.scripts.isEmpty() -> host.screen = "游戏"
+            host.scripts.isEmpty() -> chooseRecording = true
             host.flows.isEmpty() -> host.screen = "流程"
             else -> host.screen = "托管"
         }
@@ -86,6 +88,9 @@ internal fun TodayScreen(host: AutoApp, check: (TaskRecord) -> Unit) {
         }
         ledger.checkpoint?.takeUnless { host.active }?.let { ticket ->
             item { QueueRecoveryCard(host,ticket,ready,check) }
+        }
+        if (!host.active && host.scripts.isNotEmpty()) item {
+            QuickActions(host,ledger,ready,{ chooseRecording=true }) { detail=it }
         }
         item { VersionReviewCard(host) }
         item {

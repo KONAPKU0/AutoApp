@@ -223,6 +223,21 @@ internal fun RecordingReview(host: AutoApp, script: Script, pending: List<Deferr
                 if (pending.isEmpty()) item {
                     Text("已处理全部待办")
                     TextButton({ select(ReviewFilter.ALL) }) { Text("查看全部步骤") }
+                    if (!batch && host.simpleHome && host.draftFlow == null) {
+                        val nextTodo = remember(host.scripts,script.id) {
+                            recordingTodos(host.scripts).firstOrNull { it.script.id != script.id }
+                        }
+                        if (nextTodo != null) {
+                            val target = nextTodo.script
+                            FilledTonalButton(enabled=ready,onClick={
+                                if (!host.active && host.busy.isBlank() && target in host.scripts && host.draftFlow == null) {
+                                    close()
+                                    host.reviewAfterRecording=target.id
+                                    host.openEditor(target)
+                                }
+                            }) { Text("下一份待办 · " + target.game.name + " · " + target.name) }
+                        }
+                    }
                 }
                 items(pending, key = { it.path }) { entry ->
                     DeferredCard(host, script, entry, ready, ::inspect) { choice ->

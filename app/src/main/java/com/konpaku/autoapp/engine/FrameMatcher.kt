@@ -36,6 +36,7 @@ internal class FrameMatcher(
     private val inspectModel: Boolean = false,
     // Scoped to the first child of one confirmed task. Helpers and siblings cannot inherit it.
     internal val completionParent: Step? = null,
+    private val verifyingTarget: Boolean = false,
 ) {
     private val visual = VisualCheck(vision)
     internal var similarity: com.konpaku.autoapp.vision.IconSimilarity? = null
@@ -208,9 +209,15 @@ internal class FrameMatcher(
     private fun matchImage(image: String, threshold: Float, bitmap: Bitmap, region: Rect?,
                            enhance: Enhancement = Enhancement(), group: ImageGroup? = null,
                            labels: List<Label> = emptyList(), checkRivals: Boolean = false,
-                           checkTapState: Boolean = false, requireSingle:Boolean=false): Rect? {
+                           checkTapState: Boolean = false, requireSingle:Boolean=false,
+                           linkedTarget:Boolean=false): Rect? {
         fun accepted(hit: Label, ref: Bitmap? = null): Boolean {
             if (!hit.score.isFinite() || hit.score < threshold) return false
+            if (linkedTarget && (hit.score < .90f || !hit.secondScore.isFinite() ||
+                    hit.score - hit.secondScore <= .055f)) {
+                vetoed = true
+                return false
+            }
             if (checkTapState && requireSingle && !hit.layoutUnique(threshold)) {
                 vetoed=true
                 return false
@@ -242,7 +249,8 @@ internal class FrameMatcher(
         return try {
             val best = if (enhance.imageActive)
                 vision.matchEnhanced(bitmap, template, region, enhance, threshold)
-            else vision.match(bitmap, template, region, checkRivals)
+            // Plain templates only compute the strongest competing peak when requested.
+            else vision.match(bitmap, template, region, checkRivals || linkedTarget)
             testedImage = best
             best?.takeIf { accepted(it,template) }?.also { evidence = it }?.box
         } finally {
@@ -262,6 +270,11 @@ internal class FrameMatcher(
                     (region == null || region.contains(label.box.centerX(), label.box.centerY()))
             }
             matchCount = found.size
+            if ((verifyingTarget || step.targetLink!=null) && step.kind==Kind.TAP_TEXT &&
+                text==step.text && found.size>1) {
+                vetoed=true
+                return null
+            }
             if (step.layoutVersion>0 && step.kind==Kind.TAP_TEXT && text==step.text && found.isNotEmpty()) {
                 val only=found.singleOrNull()
                 if (only==null || only.score<.90f || !matchesText(only.text,text)) {
@@ -293,6 +306,7 @@ internal class FrameMatcher(
             if (image == step.image) step.imageGroup else null, labels,
             checkRivals = step.kind == Kind.TAP_IMAGE && image == step.image && (step.localIcon() || step.layoutVersion>0),
             requireSingle = step.layoutVersion>0,
+            linkedTarget = (verifyingTarget || step.targetLink!=null) && step.kind.isTap() && image == step.image,
             checkTapState = step.kind == Kind.TAP_IMAGE && image == step.image) ?: return null
         if (step.kind.isTap() && step.templateBox != null && image == step.image) return relativeHit(step, box)
         // A crop at the border is clamped, so its centre need not be the original press point.

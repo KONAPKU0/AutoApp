@@ -218,9 +218,13 @@ fun Editor(host: AutoApp, script: Script) {
                                 enabled = ready) { Text("撤销") }
                             TextButton({ redo?.let { host.saveEdit(it,1) } }, enabled = ready && redo != null) { Text("重做") }
                         }
-                        TextButton(modifier = Modifier.fillMaxWidth(), onClick = { tools = !tools }) {
-                            Text(if (tools) "收起工具" else "重新分析、历史与更多")
-                            Icon(if (tools) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown, null)
+                        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                            if (simple && !tools && !script.shared)
+                                TextButton(enabled=ready,onClick={dialog="targetLibrary"}) { Text("统一目标库") }
+                            TextButton(modifier = Modifier.weight(1f), onClick = { tools = !tools }) {
+                                Text(if (tools) "收起工具" else "重新分析、历史与更多")
+                                Icon(if (tools) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown, null)
+                            }
                         }
                         if (script.shared) FilledTonalButton(onClick = { dialog = "groups" },
                             modifier = Modifier.fillMaxWidth(), enabled = ready) { Text("批量更新引用") }

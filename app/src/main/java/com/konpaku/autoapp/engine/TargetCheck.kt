@@ -22,12 +22,14 @@ internal inline fun Store.readTargetFrame(script:Script,path:String,inspect:(Bit
 private fun Store.replayButton(script:Script, at:StepAddress, candidate:Step, vision:Vision,
                                assets:Map<String,ByteArray>):String {
     checkScript(at.replace(script,candidate),1,null)
-    val matcher=FrameMatcher(script,this,vision,drafts=assets,inspectModel=true)
+    val matcher=FrameMatcher(script,this,vision,drafts=assets,inspectModel=true,verifyingTarget=true)
     val marker=candidate.resultMarker(at.block(script).steps.getOrNull(at.index+1))
     readTargetFrame(script,candidate.before) { image ->
         val labels=matcher.read(image)
         check(safeIconPage(labels,candidate.x,candidate.y)) { "加载中或需要人工核实" }
-        val hit=checkNotNull(matcher.find(candidate,image,labels)) { "未命中录制位置" }
+        val hit=checkNotNull(matcher.find(candidate,image,labels)) {
+            if (matcher.vetoed) "识别有歧义或出现排除样本" else "未命中录制位置"
+        }
         check(hit.positive && !hit.approval && !matcher.vetoed && matcher.matchCount<=1) { "有歧义或需要人工核实" }
         check(abs(hit.x-candidate.x)<=12 && abs(hit.y-candidate.y)<=12) { "点击位置偏移超过 12 像素" }
         val match=matcher.testedImage

@@ -16,7 +16,11 @@ data class TargetLink(val key:String, val snapshot:String)
 internal data class TargetUse(val script:Script, val at:StepAddress, val reason:String,
     val stamp:String, val proposal:Step?, val note:String, val passed:Boolean=false,val manualOnly:Boolean=false)
 internal data class TargetPlan(val owner:Script, val at:StepAddress, val stamp:String,
-    val aliases:Map<String,String>, val uses:List<TargetUse>)
+    val aliases:Map<String,String>, val uses:List<TargetUse>) {
+    fun bulkSelection() = uses.indices.filterTo(mutableSetOf()) { i ->
+        uses[i].passed && !uses[i].manualOnly && uses[i].proposal!=null
+    }
+}
 
 private fun digest(text:String) = MessageDigest.getInstance("SHA-256").digest(text.toByteArray())
     .joinToString("") { (it.toInt() and 255).toString(16).padStart(2,'0') }
@@ -41,6 +45,48 @@ internal fun Script.libraryButtons() = stepIndex().filter { row ->
 
 // A key belongs to one original capture. Reordering a list cannot retarget its references.
 private fun Script.buttonKey(button:Step)=digest(id+"\n"+button.before)
+
+private fun List<Script>.linkedKeys():Set<String> = buildSet {
+    fun visit(step:Step) {
+        step.targetLink?.let { add(it.key) }
+        step.yes.forEach(::visit)
+        step.no.forEach(::visit)
+    }
+    for (script in this@linkedKeys) script.steps.forEach(::visit)
+}
+
+/** A restored copy must only refer to the matching source inside the same archive.
+ * Detached or ambiguous references keep their private detector and require manual linking. */
+internal class ImportedTargetLinks(library:List<Script>, remap:(String)->String) {
+    private data class Origin(val game:Game, val id:String, val newKey:String)
+    private val origins=buildMap<String,Origin> {
+        val linked=library.linkedKeys()
+        if (linked.isEmpty()) return@buildMap
+        for (script in library.filterNot { it.shared }) {
+            val copy=script.copy(id=remap(script.id))
+            val buttons=script.libraryButtons().map { it.at.step(script) }
+            val counts=buttons.groupingBy { it.before }.eachCount()
+            for (button in buttons) {
+                if (button.targetLink!=null || counts[button.before]!=1) continue
+                val key=script.buttonKey(button)
+                if (key in linked) put(key,Origin(script.game,script.id,copy.buttonKey(button)))
+            }
+        }
+    }
+
+    fun rebind(script:Script):Script {
+        fun mapped(step:Step):Step {
+            val link=step.targetLink?.let { old ->
+                origins[old.key]?.takeIf { it.id!=script.id && it.game.compatibleWith(script.game) }
+                    ?.let { old.copy(key=it.newKey) }
+            }
+            return step.copy(targetLink=link,manual=step.manual || step.targetLink!=null && link==null,
+                yes=step.yes.map(::mapped),no=step.no.map(::mapped))
+        }
+        return script.copy(steps=script.steps.map(::mapped))
+    }
+}
+
 private fun Step.detector()=Step("",kind,x=x,y=y,text=text,image=image,region=region,
     threshold=threshold,fuzzy=fuzzy,templateBox=templateBox,textAnchor=textAnchor,
     enhance=enhance,imageGroup=imageGroup,layoutVersion=layoutVersion)
@@ -88,6 +134,7 @@ internal fun Store.findTargets(owner:Script,at:StepAddress,nearIcon:(Script,Step
     check(library.any { it==owner }) { "脚本已修改，请重新打开" }
     val stamp=publicationDigest(owner)
     val key=owner.buttonKey(button)
+    val origins=library.linkedKeys()
     val known=identities(owner,button)
     val renames=mutableMapOf<String,String>()
     val template=button.detector().mapAssets { path ->
@@ -101,7 +148,8 @@ internal fun Store.findTargets(owner:Script,at:StepAddress,nearIcon:(Script,Step
             val old=entry.at.step(target)
             if (old.targetLink!=null && old.targetLink.key!=key) continue
             val signature=old.signature { file(target,it) }
-            var manualOnly=false
+            val protect=old.targetLink==null && (old.manual || old.layoutVersion>0)
+            var manualOnly=protect
             val proof=when {
                 old.targetLink!=null -> "已关联"
                 abs(old.x-button.x)>32 || abs(old.y-button.y)>32 -> continue
@@ -114,6 +162,8 @@ internal fun Store.findTargets(owner:Script,at:StepAddress,nearIcon:(Script,Step
                 }
                 else -> continue
             }
+            // A button already publishing to other scripts must stay an independent source.
+            if (origins.isNotEmpty() && target.buttonKey(old) in origins) continue
             val draft=old.withButton(template)
             val box=draft.templateBox
             val reason=when {
@@ -128,7 +178,12 @@ internal fun Store.findTargets(owner:Script,at:StepAddress,nearIcon:(Script,Step
             val proposed=if (reason.isNotEmpty()) null else draft.copy(targetLink=TargetLink(key,
                 ruleDigest(owner,old.withButton(button))))
             val changed=old.targetLink==null || proposed?.targetLink!=old.targetLink
-            uses+=TargetUse(target,entry.at,proof,version,proposed.takeIf { changed },
+            val description=when {
+                protect && old.layoutVersion>0 -> "$proof · 已适配改版，需单独确认"
+                protect -> "$proof · 已手工编辑，需单独确认"
+                else -> proof
+            }
+            uses+=TargetUse(target,entry.at,description,version,proposed.takeIf { changed },
                 if (!changed) "已是当前版本" else reason,manualOnly=manualOnly)
         }
     }

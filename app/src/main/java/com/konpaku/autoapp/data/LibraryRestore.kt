@@ -74,11 +74,12 @@ internal fun importLibrary(store: Store, ledger: DailyLedger, incoming: Incoming
         fun ref(id: String) = if (id.isBlank()) "" else scripts.getValue(id)
         fun copyName(name: String, duplicate: Boolean) = if (duplicate) "$name（导入）" else name
         try {
+            val targets = ImportedTargetLinks(index.scripts,::ref)
             val rebound = index.scripts.sortedByDescending { it.shared }.map {
                 val id = ref(it.id)
-                it.rebindGroups(::ref).copy(id = id, name = copyName(it.name,id != it.id)).also(staging::save)
+                targets.rebind(it).rebindGroups(::ref).copy(id = id, name = copyName(it.name,id != it.id)).also(staging::save)
             }
-            index.recordings.forEach { staging.saveRaw(it.rebindGroups(::ref).copy(id = ref(it.id))) }
+            index.recordings.forEach { staging.saveRaw(targets.rebind(it).rebindGroups(::ref).copy(id = ref(it.id))) }
             index.flows.forEach { plan ->
                 val id = flows.getValue(plan.id)
                 staging.persistFlow(plan.copy(id=id, name=copyName(plan.name,id!=plan.id), launchId=ref(plan.launchId),
