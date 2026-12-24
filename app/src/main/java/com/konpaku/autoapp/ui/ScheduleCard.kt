@@ -63,7 +63,7 @@ internal fun ScheduleCard(host:AutoApp, ready:Boolean, selected:Int, now:Instant
             Row(verticalAlignment=Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("定时托管 · $current",style=MaterialTheme.typography.titleMedium)
-                    if (plan.due>0 && scheduler.issue.isEmpty()) Text("下次 "+Instant.ofEpochMilli(plan.due).localStamp(),
+                    if (plan.due>0 && scheduler.issue.isEmpty()) Text((if (plan.branchOnly) "下次分支重查 " else "下次 ")+Instant.ofEpochMilli(plan.alarmAt).localStamp(),
                         style=MaterialTheme.typography.bodySmall)
                 }
                 TextButton(enabled=ready,onClick={editing=true}) { Text("定时设置") }

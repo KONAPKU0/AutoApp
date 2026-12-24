@@ -60,6 +60,8 @@ data class TaskRecord(
     val failureImage: String = "",
     val detail: TaskDetail = TaskDetail.UNKNOWN,
     val optionalSteps: Int = 0,
+    val branchAction: BranchAction = BranchAction.CONTINUE,
+    val retryAt: Long = 0L,
 ) {
     val isLaunch get() = partId == LAUNCH
     internal fun sameTask(other: TaskRecord) = pkg == other.pkg && date == other.date &&
@@ -90,6 +92,7 @@ data class BatchRun(
     val mode: BatchMode = BatchMode.ALL,
     val skipped: List<TaskRecord> = emptyList(),
     val deferFromHome: Boolean = false,
+    val wakes: List<BranchWake> = emptyList(),
 ) {
     val queue get() = items.map { it.script to it.rounds }
 }
@@ -124,6 +127,7 @@ data class LedgerSnapshot(
 
     internal fun prepare(
         plans: List<FlowPlan>, scripts: List<Script>, mode: BatchMode, instant: Instant,
+        wakes: List<BranchWake> = emptyList(),
     ): List<BatchRun> {
         val byId = scripts.associateBy { it.id }
         val runId = UUID.randomUUID().toString()
@@ -140,6 +144,8 @@ data class LedgerSnapshot(
             val calendar = setting(plan.game)
             val date = calendar.dateAt(instant)
             val parts = plan.todaysParts(date)
+            if (wakes.isNotEmpty() && (plan.game.pkg in blockedGames ||
+                wakes.none { it.plan == plan.id && it.date == date.toString() })) return@mapNotNull null
             if (parts.isEmpty()) return@mapNotNull null
             plan.problem(scripts)?.let { error("「${plan.name}」$it") }
             require(plan.parts.none { it.id == LAUNCH || it.id.isBlank() }) { "流程位置编号无效，请重新添加" }
@@ -148,7 +154,15 @@ data class LedgerSnapshot(
                     "请先在托管页核实「${it.gameName} · ${it.scriptName}」的结果"
                 }
             }
-            val startupFailed = plan.launchId.isNotEmpty() && prior(null)?.state == TaskState.FAILED
+            val launchRecord = if (plan.launchId.isNotEmpty()) prior(null) else null
+            if (mode == BatchMode.REMAINING && launchRecord?.deferredFor(date,instant) == true) return@mapNotNull null
+            val startupFailed = launchRecord?.state == TaskState.FAILED
+            val rechecks = wakes.filter { wake ->
+                val slot = parts.singleOrNull { it.id == wake.part }
+                val target = if (slot == null) launchRecord else prior(slot)
+                wake.at <= instant.toEpochMilli() && wake.matches(plan,slot,target,date)
+            }
+            val followers = rechecks.flatMap { it.followers }.toSet()
             val possible = mutableSetOf<String>()
             val items = parts.mapNotNull select@ { part ->
                 val previous = prior(part)
@@ -157,11 +171,14 @@ data class LedgerSnapshot(
                 if (part.requiresId.isNotEmpty() && part.requiresId !in possible) return@select null
                 val include = when (mode) {
                     BatchMode.ALL -> true
-                    BatchMode.REMAINING -> previous?.state != TaskState.VERIFIED
+                    BatchMode.REMAINING -> previous?.state != TaskState.VERIFIED &&
+                        previous?.deferredFor(date,instant) != true && (wakes.isEmpty() ||
+                            rechecks.any { it.part == part.id } || part in followers &&
+                            (previous == null || previous.updatedAt <= rechecks.minOf { it.at }))
                     BatchMode.FAILED -> previous?.state == TaskState.FAILED
                 }
                 if (include || previous?.state == TaskState.VERIFIED) possible += part.id
-                if (!include && previous?.state == TaskState.VERIFIED) {
+                if (wakes.isEmpty() && !include && previous?.state == TaskState.VERIFIED) {
                     // Attribute the skip to this batch day, leaving the original verified event intact.
                     skipped += previous.copy(date = date.toString())
                 }
@@ -172,7 +189,7 @@ data class LedgerSnapshot(
             val launching = if (plan.launchId.isEmpty()) emptyList()
                 else listOf(BatchItem(null, byId.getValue(plan.launchId), 1))
             BatchRun(plan, date, launching + items, calendar.skipGameOnError, runId, mode,
-                deferFromHome = calendar.deferFromHome)
+                deferFromHome = calendar.deferFromHome,wakes = wakes)
         }
         // A fully verified game must not start simply to mark its tasks as skipped.
         return if (runs.isEmpty() || skipped.isEmpty()) runs
@@ -267,10 +284,11 @@ class DailyLedger(private val root: File, private val clock: () -> Instant = { I
 
     fun dateFor(game: Game): LocalDate = data.value.setting(game).dateAt(clock())
 
-    fun planBatch(flows: List<FlowPlan>, scripts: List<Script>, mode: BatchMode): List<BatchRun> {
+    fun planBatch(flows: List<FlowPlan>, scripts: List<Script>, mode: BatchMode,
+                  wakes: List<BranchWake> = emptyList()): List<BatchRun> {
         checkReadable()
         val state = data.value
-        return state.prepare(state.ordered(flows).filter { it.id in state.selected }, scripts, mode, clock())
+        return state.prepare(state.ordered(flows).filter { it.id in state.selected }, scripts, mode, clock(),wakes)
     }
 
     /** A manual direct flow deliberately runs every eligible task, even when already verified. */
@@ -287,13 +305,13 @@ class DailyLedger(private val root: File, private val clock: () -> Instant = { I
         require(runs.isNotEmpty() && runs.distinctBy { it.plan.id }.size == runs.size) { "没有可执行的流程" }
         if (managed) {
             val planned = state.prepare(state.ordered(flows).filter { it.id in state.selected }, scripts,
-                runs.first().mode, now)
+                runs.first().mode, now,runs.first().wakes)
             check(planned.map { it.plan.id } == runs.map { it.plan.id }) { "勾选的游戏或顺序已变化，请重新开始" }
         }
         runs.forEach { run ->
             val current = flows.singleOrNull { it.id == run.plan.id }
             check(current == run.plan) { "流程已修改，请重新开始" }
-            val recalculated = state.prepare(listOf(run.plan), scripts, run.mode, now).singleOrNull()
+            val recalculated = state.prepare(listOf(run.plan), scripts, run.mode, now,run.wakes).singleOrNull()
             check(recalculated != null && recalculated.items == run.items && recalculated.date == run.date &&
                 recalculated.skipGameOnError == run.skipGameOnError && recalculated.deferFromHome == run.deferFromHome) {
                 "日期或任务已变化，请重新开始"
@@ -382,7 +400,7 @@ class DailyLedger(private val root: File, private val clock: () -> Instant = { I
     @Synchronized fun mark(
         run: BatchRun, index: Int, state: TaskState, reason: String = "", step: Int = 0, failureImage: String = "",
         lookupOnly: Boolean = false, detail: TaskDetail = TaskDetail.UNKNOWN, optionalSteps: Int = 0,
-        resumed: TaskRecord? = null,
+        resumed: TaskRecord? = null, branch: BranchReport? = null,
     ) {
         checkReadable()
         val now = clock().toEpochMilli()
@@ -397,11 +415,19 @@ class DailyLedger(private val root: File, private val clock: () -> Instant = { I
             check(prior?.state != TaskState.RUNNING || prior.runId == run.runId) { "该任务正在运行" }
         }
         val current = prior?.takeIf { it.runId == run.runId }
+        val deadline = branch?.exit?.takeIf { it.action == BranchAction.DELAY }?.let {
+            val at = Instant.ofEpochMilli(now).plusSeconds(60L*it.minutes)
+            if (old.setting(run.plan.game).dateAt(at) == run.date) at.toEpochMilli() else 0L
+        } ?: 0L
+        val action = branch?.exit?.action ?: BranchAction.CONTINUE
         val event = record.copy(
+            branchAction = if (action == BranchAction.DELAY && deadline == 0L) BranchAction.TODAY else action,
+            retryAt = deadline,
             detail = detail, optionalSteps = optionalSteps.coerceAtLeast(0),
             startedAt = current?.startedAt ?: now,
             step = if (step > 0) step else current?.step ?: 0,
-            reason = reason.lineSequence().first().take(200),
+            reason = ((if (action == BranchAction.DELAY && deadline == 0L) "已跨刷新时间，本日不补跑 · " else "") +
+                reason.lineSequence().first()).take(200),
             failureImage = failureImage.takeIf { it.matches(Regex("[a-zA-Z0-9_-]+\\.(png|jpg)")) }.orEmpty(),
         )
         // Keep this and recent game days intact even for unusually long batches. The report

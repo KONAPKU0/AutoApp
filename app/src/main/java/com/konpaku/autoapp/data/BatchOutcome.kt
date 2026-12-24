@@ -6,7 +6,7 @@ import kotlinx.serialization.Serializable
 @Serializable
 enum class TaskDetail { UNKNOWN, AUTOMATIC, ASSISTED, CONDITION, OPTIONAL, HOME_MISS }
 
-internal fun TaskRecord.outcomeText(fallback: String): String = when (state) {
+internal fun TaskRecord.outcomeText(fallback: String): String = branchLabel() ?: when (state) {
     TaskState.VERIFIED -> when (detail) {
         TaskDetail.AUTOMATIC -> "自动完成"
         TaskDetail.ASSISTED -> "人工协助完成"

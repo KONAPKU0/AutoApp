@@ -119,6 +119,10 @@ internal fun BranchEditor(
                         alternate = minOf(alternate, max - count)
                     } else RangeCount("取紧接的步骤", alternate, 0, max - count) { alternate = it }
                 }
+                BranchExitControls(if (isSecond) "条件二执行后" else "条件一执行后",
+                    if (isSecond) edited.noExit else edited.yesExit) {
+                    edited = if (isSecond) edited.copy(noExit=it) else edited.copy(yesExit=it)
+                }
                 Text("命中后 · " + group.joinToString(" → ") { it.name }.ifBlank { "跳过本段" },
                     color = MaterialTheme.colorScheme.primary)
             }

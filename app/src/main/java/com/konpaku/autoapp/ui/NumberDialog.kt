@@ -43,6 +43,8 @@ internal fun NumberDialog(
     val available = script.steps.take(index).mapNotNull { it.numberRule?.name }.distinct()
     val seed = generateSequence(1) { it + 1 }.map { "数值$it" }.first { it !in available }
     var rule by remember { mutableStateOf(old ?: NumberRule(seed)) }
+    var positiveExit by remember { mutableStateOf(if (old == null) BranchExit() else step.yesExit) }
+    var negativeExit by remember { mutableStateOf(if (old == null) BranchExit() else step.noExit) }
     var area by remember { mutableStateOf(step.region.takeIf { old != null }) }
     var operand by remember { mutableStateOf(rule.operand.toString()) }
     var threshold by remember { mutableStateOf(rule.threshold.toString()) }
@@ -142,6 +144,8 @@ internal fun NumberDialog(
                 Text("试算 · $raw → ${preview.value} · $verdict",color = MaterialTheme.colorScheme.primary)
             } else if (raw != null) Text("参数有误或结果超出整数范围")
             if (!storeOnly) {
+                BranchExitControls("成立执行后",positiveExit) { positiveExit = it }
+                BranchExitControls("否则执行后",negativeExit) { negativeExit = it }
                 if (edit == null) {
                     val remaining = script.steps.size - index
                     RangeCount("从第 ${index+1} 步起", count, 1, remaining) {
@@ -163,15 +167,20 @@ internal fun NumberDialog(
         TextButton(onClick = {
             try {
                 val box = area.takeIf { capture }
+                fun Step.applyExits() = if (storeOnly) copy(yesExit=BranchExit(),noExit=BranchExit())
+                    else copy(yesExit=positiveExit,noExit=negativeExit)
                 if (edit == null) {
-                    val changed = script.addNumberRule(index, if (storeOnly) 0 else count,
+                    val inserted = script.addNumberRule(index, if (storeOnly) 0 else count,
                         if (storeOnly) 0 else alternate, current, box)
+                    val changed = inserted.copy(steps = inserted.steps.mapIndexed { i,s ->
+                        if (i==index) s.applyExits() else s
+                    })
                     checkScript(changed,1,null)
                     host.saveEdit(changed)
                     close()
                 } else {
                     val updated = timeout.applyTo(step).copy(name = current.description(), numberRule = current,
-                        region = box, manual = true)
+                        region = box, manual = true).applyExits()
                     updated.checkNumberRule()
                     edit(updated)
                 }

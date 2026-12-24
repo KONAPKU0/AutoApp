@@ -159,6 +159,8 @@ data class Step(
     val secondCondition: ConditionStyle? = null,
     val listSearch: ListSearch? = null,
     val numberRule: NumberRule? = null,
+    val yesExit: BranchExit = BranchExit(),
+    val noExit: BranchExit = BranchExit(),
 )
 
 @Serializable

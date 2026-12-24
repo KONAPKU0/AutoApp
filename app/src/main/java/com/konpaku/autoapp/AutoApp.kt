@@ -1083,7 +1083,7 @@ class AutoApp : Application() {
             try {
                 status = "检查今日未完成任务"
                 caller.update()
-                val runs = withContext(Dispatchers.IO) { ledger.scheduledQueue(flows,scripts) }
+                val runs = withContext(Dispatchers.IO) { ledger.scheduledQueue(flows,scripts,grant) }
                 if (runs.isEmpty()) {
                     scheduler.report("定时托管已检查","所选流程没有未完成的任务，未启动游戏")
                     caller.stopSelfResult(startId)
@@ -1301,6 +1301,7 @@ class AutoApp : Application() {
                         if (recorder != null) status = "终点已核验 · 正在续录"
                     }
                     notice = status
+                    if (alarm != null && !manualStop && !cancelBatch) scheduler.scheduleBranches(alarm,runs)
                     if (managed) scheduler.report(if (alarm != null) "定时托管结果" else "托管结果",
                         status, scheduled = alarm != null)
                     refresh()
@@ -1510,7 +1511,7 @@ class AutoApp : Application() {
             },
             onResult = { i,ok,reason,step,image,acted ->
                 tracker?.end(i,ok,reason,step,image,acted || (resumed != null && i == 0),p.skippedByRule,p.batchGuard.assisted,
-                    p.batchGuard.explicitCondition,p.optionalSteps)
+                    p.batchGuard.explicitCondition,p.optionalSteps,p.branchReport)
             })
         p.batchGuard.managed = managed
         p.autoRepair = displayPrefs.getBoolean(com.konpaku.autoapp.engine.AUTO_REPAIR,false)

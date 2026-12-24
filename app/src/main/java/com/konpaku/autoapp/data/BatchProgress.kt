@@ -17,6 +17,8 @@ internal class BatchProgress(val ledger: DailyLedger, val run: BatchRun, private
         private set
     var skipped = 0
         private set
+    private var exitSkips = 0
+    private var launchSkipped = false
     var assisted = 0
         private set
     var satisfied = 0
@@ -30,6 +32,11 @@ internal class BatchProgress(val ledger: DailyLedger, val run: BatchRun, private
      * When re-running all tasks a previous run's success cannot satisfy a newly skipped parent. */
     fun mayBegin(index: Int): Boolean {
         check(!open)
+        if (launchSkipped) {
+            ledger.mark(run,index,TaskState.SKIPPED,"启动脚本按条件跳过")
+            blocked++
+            return false
+        }
         var required = run.items[index].part?.requiresId.orEmpty()
         if (required.isEmpty()) return true
         val state = ledger.snapshot.value
@@ -60,16 +67,23 @@ internal class BatchProgress(val ledger: DailyLedger, val run: BatchRun, private
     }
     fun end(index: Int, confirmed: Boolean, failure: String, step: Int, image: String, acted: Boolean,
             skippedByRule: Boolean = false, helped: Boolean = false, satisfiedByCondition: Boolean = false,
-            optionalSteps: Int = 0) {
+            optionalSteps: Int = 0, branch: BranchReport? = null) {
         check(current == index && open)
         when {
+            branch != null && branch.exit.action in setOf(BranchAction.TODAY,BranchAction.LATER,BranchAction.DELAY) -> {
+                ledger.mark(run,index,TaskState.SKIPPED,branch.reason,step,lookupOnly=true,branch=branch)
+                if (run.items[index].part == null) launchSkipped = true
+                exitSkips++
+                skipped++
+            }
             confirmed && failure.isBlank() -> {
                 val source = when {
                     helped -> TaskDetail.ASSISTED
-                    satisfiedByCondition && !acted -> TaskDetail.CONDITION
+                    branch != null || (satisfiedByCondition && !acted) -> TaskDetail.CONDITION
                     else -> TaskDetail.AUTOMATIC
                 }
-                ledger.mark(run,index,TaskState.VERIFIED,step=step,detail=source,optionalSteps=optionalSteps)
+                ledger.mark(run,index,TaskState.VERIFIED,reason=branch?.reason.orEmpty(),step=step,
+                    detail=source,optionalSteps=optionalSteps,branch=branch)
                 if (run.items[index].part != null) {
                     completedTasks++
                     if (source == TaskDetail.ASSISTED) assisted++
@@ -105,7 +119,8 @@ internal class BatchProgress(val ledger: DailyLedger, val run: BatchRun, private
     fun summary(): String = listOfNotNull("已验证 $completedTasks 项",
         if (assisted>0) "人工协助 $assisted 项" else null,
         if (satisfied>0) "条件已满足 $satisfied 项" else null,
-        if (skipped>0) "超时跳过 $skipped 项" else null,
+        if (exitSkips>0) "按分支暂缓 $exitSkips 项" else null,
+        if (skipped>exitSkips) "超时跳过 ${skipped-exitSkips} 项" else null,
         if (blocked>0) "前置未通过 $blocked 项" else null,
         if (failed>0) "失败 $failed 项" else null,
         if (review>0) "待核实 $review 项" else null).joinToString(" · ")

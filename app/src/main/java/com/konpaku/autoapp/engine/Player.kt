@@ -4,6 +4,9 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.SystemClock
 import com.konpaku.autoapp.data.Kind
+import com.konpaku.autoapp.data.BranchAction
+import com.konpaku.autoapp.data.BranchReport
+import com.konpaku.autoapp.data.exitAfter
 import com.konpaku.autoapp.data.ClickMode
 import com.konpaku.autoapp.data.ReceiptTimeout
 import com.konpaku.autoapp.data.IncidentPhase
@@ -67,6 +70,9 @@ class Player(
             .getOrNull()?.also { currentBook = script to it }
     }
 
+    private class ExitBranch(val report: BranchReport) : Exception()
+    internal var branchReport: BranchReport? = null
+        private set
     private class SkipScript(val reason: String, val viaHome: Boolean) : Exception()
     internal var skippedByRule = false
         private set
@@ -380,6 +386,7 @@ class Player(
                 trace.clear()
                 if (resumeBoundary!=null) event("RESUME","从断点继续",bookmark?.round ?: 1,0)
                 timeline.clear()
+                branchReport = null
                 skippedByRule = false
                 skippedSteps = 0
                 matchedAnyTarget = false
@@ -408,7 +415,9 @@ class Player(
                     PlaybackBudget(it, SystemClock.elapsedRealtime())
                 }
                 if (trial != null) {
-                    execute(script, matcher, script.steps[trial], 1, trial + 1, script.steps.getOrNull(trial + 1))
+                    try {
+                        execute(script, matcher, script.steps[trial], 1, trial + 1, script.steps.getOrNull(trial + 1))
+                    } catch (signal: ExitBranch) { return@withContext signal.report.reason }
                     checkBudget()
                     return@withContext "单步完成"
                 }
@@ -437,9 +446,9 @@ class Player(
                     val problem = if (ok) "" else lastFailure
                     val touched = acted || batchGuard.manualInput || (!verified && batchGuard.attemptedInput)
                     onResult(index,verified,problem,currentStep,failureImage,touched)
-                    if (batchGuard.requiresReview(verified,touched,skippedByRule,problem))
+                    if (branchReport == null && batchGuard.requiresReview(verified,touched,skippedByRule,problem))
                         throw Finished("已停止 · 结果未确认，请在托管页核实后继续")
-                    record(script, if (ok) "已完成 $rounds 轮" + skipSummary(skippedSteps) else "已跳过 · $lastFailure",
+                    record(script, branchReport?.reason ?: if (ok) "已完成 $rounds 轮" + skipSummary(skippedSteps) else "已跳过 · $lastFailure",
                         verified && skippedSteps==0 && !batchGuard.manualInput && !skippedByRule && resumeBoundary==null)
                 } catch (done: Finished) {
                     if (!debugging) record(script, done.status)
@@ -447,6 +456,7 @@ class Player(
                 }
             }
             val status = when {
+                onSegment == null && branchReport != null -> requireNotNull(branchReport).reason
                 skipped > 0 -> "已完成 ${queue.size-failed-blocked-skipped} 项 · 跳过 $skipped 项" +
                     (if (failed > 0) " · 失败跳过 $failed 项" else "") +
                     (if (blocked > 0) " · 前置未通过 $blocked 项" else "")
@@ -530,6 +540,25 @@ class Player(
                     lastFailure = ""
                     failureImage = ""
                     journal?.invalidate()
+                } catch (signal: ExitBranch) {
+                    checkRunningOrPause()
+                    if (unverifiedAction || batchGuard.manualInput) {
+                        confirmed = false
+                        lastFailure = "操作结果待核实，未采用分支出口"
+                        return false
+                    }
+                    if (!debugging && (script.recovery.returnHome || (flow && assist.betweenParts))) restoreHome(script,matcher)
+                    if (unverifiedAction || batchGuard.manualInput) {
+                        confirmed = false
+                        lastFailure = "还原页面后操作结果待核实"
+                        return false
+                    }
+                    branchReport = signal.report
+                    batchGuard.explicitCondition = true
+                    confirmed = signal.report.exit.action == BranchAction.DONE
+                    skippedByRule = !confirmed
+                    lastFailure = if (confirmed) "" else signal.report.reason
+                    return confirmed
                 } catch (skip: SkipScript) {
                     checkRunningOrPause()
                     if (skip.viaHome) restoreHome(script,matcher)
@@ -830,6 +859,11 @@ class Player(
                     }
                     executeSteps(script, matcher, body, round, index,
                         completion=step.takeIf { hit.positive && it.completionGuard!=null })
+                }
+                if (!auxiliary) step.exitAfter(hit.positive,hit.reading)?.let {
+                    event("EXIT",it.reason)
+                    onProgress(round,index,it.reason)
+                    throw ExitBranch(it)
                 }
             }
             else -> {
@@ -1460,6 +1494,10 @@ class Player(
                             continue
                         }
                     }
+                    // Resuming a result timeout only observes. Even an explicit retry policy
+                    // must wait for the user's distinct one-tap command once we have paused.
+                    sent?.interrupted = true
+                    sent?.watch?.suspendRetries()
                     if (e is ManualScreen) debug?.restrict()
                     if (gate.acknowledged(State.RUNNING)) {
                         if (!routeError && !trialRun && e !is ManualScreen && currentStep > 0 && recovering == null &&

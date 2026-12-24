@@ -9,6 +9,8 @@ import android.view.Surface
 import androidx.test.platform.app.InstrumentationRegistry
 import com.konpaku.autoapp.AutoApp
 import com.konpaku.autoapp.data.Game
+import com.konpaku.autoapp.data.BranchAction
+import com.konpaku.autoapp.data.BranchExit
 import com.konpaku.autoapp.data.ImageMarker
 import com.konpaku.autoapp.data.Kind
 import com.konpaku.autoapp.data.Region
@@ -113,6 +115,18 @@ class BranchPlaybackTest {
         assertEquals("Verify home", visited.last())
         val branchEvent = store.file(store.scripts().single(),"last-run.tsv").readLines().single { "\tBRANCH\t" in it }
         assertTrue(branchEvent.endsWith(if (enabled) "Already enabled" else "Enable"))
+    }
+
+    @Test fun explicitDelayedEmptyBranchEndsAllRoundsWithoutFollowingTap() {
+        assets()
+        val state = branch.copy(no = emptyList(), noExit = BranchExit(BranchAction.DELAY,15))
+        val sample = script.copy(steps = listOf(state) + script.steps.drop(1))
+        val device = FakeDevice(game.pkg,listOf(Page(screen("on" to primary,"exit" to exit),null)))
+        val player = Player(device, vision, store,onPause={ error(it) })
+        val result = runBlocking { withTimeout(60_000) { player.play(sample,3) } }
+        assertTrue(result,result.contains("延迟重查"))
+        assertEquals(15,player.branchReport?.exit?.minutes)
+        assertEquals(0,device.taps)
     }
 
     @Test fun missingEvidenceDoesNotSelectTheNegativeBranch() {

@@ -8,6 +8,7 @@ import com.konpaku.autoapp.data.Script
 import com.konpaku.autoapp.data.Step
 import com.konpaku.autoapp.data.TimeoutAction
 import com.konpaku.autoapp.data.checkNumberRule
+import com.konpaku.autoapp.data.checkExits
 import java.text.Normalizer
 
 internal fun normalized(value: String): String =
@@ -156,6 +157,7 @@ private fun checkStep(game: Game, step: Step, depth: Int) {
     }
     step.listSearch?.error(game,step)?.let { throw IllegalArgumentException(it) }
     step.checkNumberRule()
+    step.checkExits()
     if (step.completionGuard != null) step.checkCompletionGuard(game)
     if (step.pageRoutes.isNotEmpty()) step.checkPageRoutes()
     if (step.demonstratedWidth != 0) step.validateSeries()

@@ -136,6 +136,30 @@ internal class BatchScheduler(private val host: AutoApp) {
         return replace(ticket.plan(rule,Instant.now(),ZoneId.systemDefault(),exactAllowed))
     }
 
+    fun scheduleBranches(grant: AlarmTicket, runs: List<BatchRun>) {
+        val zone = ZoneId.systemDefault()
+        val now = Instant.now()
+        if (grant.rule.mode != ScheduleMode.AUTO || grant.rule != ticket.rule ||
+            grant.zoneId != zone.id || !exactAllowed || !readyForAuto) return
+        val state = host.ledger.snapshot.value
+        val fresh = state.records.mapNotNull { event ->
+            val run = runs.singleOrNull { it.runId == event.runId && it.plan.id == event.planId &&
+                state.setting(it.plan.game).dateAt(now) == it.date } ?: return@mapNotNull null
+            event.wake()?.let { wake ->
+                // An earlier slot can mature while a later game is still active.
+                wake.includeChildren(run,event.isLaunch)
+                    .copy(at=maxOf(wake.at,now.plusSeconds(5).toEpochMilli()))
+            }
+        }
+        if (fresh.isEmpty()) return
+        val future = ticket.wakes.filter { wake -> state.records.any { it.runId == wake.source &&
+            it.planId == wake.plan && it.partId == wake.part && it.wake() != null } }
+        val next = ticket.copy(wakes=(fresh+future).distinctBy { it.plan to it.part })
+        // Preserve a pending busy-slot retry. Its alarm will re-plan the queued branch checks.
+        if (ticket.retryAt > 0 || ticket.alarmAt <= now.toEpochMilli()) replace(next)
+        else replace(next.plan(next.rule,now,zone,exactAllowed))
+    }
+
     fun restore(force: Boolean = false) {
         val old = ticket
         if (old.rule.mode == ScheduleMode.OFF) return
@@ -167,7 +191,8 @@ internal class BatchScheduler(private val host: AutoApp) {
                 return
             }
         }
-        val day = Instant.ofEpochMilli(current.due).atZone(zone).toLocalDate().toString()
+        val day = if (current.branchOnly) current.consumedDay
+            else Instant.ofEpochMilli(current.due).atZone(zone).toLocalDate().toString()
         if (!replace(current.plan(current.rule,now,zone,exactAllowed,day))) {
             report("定时托管未启动",issue)
             return

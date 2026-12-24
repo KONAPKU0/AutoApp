@@ -62,7 +62,7 @@ internal fun TodayScreen(host: AutoApp, check: (TaskRecord) -> Unit) {
         host.active -> if (host.game == null) "执行中" else "查看游戏画面"
         board.canContinueOthers -> "执行其他游戏"
         board.checks.isNotEmpty() -> "核实任务结果"
-        board.total > 0 && board.remaining == 0 -> "查看执行报告"
+        board.waitingOnly || board.total > 0 && board.remaining == 0 -> "查看执行报告"
         board.remaining > 0 -> "执行剩余日常"
         host.games.isEmpty() -> "添加第一款游戏"
         host.scripts.isEmpty() -> "录制第一个脚本"
@@ -75,7 +75,7 @@ internal fun TodayScreen(host: AutoApp, check: (TaskRecord) -> Unit) {
             host.active -> { if (host.game != null) host.screen = "预览" }
             board.canContinueOthers -> run()
             board.checks.isNotEmpty() -> check(board.checks.first())
-            board.total > 0 && board.remaining == 0 -> host.screen = "执行报告"
+            board.waitingOnly || board.total > 0 && board.remaining == 0 -> host.screen = "执行报告"
             board.remaining > 0 -> run()
             host.games.isEmpty() -> host.screen = "添加游戏"
             host.scripts.isEmpty() -> chooseRecording = true
@@ -166,6 +166,7 @@ private fun TodayHeader(board: TodayBoard, primary: String, enabled: Boolean, ac
                         board.selected == 0 -> "还没有托管流程"
                         board.total == 0 -> "今天没有安排"
                         board.checks.isNotEmpty() -> "待核实 ${board.checks.size} 项"
+                        board.waitingOnly -> "已暂缓 ${board.waiting} 项"
                         board.remaining == 0 && board.failures == 0 -> "全部已验证"
                         board.remaining == 0 -> "请检查启动异常"
                         else -> "还剩 ${board.remaining} 项"
@@ -176,6 +177,7 @@ private fun TodayHeader(board: TodayBoard, primary: String, enabled: Boolean, ac
                         board.total == 0 -> "已按各游戏的重置时间和执行日期筛选。"
                         board.canContinueOthers -> "待核实的游戏将保留，其余游戏按顺序运行。"
                         board.checks.isNotEmpty() -> "确认上次结果后才能继续。"
+                        board.waitingOnly -> board.waitingNote ?: "等待前置任务"
                         board.failures > 0 -> "${board.failures} 项异常，展开游戏查看原因"
                         board.remaining == 0 -> "${board.games.size} 款游戏 · 已验证 ${board.verified} 项"
                         board.remainingMs == null -> "已验证 ${board.verified} 项 · 暂无完整耗时记录"
@@ -246,6 +248,10 @@ private fun TodayLine(row: TodayTask, ready: Boolean, inspect: (TaskRecord)->Uni
                 Text(row.title + if (row.rounds > 1) " × ${row.rounds}" else "",style=type.titleSmall,modifier=Modifier.weight(1f))
                 Text(row.caption,style=type.labelLarge,color=if (row.attention) colors.error else colors.primary)
             }
+            if (row.record?.branchLabel() != null)
+                Text(row.record.reason,style=type.bodySmall,maxLines=3,overflow=TextOverflow.Ellipsis)
+            else if (row.deferred && row.state != TaskState.VERIFIED)
+                Text("等待前置任务",style=type.bodySmall)
             row.record?.takeIf { it.needsAttention }?.let { record ->
                 if (record.reason.isNotBlank()) Text(record.reason,style=type.bodySmall,maxLines=2,overflow=TextOverflow.Ellipsis)
                 Row {

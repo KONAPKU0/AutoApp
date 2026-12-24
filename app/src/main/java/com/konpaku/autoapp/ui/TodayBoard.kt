@@ -10,6 +10,7 @@ internal data class TodayTask(
     val part: FlowPart?,
     val title: String,
     val record: TaskRecord?,
+    val deferred: Boolean = false,
 ) {
     val state get() = record?.state ?: TaskState.PENDING
     val rounds get() = part?.repeatCount ?: 1
@@ -37,7 +38,10 @@ internal data class TodayBoard(
     val remaining = total - verified
     val checks = rows.mapNotNull { it.record?.takeIf { r -> r.state == TaskState.REVIEW } }
     private val held = rows.filter { it.state == TaskState.REVIEW }.map { it.plan.game.pkg }.toSet()
-    private val runnable = rows.filter { it.part != null && it.state != TaskState.VERIFIED && it.plan.game.pkg !in held }
+    private val runnable = rows.filter { it.part != null && !it.deferred && it.state != TaskState.VERIFIED && it.plan.game.pkg !in held }
+    val waiting = rows.count { it.part != null && it.deferred && it.state != TaskState.VERIFIED }
+    val waitingOnly = waiting > 0 && runnable.isEmpty() && checks.isEmpty()
+    val waitingNote = rows.firstNotNullOfOrNull { if (it.deferred) it.record?.branchLabel() else null }
     val canContinueOthers = held.isNotEmpty() && runnable.isNotEmpty()
     val failures = rows.count { it.state == TaskState.FAILED }
     val running = rows.firstOrNull { it.state == TaskState.RUNNING }
@@ -68,9 +72,17 @@ internal fun todayBoard(
         val eligible = plan.todaysParts(day)
         buildList {
             if (eligible.isNotEmpty() && plan.launchId.isNotEmpty())
-                add(TodayTask(plan,day,null,names[plan.launchId] ?: "缺少启动脚本",snapshot.record(plan,day,null)))
-            for (part in eligible) add(TodayTask(plan,day,part,names[part.scriptId] ?: "缺少脚本",
-                snapshot.record(plan,day,part)))
+                add(TodayTask(plan,day,null,names[plan.launchId] ?: "缺少启动脚本",snapshot.record(plan,day,null),
+                    snapshot.record(plan,day,null)?.deferredFor(day,time) == true))
+            val possible = mutableSetOf<String>()
+            val heldLaunch = plan.launchId.isNotBlank() && snapshot.record(plan,day,null)?.deferredFor(day,time) == true
+            for (part in eligible) {
+                val record = snapshot.record(plan,day,part)
+                val deferred = heldLaunch || record?.deferredFor(day,time) == true ||
+                    (part.requiresId.isNotEmpty() && part.requiresId !in possible)
+                if (!deferred) possible += part.id
+                add(TodayTask(plan,day,part,names[part.scriptId] ?: "缺少脚本",record,deferred))
+            }
         }
     }
     val history = snapshot.history.filter { it.planId in days && it.date == days[it.planId].toString() }
@@ -87,7 +99,7 @@ private data class TimingKey(val pkg: String,val scriptId: String,val rounds: In
 
 /** Recent median of successful attempts only. Missing samples never become a zero-second forecast. */
 private fun estimate(rows: List<TodayTask>, history: List<TaskRecord>, now: Instant): Long? {
-    if (rows.any { it.state == TaskState.REVIEW }) return null
+    if (rows.any { it.state == TaskState.REVIEW || it.deferred }) return null
     val durations = history.filter { it.state == TaskState.VERIFIED && it.planId.isNotEmpty() &&
         it.detail != TaskDetail.ASSISTED && it.detail != TaskDetail.CONDITION &&
         it.updatedAt <= now.toEpochMilli() && it.startedAt >= 0 && it.updatedAt - it.startedAt in 1..7_200_000L }

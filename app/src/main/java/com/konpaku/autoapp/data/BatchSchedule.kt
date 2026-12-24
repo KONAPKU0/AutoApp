@@ -50,12 +50,22 @@ internal data class AlarmTicket(
     val exact: Boolean = false,
     val consumedDay: String = "",
     val retryAt: Long = 0L,
+    val wakes: List<BranchWake> = emptyList(),
+    val branchOnly: Boolean = false,
 ) {
+    /** Only the exact ledger entries from a completed scheduled run are eligible. */
+    fun rechecks(now: Instant): List<BranchWake> =
+        if (branchOnly) wakes.filter { it.at <= now.toEpochMilli() } else emptyList()
+
     fun plan(schedule: BatchSchedule, now: Instant, zone: ZoneId, canExact: Boolean,
              consumed: String = if (schedule == rule) consumedDay else ""): AlarmTicket {
         val next = schedule.next(now, zone, consumed) ?: return AlarmTicket(rule = schedule)
-        return AlarmTicket(schedule, UUID.randomUUID().toString(), next.toEpochMilli(), zone.id,
-            canExact && schedule.mode == ScheduleMode.AUTO, consumed)
+        val future = if (schedule != rule || schedule.mode != ScheduleMode.AUTO || zone.id != zoneId) emptyList()
+            else wakes.filter { it.at > now.toEpochMilli() && Instant.ofEpochMilli(it.at).atZone(zone).dayOfWeek.value in schedule.days }
+        val deadline = future.minOfOrNull { it.at } ?: Long.MAX_VALUE
+        val branch = deadline < next.toEpochMilli()
+        return AlarmTicket(schedule, UUID.randomUUID().toString(), minOf(next.toEpochMilli(),deadline), zone.id,
+            canExact && schedule.mode == ScheduleMode.AUTO, consumed,wakes=future,branchOnly=branch)
     }
 
     val alarmAt: Long get() = maxOf(due, retryAt)
@@ -74,8 +84,12 @@ internal data class AlarmTicket(
         val whenDue = Instant.ofEpochMilli(due)
         val date = whenDue.atZone(zone).toLocalDate()
         if (retryAt > 0 && now.toEpochMilli() < retryAt) return AlarmDecision.IGNORE
-        if (zone.id != zoneId || now < whenDue || date.toString() == consumedDay ||
-            rule.next(whenDue.minusMillis(1), zone) != whenDue) return AlarmDecision.REPLAN
+        if (zone.id != zoneId || now < whenDue) return AlarmDecision.REPLAN
+        if (branchOnly) {
+            if (rule.mode != ScheduleMode.AUTO || date.dayOfWeek.value !in rule.days ||
+                wakes.none { it.at == due }) return AlarmDecision.REPLAN
+        } else if (date.toString() == consumedDay || rule.next(whenDue.minusMillis(1), zone) != whenDue)
+            return AlarmDecision.REPLAN
         if (now.atZone(zone).toLocalDate() != date) return AlarmDecision.MISSED
         if (rule.mode != ScheduleMode.AUTO || !exact || !canExact) return AlarmDecision.REMIND
         return if (now > whenDue.plusSeconds(if (rule.catchUpMinutes == 0) 600 else rule.catchUpMinutes * 60L)) AlarmDecision.MISSED else AlarmDecision.RUN
@@ -83,8 +97,12 @@ internal data class AlarmTicket(
 }
 
 /** Same ordering, status checks and local-day rules as the manual unfinished-only button. */
-internal fun DailyLedger.scheduledQueue(flows: List<FlowPlan>, scripts: List<Script>): List<BatchRun> =
-    planBatch(flows, scripts, BatchMode.REMAINING)
+internal fun DailyLedger.scheduledQueue(flows: List<FlowPlan>, scripts: List<Script>,
+                                       grant: AlarmTicket? = null): List<BatchRun> {
+    val wakes = grant?.rechecks(Instant.now()).orEmpty()
+    if (grant?.branchOnly == true && wakes.isEmpty()) return emptyList()
+    return planBatch(flows, scripts, BatchMode.REMAINING, wakes)
+}
 
 /** A later game or segment must never be charged to an obsolete game-day ledger. */
 internal fun DailyLedger.checkScheduledDay(run: BatchRun) {

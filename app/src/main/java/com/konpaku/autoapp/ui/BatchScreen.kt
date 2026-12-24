@@ -336,7 +336,7 @@ private fun BatchTaskLine(title: String, task: TaskRecord?, ready: Boolean, revi
         verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f).padding(end = 8.dp)) {
             Text(title, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (task != null && (state == TaskState.FAILED || state == TaskState.REVIEW)) {
+            if (task != null && (state == TaskState.FAILED || state == TaskState.REVIEW || task.branchLabel() != null)) {
                 Text(task.reason, style = MaterialTheme.typography.bodySmall, color = color,
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
