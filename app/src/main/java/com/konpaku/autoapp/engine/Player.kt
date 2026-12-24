@@ -974,6 +974,23 @@ class Player(
     ) {
         private val result = if (step.verifyResult) step.resultMarker(next?.let(::observation)) else null
         private var receiptOverride: Outcome? = null
+        private var replayBefore: ByteArray? = null
+
+        /** No extra captures or input. SDK-only frames never populate lastFrame. */
+        private fun retain(before:ByteArray?, after:ByteArray?) {
+            if (before == null || !store.replayEvidence.enabled || trialRun || debugging || auxiliary ||
+                gate.state != State.RUNNING || batchGuard.manualInput || batchGuard.assisted ||
+                step !== originalStep || step.pageRoutes.isNotEmpty() || step.numberRule?.source?.isNotEmpty()==true ||
+                shifted != null || trial != null || receiptOverride != null || corrected[step] != null) return
+            runCatching {
+                val root=currentStep-1
+                val address=if (script.steps.getOrNull(root) === step) StepAddress(root)
+                    else script.simulationPositions().singleOrNull {
+                        it.root==root && it.step(script) === step
+                    } ?: return
+                store.replayEvidence.save(script,address,result,before,after)
+            }
+        }
         private var sent: Target? = null
         private val cursor = step.listSearch?.let(::ListCursor)
         private var attempted = false
@@ -1242,6 +1259,8 @@ class Player(
                         mark(AttemptResult.VERIFIED)
                         val clean = attempted && !previous.interrupted && gate.state == State.RUNNING &&
                             !batchGuard.manualInput && !batchGuard.assisted
+                        if (clean && previous.optimized==null && previous.calibration==null)
+                            retain(replayBefore,lastFrame)
                         trial?.let { current ->
                             if (clean && current.confirmed(store)) progress("已验证修复结果 · 可在设置撤销")
                             else progress("未保留试用蒙版，已恢复原规则")
@@ -1276,8 +1295,14 @@ class Player(
                     locatedAt = SystemClock.uptimeMillis()
                     if (!inject || !target.hit.positive)
                         mark(if (target.hit.positive) AttemptResult.VERIFIED else AttemptResult.OPTIONAL)
-                    if (!inject || !target.hit.positive) return target.hit
-                    if (result != null) sent = target
+                    if (!inject || !target.hit.positive) {
+                        if (!inject && target.hit.positive) retain(lastFrame,null)
+                        return target.hit
+                    }
+                    if (result != null) {
+                        if (store.replayEvidence.enabled && !trialRun && !auxiliary) replayBefore=lastFrame
+                        sent = target
+                    }
                     if (!auxiliary) {
                         acted = true
                         if (!step.navigationTarget() || target.hit.approval) risky = true

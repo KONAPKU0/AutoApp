@@ -9,7 +9,11 @@ import java.nio.file.StandardCopyOption
 
 /** App-private store. Call on an IO dispatcher for non-trivial scripts or images. */
 class Store(internal val root: File) {
-    constructor(context: Context) : this(File(context.noBackupFilesDir, "library-v2"))
+    constructor(context: Context) : this(File(context.noBackupFilesDir, "library-v2")) {
+        replayEvidence.enabled = context.getSharedPreferences("display", Context.MODE_PRIVATE)
+            .getBoolean(REPLAY_EVIDENCE, false)
+    }
+    internal val replayEvidence = ReplayEvidence(root)
 
     private val scripts = File(root, "scripts")
     private val plans = File(root, "flows")

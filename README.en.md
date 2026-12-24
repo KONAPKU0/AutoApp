@@ -6,6 +6,25 @@ AutoApp records and replays Android game routines on a virtual display. Record s
 
 **Android 10+ · ARM64 · Requires [Shizuku](https://shizuku.rikka.app/) · Simplified Chinese interface**
 
+## 9.0 · Repair a step and try the affected section
+
+Open a script and select consecutive steps under **区间试跑**. The default debug mode taps once per step. **按正式策略试跑** uses configured click counts, retries and timeout jumps. Both modes operate the game and can submit actions, but neither updates daily progress. External return-home scripts and game restarts stay outside the range. Pausing ends a fixed burst of taps.
+
+| Version | What to try |
+| --- | --- |
+| 8.1 | Choose one click policy under failure handling. Counts include the first tap. An explicit single tap overrides automatic navigation retries. |
+| 8.2 | For a simple image tap, point to the correct icon on a failure image or in a burst of three live frames. Check the result before applying it. Scrolled, anchored and multi-template targets still use their own editors. Local recording samples are limited to 24 MiB per script. |
+| 8.3 | Compare the original and masked heatmaps, nearby alternatives and the actual tap point. The map uses the primary template at its original scale. Use the recognition test for the full decision including color, fallbacks and model checks. |
+| 8.4 | Compare before and after frames in the result editor and select up to four markers. After the last action, optionally wait for the destination and confirm the final screen. |
+| 8.5 | Undo the last recorded gesture. In-game effects remain. Multi-select top-level steps to edit delays, timeouts, image thresholds and text matching together. |
+| 8.6 | Ordinary and numeric branches may continue, finish the script, skip today, retry on the next remaining run or recheck after a delay. An exit ends the current script including later rounds. Only scheduled automatic runs can arrange a timed recheck within the game day and schedule. Place conditions before resource-consuming actions. |
+| 8.7 | Resume queues by task, reviewing edited or disabled entries and retaining verified rounds. An unresolved tap is never automatically sent again. |
+| 8.8 | Name text targets and ordinary loop counts in the script parameter editor. Supply values per run or per flow entry, including shared steps. Replaced text disables the old target image fallback. Check search regions and result markers. |
+| 8.9 | Today separates earlier completions from skipped work. Open the report for grouped incidents and slow steps. Repeated misses on the same version can indicate a layout change. |
+| 9.0 | Optionally keep up to 48 MiB of local evidence from successful runs for missing frames in offline reviews. This is off by default. Samples stay out of script exports and do not override a failed original frame. |
+
+Use 9.0 or later for new scripts. Older versions may ignore parameters or branch rules. Normal playback runs locally.
+
 ## 8.0 · Build steps from screenshots and try a section
 
 Start with the target, choose how to find it, then define what should change. Use recorded frames for offline checks. **Live trials, debugging and recording send real input.** Repeated taps can submit an action more than once.

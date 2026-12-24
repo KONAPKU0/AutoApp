@@ -147,6 +147,41 @@ class OutcomePlaybackTest {
         }
     }
 
+    @Test fun verifiedReplayFillsOnlyMissingPrimariesWithoutExtraScores() = runBlocking {
+        withTimeout(30_000) {
+            val task=script()
+            store.replayEvidence.enabled=true
+            device.nextFrame={ if (device.taps.isEmpty()) menu else arrived }
+            Player(device,app.vision,store,onPause={ error(it) }).play(task)
+            val row=OfflineSimulation(task,store,app.vision).run().rows.single()
+            assertTrue(row.source.detail.startsWith("实跑留样"))
+            assertTrue(row.result?.detail?.startsWith("实跑留样")==true)
+            assertEquals(SimulationStatus.MATCH,row.source.status)
+            assertEquals(SimulationStatus.MATCH,row.result?.status)
+            assertEquals(0,row.tested)
+            assertEquals(1,device.taps.size)
+            assertEquals(task,store.scripts().single())
+        }
+    }
+
+    @Test fun staleOriginalsKeepTheirFailuresWhenVerifiedEvidenceMatches() = runBlocking {
+        withTimeout(30_000) {
+            val base=script()
+            val step=base.steps.single().copy(before="old.png",after="end.png")
+            val task=base.copy(steps=listOf(step))
+            store.snapshot(task,step.before,arrived)
+            store.snapshot(task,step.after,menu)
+            store.replayEvidence.enabled=true
+            store.replayEvidence.save(task,com.konpaku.autoapp.data.StepAddress(0),step.outcome,menu,arrived)
+            val row=OfflineSimulation(task,store,app.vision).run().rows.single()
+            assertEquals(SimulationStatus.FAILED,row.source.status)
+            assertEquals(SimulationStatus.FAILED,row.result?.status)
+            assertEquals(2,row.notes.count { it.contains("实跑留样") })
+            assertEquals(0,row.tested)
+            assertTrue(device.taps.isEmpty())
+        }
+    }
+
     @After fun cleanup() { root.deleteRecursively() }
 
     @Test fun modeChangeVerifiesTheSwitchAndSkipsItOnTheSecondRun() = runBlocking {

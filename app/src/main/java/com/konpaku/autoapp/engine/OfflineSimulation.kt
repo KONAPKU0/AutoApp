@@ -76,26 +76,30 @@ internal class OfflineSimulation(
         fun load(name: String): ByteArray? = name.takeIf { it.isNotBlank() }?.let {
             SimulationSample("",SampleKind.TARGET,store.file(script,it)).bytes()
         }
-        val beforeBytes = load(before)
+        val runtime by lazy(LazyThreadSafetyMode.NONE) { store.replayEvidence.read(script,address,marker) }
+        // A missing primary can be replaced. A present but failing frame keeps its verdict.
+        val missingBefore = before.isBlank() || !store.file(script,before).isFile
+        val missingAfter = after == null || after.first.isBlank() || !store.file(script,after.first).isFile
+        val beforeBytes = if (missingBefore) runtime?.target else load(before)
         val original = beforeBytes?.let { seen += fingerprint(it); decode(it) }
         var from:Scene? = null
         var to:Scene? = null
         try {
             val target = when {
-                before.isBlank() -> review("缺少目标画面，请补拍")
+                before.isBlank() && original==null -> review("缺少目标画面，请补拍")
                 original == null -> failed("目标画面损坏、过大或分辨率不符")
                 else -> probe(original) { lines ->
                     from = script.game.scene(lines)
                     checkTarget(step,marker,original,lines)
-                }
+                }.let { if (missingBefore) it.copy(detail="实跑留样 · "+it.detail) else it }
             }
             val finish = when {
                 !step.kind.isTap() || target.status == SimulationStatus.SKIP -> null
                 !step.verifyResult -> review("已关闭完成检查")
                 marker == null -> review("未设置完成条件")
-                after == null -> review("没有操作后画面，请补拍")
+                after == null && runtime?.result==null -> review("没有操作后画面，请补拍")
                 else -> {
-                    val data = load(after.first)
+                    val data = if (missingAfter) runtime?.result else load(requireNotNull(after).first)
                     val image = data?.let { seen += fingerprint(it); decode(it) }
                     if (image == null) failed("结果画面损坏、过大或分辨率不符")
                     else try {
@@ -103,11 +107,31 @@ internal class OfflineSimulation(
                             to = script.game.scene(lines)
                             checkResult(step,marker,image,lines)
                         }
-                        result.copy(detail = after.second + " · " + result.detail)
+                        val title = if (missingAfter) "实跑留样" else requireNotNull(after).second
+                        result.copy(detail = title + " · " + result.detail)
                     } finally { image.recycle() }
                 }
             }
             val notes = step.simulationNotes(track).toMutableList()
+            if (missingBefore && original != null || missingAfter && finish?.detail?.startsWith("实跑留样") == true)
+                notes += "以已验证的实跑留样补查缺图，不计作额外独立样本"
+            // Never add a successful cached run to the historical denominator or overwrite a failure.
+            if (!missingBefore && target.status in setOf(SimulationStatus.FAILED,SimulationStatus.CHECK)) {
+                runtime?.target?.let(::decode)?.let { image ->
+                    try {
+                        if (probe(image) { checkTarget(step,marker,image,it) }.status==SimulationStatus.MATCH)
+                            notes += "实跑留样能匹配目标，录制画面可能已过期。保留原检查结果"
+                    } finally { image.recycle() }
+                }
+            }
+            if (!missingAfter && marker!=null && finish!=null && finish.status!=SimulationStatus.MATCH) {
+                runtime?.result?.let(::decode)?.let { image ->
+                    try {
+                        if (probe(image) { checkResult(step,marker,image,it) }.status==SimulationStatus.MATCH)
+                            notes += "实跑留样能匹配完成条件，原结果图可能已过期。保留原检查结果"
+                    } finally { image.recycle() }
+                }
+            }
             // A loading frame may have been chosen as the result. Offer a specific captured
             // alternative, without promoting a broken primary result or changing its script.
             if (marker != null && finish != null && finish.status != SimulationStatus.MATCH) {
@@ -154,7 +178,7 @@ internal class OfflineSimulation(
                     witnesses += TestedFrame(sample.source,trial,incident)
                 } finally { image.recycle() }
             }
-            if (step.before.isBlank() && before.isNotBlank()) notes += "借用上一步的结果截图"
+            if (step.before.isBlank() && !missingBefore) notes += "借用上一步的结果截图"
             if (step.kind == Kind.IF) notes += "两侧子步骤分别检查，不据此推断实际执行路径"
             if (step.kind.isTap() && to==null && after!=null && finish?.status==SimulationStatus.CHECK && marker==null) {
                 load(after.first)?.let(::decode)?.let { image ->

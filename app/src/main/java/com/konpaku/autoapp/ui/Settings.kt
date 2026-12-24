@@ -203,6 +203,31 @@ internal fun Settings(host:AutoApp,ask:()->Unit,portrait:Boolean,onPortrait:(Boo
             AssistSwitch("完整游戏画面",options.full){ change(options.copy(full=it)) }
             Text("截图可能含聊天和账号信息，即使关闭文字也可能在图片中看见。检测到登录、验证或支付页面时不分析。关闭 OCR 文字也会停用结果推荐和整段建议。",style=MaterialTheme.typography.bodySmall)
         }
+        Group("离线回测") {
+            val cache=host.store.replayEvidence
+            var saveFrames by remember { mutableStateOf(cache.enabled) }
+            var bytes by remember { mutableLongStateOf(0L) }
+            var clearing by remember { mutableStateOf(false) }
+            LaunchedEffect(host.active,clearing) {
+                if (!clearing) bytes=withContext(Dispatchers.IO) { cache.used() }
+            }
+            AssistSwitch("成功回放留样",saveFrames,!host.active && !clearing) {
+                host.displayPrefs.edit().putBoolean(com.konpaku.autoapp.data.REPLAY_EVIDENCE,it).apply()
+                cache.enabled=it
+                saveFrames=it
+            }
+            Text("仅在正常回放验证通过后，在本机保留最近的完整游戏画面，用于补查缺图或过期的步骤。总上限 48 MiB，超限淘汰旧图，不写入脚本或备份。关闭后停止采集和读取，已有截图可单独清除。",
+                style=MaterialTheme.typography.bodySmall)
+            TextButton(enabled=!host.active && !clearing && bytes>0L,onClick={
+                clearing=true
+                scope.launch {
+                    try {
+                        val ok=withContext(Dispatchers.IO) { cache.clear() }
+                        host.notice=if (ok) "已清除实跑留样" else "部分留样未能清除"
+                    } finally { clearing=false }
+                }
+            }) { Text("清除实跑留样 · ${(bytes+1023)/1024} KiB") }
+        }
         Group("本地识别") {
             Text("PP-OCRv5 · 简体中文、繁體中文、日本語、English",fontSize=14.sp)
             var result by remember { mutableStateOf("") }
