@@ -15,6 +15,7 @@ internal data class OutcomeReview(
     val file: String,
     val reason: String,
     val candidates: List<OutcomeCandidate> = emptyList(),
+    val changes: List<DeltaEvidence> = emptyList(),
 )
 
 private val frameTime = Regex("""(?:after|frame)-[0-9]+-([0-9]+)\.jpg""")

@@ -139,6 +139,8 @@ internal fun RecognitionEditor(
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
             val missing = tap && verify && combined == null
             var show by remember(step) { mutableStateOf<StepSection?>(when {
+                repair == null && !reidentify && missing && step.reviewHint?.source == ReviewSource.RECORDING_END &&
+                    step.reviewHint.choices.isEmpty() && target.error(false) == null && searchError == null -> StepSection.RESULT
                 repair != null || reidentify || step.reviewHint != null || target.error(false) != null || searchError != null ->
                     StepSection.RECOGNITION
                 missing -> StepSection.RESULT
@@ -221,6 +223,16 @@ internal fun RecognitionEditor(
                         onEnable = { verify = it }, onChange = { result = it },
                         capture = capture, onCapture = { newAfter = it }) {
                         SenseChips(sense) { sense = it }
+                        DeltaPicker(host,script,index,capture,if (combined == null) 0 else 1 + secondary.size,
+                            primary.valid && secondary.all { it.valid && it.build()!=null }) { selected, append ->
+                            if (!append) {
+                                secondary.clear()
+                                result = selected.first().rule
+                                sense = selected.first().sense
+                            }
+                            secondary.addAll(if (append) selected else selected.drop(1))
+                            all = secondary.isNotEmpty()
+                        }
                         val next = script.steps.getOrNull(index+1)
                         if (next != null && next.enabled && next.kind in setOf(Kind.TAP_TEXT, Kind.TAP_IMAGE, Kind.WAIT_TEXT, Kind.WAIT_IMAGE)) {
                             TextButton(onClick = {

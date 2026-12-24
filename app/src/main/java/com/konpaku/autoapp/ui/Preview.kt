@@ -107,6 +107,7 @@ private fun PreviewControls(host: AutoApp, onRotate:(Boolean)->Unit) {
     var drag by remember { mutableFloatStateOf(0f) }
     val paused = host.paused
     val recording = host.recorder != null
+    var waitingSince by remember(host.recorder, host.steps, paused) { mutableLongStateOf(0L) }
     var flagged by remember(host.recorder,host.steps) { mutableStateOf("") }
     val pending = host.pendingTap
     var deciding by remember(pending) { mutableStateOf(false) }
@@ -188,7 +189,31 @@ private fun PreviewControls(host: AutoApp, onRotate:(Boolean)->Unit) {
     }
     // The overlay is a sibling of the game. Even a touch in between controls stays here.
     BoxWithConstraints(Modifier.fillMaxSize().displayCutoutPadding().padding(6.dp)) {
-        if (!expanded) {
+        if (waitingSince != 0L) {
+            // Keep sampling the final result without forwarding any touches into the game.
+            var captured by remember(waitingSince) { mutableStateOf(false) }
+            LaunchedEffect(waitingSince) {
+                while (true) {
+                    captured = host.recorder?.targetCaptured(waitingSince) == true
+                    delay(130)
+                }
+            }
+            Box(Modifier.fillMaxSize().pointerInput(Unit) {
+                awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } }
+            })
+            Row(Modifier.align(Alignment.TopCenter).background(Color(0xef11201c),RoundedCornerShape(23.dp))
+                .padding(horizontal=12.dp).horizontalScroll(rememberScrollState()),
+                verticalAlignment=Alignment.CenterVertically) {
+                Text(if (captured) "等待目标页 · 已屏蔽触控" else "采集中…",color=Color.White,fontSize=13.sp)
+                Control("取消等待",{ waitingSince=0L; expanded=true })
+                if (captured) Control("已到达，结束录制",{
+                    if (host.recorder?.freezeTarget(waitingSince) == true) {
+                        waitingSince=0L
+                        host.stopAction()
+                    }
+                },true)
+            }
+        } else if (!expanded) {
             if (recording && !paused) RecordingHint(host, Modifier.align(Alignment.TopCenter))
             val limit = with(LocalDensity.current) { ((maxHeight - 48.dp) / 2).toPx().coerceAtLeast(0f) }
             Box(Modifier.align(Alignment.CenterEnd)
@@ -208,7 +233,7 @@ private fun PreviewControls(host: AutoApp, onRotate:(Boolean)->Unit) {
                 }
             }
         } else {
-            val narrow = maxWidth < (if (host.active) 680.dp else 760.dp)
+            val narrow = recording || maxWidth < (if (host.active) 680.dp else 760.dp)
             val actions: @Composable () -> Unit = {
                 if(host.active) {
                     if (point != null) Control("调试",{debugOpen=true})
@@ -227,6 +252,8 @@ private fun PreviewControls(host: AutoApp, onRotate:(Boolean)->Unit) {
                         Control("修复",{ liveEdit=insertion })
                         Control(if (insertion.nested) "补录" else "补录 / 关窗",{ host.recordMissing(insertion); expanded=false })
                     }
+                    if (recording && !paused && !host.inserting && host.steps > 0 && host.recorder?.canWaitForTarget() == true)
+                        Control("等目标页再结束",{ waitingSince=android.os.SystemClock.uptimeMillis() })
                     if (host.inserting) Control("结束补录",{ finish = true },true)
                     else Control(if(recording) "结束录制" else "停止",host::stopAction,true)
                 } else {

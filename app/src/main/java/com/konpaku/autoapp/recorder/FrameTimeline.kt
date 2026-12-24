@@ -57,6 +57,13 @@ internal class FrameTimeline(
             (changes.lastOrNull()?.let { last.time - it.time >= 450L } ?: false)
     }
 
+    /** Manual target selection needs two recent independent observations after arming. */
+    fun capturedPair(since: Long, now: Long): Boolean {
+        val end = latest ?: return false
+        if (now - end.time !in 0L..900L || end.time - since < 250L) return false
+        return earlier().any { it.time >= since && end.time - it.time in 140L..950L }
+    }
+
     fun earlier(): List<CapturedFrame> {
         val end = latest ?: return emptyList()
         val witness = recent?.takeIf { end.time - it.time >= 200L } ?: previous

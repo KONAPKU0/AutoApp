@@ -60,8 +60,23 @@ internal class OutcomeExtractor(
         } finally { before.recycle() }
     }
 
+    /** Used by the editor on an IO dispatcher. All proposed crops stay in memory until saved. */
+    fun changes(index: Int, live: Bitmap? = null, liveWitness: Bitmap? = null): OutcomeReview {
+        val step = script.steps[index]
+        val before = load(step.before) ?: return OutcomeReview("", "缺少操作前画面")
+        return try {
+            if (live != null && (live.width != before.width || live.height != before.height))
+                return OutcomeReview("", "现场分辨率与录制不一致")
+            inspect(index,before,labels(step.before,before),"",live,compareRegions=true,liveWitness=liveWitness)
+        } finally { before.recycle() }
+    }
+
+    var suggestedRegions = 0
+        private set
+
     fun find(index: Int, before: Bitmap, old: List<Label>): Outcome? {
-        val review = inspect(index, before, old, "")
+        val review = inspect(index, before, old, "",hintRegions=true)
+        suggestedRegions = review.changes.size
         val choice = review.candidates.firstOrNull { it.automatic } ?: return null
         val destination = load(review.file) ?: return null
         try {
@@ -91,7 +106,8 @@ internal class OutcomeExtractor(
     }
 
     private fun inspect(index: Int, before: Bitmap, old: List<Label>, requested: String,
-        live: Bitmap? = null): OutcomeReview {
+        live: Bitmap? = null, compareRegions: Boolean = false, hintRegions: Boolean = false,
+        liveWitness: Bitmap? = null): OutcomeReview {
         val step = script.steps[index]
         val options = resultFrames(script, index)
         val files = if (requested.isEmpty()) options else options.filter { it.first == requested }
@@ -117,13 +133,30 @@ internal class OutcomeExtractor(
             if (found.any { isLoadingLabel(it.text) })
                 return OutcomeReview(file, "这帧仍在加载，请选择已进入目标页面的画面或现场补拍")
             val tap = next?.takeIf { terminal && it.kind.isTap() }
-            if (witnessName != file) witness = load(witnessName)
+            witness = liveWitness ?: if (witnessName != file) load(witnessName) else null
             val words = old.map { normalized(it.text) }
             // A title can already be visible while the game is loading. A matching crop from
             // that intermediate frame cannot independently confirm that the page is ready.
             val corroboration by lazy(LazyThreadSafetyMode.NONE) { witness?.let { vision.read(it) }.orEmpty() }
             val blockedWitness by lazy(LazyThreadSafetyMode.NONE) {
                 Safety.screenWarning(corroboration.map { it.text }) || corroboration.any { isLoadingLabel(it.text) }
+            }
+            fun changes(previews: Boolean): List<DeltaEvidence> {
+                val other = witness ?: return emptyList()
+                if (!terminal || other === destination || blockedWitness || old.any { isLoadingLabel(it.text) })
+                    return emptyList()
+                return deltaEvidence(step,vision,before,destination,other,
+                    store.reviewSamples.forStep(script,step).lastOrNull(),previews)
+            }
+            if (compareRegions) {
+                val regions = changes(true)
+                val message = when {
+                    witness == null -> "缺少第二张操作后画面。可现场补拍，或录制时使用「等目标页再结束」。"
+                    blockedWitness -> "另一帧仍处于过渡页，请等加载结束后补拍。"
+                    regions.isEmpty() -> "没有稳定的局部变化。换页时可以用智能推荐选取新标题或图标。"
+                    else -> "选择与操作相关的变化。多选可同时核对滑块和按钮状态。"
+                }
+                return OutcomeReview(file,message,changes=regions)
             }
             val results = mutableListOf<OutcomeCandidate>()
             var existed = false
@@ -226,9 +259,10 @@ internal class OutcomeExtractor(
                 found.isEmpty() -> "未读到文字，可换一帧、框选图标或从游戏补拍"
                 else -> "没有找到稳定的新标志，可换一帧、重新框选或补拍"
             }
-            OutcomeReview(file, reason, ranked)
+            OutcomeReview(file, reason, ranked,
+                if (hintRegions && ranked.none { it.automatic }) changes(false) else emptyList())
         } finally {
-            witness?.recycle()
+            if (witness !== liveWitness) witness?.recycle()
             if (live == null) destination.recycle()
         }
     }

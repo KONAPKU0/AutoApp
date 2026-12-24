@@ -58,6 +58,19 @@ class Recorder(
     @Volatile private var finishing = false
     val size: Int get() = synchronized(this) { steps.size }
 
+    @Synchronized internal fun canWaitForTarget(): Boolean =
+        accepting && !finishing && !gestures.touching && timeline != null
+
+    @Synchronized internal fun freezeTarget(since: Long): Boolean {
+        if (!targetCaptured(since)) return false
+        // Commit the pair the user saw instead of waiting through the next animation.
+        completeAfter()
+        return true
+    }
+
+    @Synchronized internal fun targetCaptured(since: Long): Boolean =
+        accepting && !finishing && timeline?.capturedPair(since,SystemClock.uptimeMillis()) == true
+
     @Synchronized fun flagLastTap(): Int {
         val step = steps.lastOrNull() ?: return 0
         if (step.kind != Kind.TAP) return 0

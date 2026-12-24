@@ -63,7 +63,12 @@ class Analyzer(private val vision: Vision, private val store: Store, private val
                 val target = if (needsTarget) optimize(raw, index, step, frame, labels, witnesses, samples==null) else step
                 if (!infer) return@mapIndexed target
                 ensureActive()
-                val result = results.find(index, frame, labels) ?: return@mapIndexed target
+                val result = results.find(index, frame, labels) ?: return@mapIndexed if (
+                    canOptimize && target.reviewHint == null && results.suggestedRegions > 0
+                ) target.copy(reviewHint = com.konpaku.autoapp.data.ReviewHint(
+                    "有 ${results.suggestedRegions} 处稳定变化。请在「怎样算成功」中点「对比前后变化」选择完成标志。",
+                    source = com.konpaku.autoapp.data.ReviewSource.RECORDING_END
+                )) else target
                 // A slow response is reflected by the gap *after* this tap, before the next one.
                 // Only raise timeouts when generating a script, never while filling an edited one.
                 val gap = raw.steps.getOrNull(index + 1)

@@ -62,6 +62,11 @@ internal fun ReceiptEditor(host: AutoApp, point: ReceiptPoint, close: () -> Unit
                 Text("同时保存到原脚本",Modifier.weight(1f))
                 Switch(checked = keep,onCheckedChange = { keep = it },enabled = !saving)
             }
+            if (!saving) DeltaPicker(host,point.block,point.address.index,null,parts.size,valid) { selected, append ->
+                if (!append) parts.clear()
+                parts.addAll(selected)
+                all = parts.size > 1
+            }
             if (parts.size > 1) Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(if (all) "全部满足" else "任一满足",Modifier.weight(1f))
                 Switch(checked = all,onCheckedChange = { all = it },enabled = !saving)
