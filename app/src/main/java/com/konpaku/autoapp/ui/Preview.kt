@@ -110,7 +110,7 @@ private fun PreviewControls(host: AutoApp, onRotate:(Boolean)->Unit) {
     var keepEdit by remember(paused) { mutableStateOf(false) }
     val edit = liveEdit
     if (paused && edit != null && host.inProgress === edit.script) {
-        RecognitionEditor(host,edit.script,edit.index,edit.target.outcome,
+        RecognitionEditor(host,edit.block,edit.address.index,edit.target.outcome,position=edit.address.label(edit.script),
             dismiss={liveEdit=null}, onDelete=null,onSave={},repair={ replacement ->
                 host.repairPaused(edit,replacement,keepEdit)
                 liveEdit=null
@@ -189,7 +189,7 @@ private fun PreviewControls(host: AutoApp, onRotate:(Boolean)->Unit) {
                     Control(if(paused) "继续" else "暂停", { host.togglePause(); expanded = !paused })
                     if (insertion != null) {
                         Control("修复",{ liveEdit=insertion })
-                        Control("补录",{ host.recordMissing(insertion); expanded=false })
+                        if (!insertion.nested) Control("补录",{ host.recordMissing(insertion); expanded=false })
                     }
                     if (host.inserting) Control("结束补录",{ finish = true },true)
                     else Control(if(recording) "结束录制" else "停止",host::stopAction,true)

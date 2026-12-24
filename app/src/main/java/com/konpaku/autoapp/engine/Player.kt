@@ -104,12 +104,22 @@ class Player(
     private class ResumeInsertion(val script: Script, val index: Int) : Exception()
     @Volatile private var insertion: InsertionPoint? = null
     @Volatile private var inserted: ResumeInsertion? = null
+    private class ChildEdit(val point:InsertionPoint,val update:Script) : Exception()
+    @Volatile private var childEdit:ChildEdit? = null
+    private val childTargets = mutableMapOf<String,java.util.IdentityHashMap<Step,Step>>()
+
+    private fun currentChild(script: Script, original:Step):Step {
+        val edits=childTargets[script.id] ?: return original
+        var target=original
+        while (true) target=edits[target] ?: return target
+    }
     internal val insertionPoint get() = insertion?.takeIf { gate.state == State.PAUSED && !debugging }
     internal fun useRepairedTarget(point: InsertionPoint, update: Script) {
-        check(insertionPoint === point && !trialRun && !auxiliary && update == point.retarget(update.steps[point.index])) {
+        check(insertionPoint === point && !trialRun && !auxiliary && update == point.retarget(point.address.step(update))) {
             "目标位置或脚本已改变"
         }
-        inserted = ResumeInsertion(update,point.index)
+        if (point.nested) childEdit=ChildEdit(point,update)
+        else inserted = ResumeInsertion(update,point.index)
         insertion = null
         missedTemplate = null
         pausedPoint = null
@@ -132,7 +142,7 @@ class Player(
     internal fun applyInsertion(point: InsertionPoint, update: Script) {
         val count = update.steps.size - point.script.steps.size
         val at = point.index + count
-        check(insertionPoint === point && count > 0 && update.id == point.script.id &&
+        check(!point.nested && insertionPoint === point && count > 0 && update.id == point.script.id &&
             update.game == point.script.game && update.steps.drop(at) == point.script.steps.drop(point.index)) {
             "原脚本或暂停位置已改变"
         }
@@ -154,6 +164,7 @@ class Player(
     @Volatile internal var pausedPoint: ResumePoint? = null
         private set
     @Volatile private var missedTemplate: TemplateIncident? = null
+    internal var autoRepair = false
     @Volatile private var corrected: Map<Step, TemplateCorrection> = emptyMap()
     internal val templateIncident get() = missedTemplate?.takeIf { !debugging && gate.state == State.PAUSED }
     internal fun useCorrection(fix: TemplateCorrection) {
@@ -374,6 +385,8 @@ class Player(
             inserted = null
             resumeBoundary = null
             revised.clear()
+            childTargets.clear()
+            childEdit=null
             timeline.clear()
             lastFrame = null
             budget = null
@@ -709,7 +722,7 @@ class Player(
                         step.kind == Kind.WAIT_IMAGE || (step.verifyResult && step.resultMarker(next) != null)
                     if (!trialRun && script.steps.getOrNull(index - 1) === step && hit.positive &&
                         confirmed && !unverifiedAction && !hit.approval) {
-                        runCatching { journal?.save(script,round,totalRounds,index,queued) }
+                        runCatching { journal?.save(scheduledVersion(script),round,totalRounds,index,queued) }
                     }
                 }
             }
@@ -730,6 +743,35 @@ class Player(
     /** Keep the pending action outside the pause/resume loop. Once dispatched, a timeout, manual
      * pause or device error can only return to observation, never to the initial tap. */
     private suspend fun perform(
+        script: Script, matcher: FrameMatcher, step: Step, next: Step?, inject: Boolean, progress: (String) -> Unit,
+    ): Hit {
+        // Catch a repaired child here, below the IF / LOOP call stack. Its already executed
+        // siblings, phase, round, loop cursor and parent branch are never replayed.
+        if (auxiliary || trialRun) return performLookup(script,matcher,step,next,inject,progress)
+        while (true) {
+            val current=scheduledVersion(script)
+            val target=currentChild(current,step)
+            try {
+                return performLookup(current,matcher,target,next?.let { currentChild(current,it) },inject,progress)
+            } catch (change: ChildEdit) {
+                val point=change.point
+                check(point.script === current && point.target === target && point.round==currentRound &&
+                    point.index==currentStep-1 && point.nested) { "子步骤位置已改变" }
+                val changed=point.address.step(change.update)
+                check(changed !== target)
+                childTargets.getOrPut(script.id) { java.util.IdentityHashMap() }[target]=changed
+                revised[script.id]=change.update
+                journal?.invalidate()
+                lastFrame=null
+                lastFailure=""
+                failureImage=""
+                lines.clear()
+                progress("重新核对子步骤 · ${point.address.label(current)}")
+            }
+        }
+    }
+
+    private suspend fun performLookup(
         script: Script, matcher: FrameMatcher, step: Step, next: Step?, inject: Boolean, progress: (String) -> Unit,
     ): Hit {
         val result = if (step.verifyResult) step.resultMarker(next?.let(::observation)) else null
@@ -764,6 +806,11 @@ class Player(
             while (true) {
                 awaitRunning(sent)
                 insertion = null
+                childEdit?.let { change ->
+                    childEdit=null
+                    check(!attempted && sent==null && !trialRun && !auxiliary && recovering==null)
+                    throw change
+                }
                 inserted?.let { revision ->
                     check(sent == null && !trialRun && !auxiliary && revision.script.id == script.id)
                     inserted = null
@@ -933,13 +980,29 @@ class Player(
                             else -> Unit
                         }
                     }
+                    if (autoRepair && adaptIcons && targetMiss && inject && !attempted && !unverifiedAction &&
+                        !batchGuard.manualInput && !debugging && !auxiliary && corrected[step] == null &&
+                        policy.mode == FailureMode.PAUSE && step.mayRepairOnce()) {
+                        val point = TemplateIncident.at(script,currentStep-1,step,false,failureImage,reason)
+                        val fix = point?.trustedRepair(device,store,vision)
+                        if (gate.state != State.RUNNING) continue
+                        if (fix != null && !batchGuard.manualInput) {
+                            corrected = java.util.IdentityHashMap<Step,TemplateCorrection>().apply {
+                                putAll(corrected)
+                                put(step,fix)
+                            }
+                            progress("历史样本和两帧现场已验证 · 仅本次使用推荐蒙版")
+                            continue
+                        }
+                    }
                     if (e is ManualScreen) debug?.restrict()
                     if (gate.acknowledged(State.RUNNING)) {
                         if (!trialRun && e !is ManualScreen && currentStep > 0 && recovering == null &&
                             (!attempted || sent != null))
                             pausedPoint = script.livePoint(currentStep-1,step,sent != null)
-                        if (targetMiss && !debugging && corrected[step] == null)
+                        if (targetMiss && !debugging && corrected[step] == null && recovering==null)
                             insertion = InsertionPoint.at(script,step,currentStep-1,currentRound,attempted)
+                                ?: InsertionPoint.child(script,step,currentStep-1,currentRound,attempted,lastFrame)
                         if (targetMiss && !debugging && inject && corrected[step] == null)
                             missedTemplate = TemplateIncident.at(script, currentStep-1, step, attempted, failureImage, reason)
                         if (!debugging) runCatching { store.recordResult(script, "已暂停 · $reason") }

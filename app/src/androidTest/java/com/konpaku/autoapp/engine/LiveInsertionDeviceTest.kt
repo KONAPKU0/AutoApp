@@ -104,6 +104,41 @@ class LiveInsertionDeviceTest {
         }
     }
 
+    @Test fun nestedRepairChecksPausedPageAndKeepsLoopPosition() = runBlocking {
+        withTimeout(40_000) {
+            val missing=mail.copy(text="OLD",timeoutMs=2500)
+            val body=Step("普通循环",Kind.LOOP,count=2,yes=listOf(wait,missing))
+            val branch=Step("条件",Kind.IF,text="HOME",otherwiseText="EVENT",yes=listOf(body),no=listOf(mail.copy()))
+            val source=Script(game,"嵌套",listOf(branch))
+            store.save(source)
+            var prefixes=0
+            var branches=0
+            val paused=CompletableDeferred<String>()
+            val player=Player(screen,app.vision,store,onPause={ check(paused.complete(it)) { it } },
+                onProgress={ _,_,name ->
+                    if(name==wait.name) prefixes++
+                    if(name==branch.name) branches++
+                })
+            val run=async { player.play(source) }
+            val reason=paused.await()
+            val point=checkNotNull(player.insertionPoint) { reason }
+            assertTrue(point.nested)
+            val update=point.retarget(missing.copy(text="MAIL"))
+            screen.bytes=page("OTHER","MAIL")
+            assertTrue(runCatching { point.verifyEdit(update,screen,store,app.vision) }.isFailure)
+            screen.bytes=home
+            point.verifyEdit(update,screen,store,app.vision)
+            store.save(update)
+            player.useRepairedTarget(point,update)
+            player.resume()
+            assertEquals("已完成 1 轮",run.await())
+            assertEquals(2,prefixes)
+            assertEquals(1,branches)
+            assertEquals(0,screen.down)
+            assertEquals(update,store.scripts().single())
+        }
+    }
+
     @Test fun temporaryRepairResumesCurrentLookupAndPreservesStoredVersion() = runBlocking {
         withTimeout(25_000) {
             val original = mail.copy(text="OLD",timeoutMs=2000)

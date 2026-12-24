@@ -45,7 +45,18 @@ class Store(internal val root: File) {
         val tmp = File.createTempFile("new", ".tmp", parent)
         try {
             tmp.writeBytes(bytes)
-            Files.move(tmp.toPath(), destination.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            // Windows can briefly hold the old test file open after a read. Never fall
+            // back to a non-atomic write, and propagate real access failures.
+            var retries = 0
+            while (true) {
+                try {
+                    Files.move(tmp.toPath(), destination.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                    break
+                } catch (e: java.nio.file.AccessDeniedException) {
+                    if (File.separatorChar != '\\' || retries == 4) throw e
+                    Thread.sleep(15L shl retries++)
+                }
+            }
         } finally {
             tmp.delete()
         }

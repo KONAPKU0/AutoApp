@@ -99,7 +99,11 @@ internal fun Settings(host:AutoApp,ask:()->Unit,portrait:Boolean,onPortrait:(Boo
             Text("录制、重新识别和框选模板时，优先保留稳定的图标轮廓，忽略动态背景。关闭后仍使用已保存的模板。", style = MaterialTheme.typography.bodySmall)
             if (options.mask) {
                 AssistSwitch("回放时校准图标", options.adaptIcons) { change(options.copy(adaptIcons = it)) }
-                Text("原图匹配失败时，在同一页面重新验证蒙版。仅在确认点击结果后，本机保留校准参数和每个图标最近两张样本，不写入脚本备份。手绘蒙版不会被替换。", style = MaterialTheme.typography.bodySmall)
+                Text("确认点击结果后，本机保留每个图标最多三张不同背景的样本。手绘蒙版不会被替换。", style = MaterialTheme.typography.bodySmall)
+                if (options.adaptIcons) {
+                    IdleOption(host,com.konpaku.autoapp.engine.AUTO_REPAIR,"超时后试用已验证蒙版")
+                    Text("仅适用于尚未点击的普通小图标。所有历史样本（至少两张）和两帧现场均通过才继续。仅本次生效，不修改原脚本。",style=MaterialTheme.typography.bodySmall)
+                }
             }
             TextButton(enabled = !host.active && host.busy.isBlank(), onClick = { confirmClear = true }) {
                 Text("清除图标校准记录")

@@ -42,6 +42,26 @@ class InsertionPointTest {
         }
     }
 
+    @Test fun nestedRepairChangesOnlyThePausedBranch() {
+        val loop=Step("重复",Kind.LOOP,count=2,yes=listOf(prior,step))
+        val branch=Step("条件",Kind.IF,text="HOME",otherwiseText="OTHER",yes=listOf(prior.copy()),no=listOf(loop))
+        val source=Script(game,"嵌套",listOf(branch))
+        val scene=byteArrayOf(1)
+        val point=requireNotNull(InsertionPoint.child(source,step,0,1,false,scene))
+        assertTrue(point.nested)
+        assertEquals(1,point.address.index)
+        val update=point.retarget(step.copy(text="INBOX"))
+        assertEquals("INBOX",update.steps.single().no.single().yes.last().text)
+        assertEquals(step.outcome,point.address.step(update).outcome)
+        assertTrue(runCatching { point.plan(clip,false) }.isFailure)
+        assertTrue(runCatching { point.retarget(step.copy(outcome=null)) }.isFailure)
+        assertNull(InsertionPoint.child(source,step,0,1,true,scene))
+        assertNull(InsertionPoint.child(source,step,0,1,false,null))
+        assertNull(InsertionPoint.child(source,step.copy(),0,1,false,scene))
+        val shared=source.copy(steps=listOf(branch.copy(yes=listOf(step))))
+        assertNull(InsertionPoint.child(shared,step,0,1,false,scene))
+    }
+
     @Test fun optionalBlockSkipsOnlyBeforeTheFirstDispatch() {
         val pair = clip.copy(steps=listOf(tap.copy(outcome=Outcome("More")),tap.copy(text="More")))
         val items = point.plan(pair,true).steps

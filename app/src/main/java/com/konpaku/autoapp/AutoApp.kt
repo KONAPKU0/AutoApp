@@ -576,7 +576,7 @@ class AutoApp : Application() {
     }
 
     internal fun recordMissing(point: InsertionPoint) {
-        if (canInsert !== point) return
+        if (point.nested || canInsert !== point) return
         val remote = link.device ?: return
         val display = displayId
         task("准备现场补录") {
@@ -1129,7 +1129,7 @@ class AutoApp : Application() {
         try {
             cancelTouch()
             withContext(input) { /* Drain preview gestures before sampling. */ }
-            withContext(Dispatchers.IO) { verifyNext(update,point.index,remote,store,vision) }
+            withContext(Dispatchers.IO) { point.verifyEdit(update,remote,store,vision) }
             check(current()) { "现场已变化，请重新核对" }
             withContext(NonCancellable + Dispatchers.IO) {
                 synchronized(store) {
@@ -1211,6 +1211,7 @@ class AutoApp : Application() {
                     p.batchGuard.explicitCondition,p.optionalSteps)
             })
         p.batchGuard.managed = managed
+        p.autoRepair = displayPrefs.getBoolean(com.konpaku.autoapp.engine.AUTO_REPAIR,false)
         p.batchGuard.allowHomeMiss = managed && run?.deferFromHome == true
         queue.forEach { (script,_) ->
             val saved = repairs.baseline(script)

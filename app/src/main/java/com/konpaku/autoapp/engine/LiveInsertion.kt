@@ -8,18 +8,45 @@ import com.konpaku.autoapp.vision.Vision
 import kotlinx.coroutines.delay
 
 /** Tied to one suspended lookup. There is deliberately no insertion point for a pending touch. */
-internal class InsertionPoint private constructor(val script: Script, val index: Int, val round: Int) {
-    val target get() = script.steps[index]
+internal class InsertionPoint private constructor(
+    val script: Script, val index: Int, val round: Int,
+    val address: StepAddress = StepAddress(index), private val scene: ByteArray? = null
+) {
+    val nested get() = address.parent != null
+    val block = address.block(script)
+    val target get() = block.steps[address.index]
+
+    suspend fun verifyEdit(update:Script, device:IGameDevice, store:Store, vision:Vision) {
+        require(update == retarget(address.step(update))) { "目标或步骤已改变" }
+        verifyNext(address.block(update),address.index,device,store,vision,reference=scene)
+    }
 
     companion object {
         fun at(script: Script, step: Step, index: Int, round: Int, dispatched: Boolean): InsertionPoint? {
             if (dispatched || script.steps.getOrNull(index) !== step || !step.safeDestination()) return null
             return InsertionPoint(script,index,round)
         }
+
+        /** A child is repair-only. An identity shared by different paths is never guessed. */
+        fun child(script:Script,step:Step,index:Int,round:Int,dispatched:Boolean,scene:ByteArray?):InsertionPoint? {
+            if (dispatched || scene==null || scene.isEmpty() || !step.safeDestination() ||
+                step.sharedGroup!=null || step.kind.isTap() && (!step.verifyResult || step.outcome==null)) return null
+            val address=script.stepIndex().singleOrNull { it.at.step(script) === step }?.at ?: return null
+            if (address.parent==null || address.root!=index) return null
+            var owner: StepAddress?=address.parent
+            while (owner!=null) {
+                val container=owner.step(script)
+                if (!container.enabled || container.sharedGroup!=null || container.pageRoutes.isNotEmpty() ||
+                    container.demonstratedWidth!=0 || container.kind !in setOf(Kind.IF,Kind.LOOP)) return null
+                owner=owner.parent
+            }
+            return InsertionPoint(script,index,round,address,scene)
+        }
     }
 
     /** Optional blocks skip only when their own first target is absent. No skip after a gesture. */
     fun plan(capture: Script, optional: Boolean): Script {
+        require(!nested) { "子步骤仅支持修复目标，补录请停止后编辑" }
         require(capture.game == script.game && capture.steps.size in 1..999)
         val items = capture.steps.mapIndexed { i, part ->
             require(part.safeDestination() && part.kind.isTap() && part.before.isNotBlank() &&
@@ -52,11 +79,15 @@ internal fun Step.safeDestination() = enabled && kind in setOf(Kind.TAP_TEXT,Kin
  * screen transition may be introduced by the live editor. */
 internal fun InsertionPoint.retarget(replacement: Step): Script {
     require(target.safeDestination() && replacement.safeDestination()) { "该操作需停止后编辑" }
+    val slot=address.index
+    val next=block.steps.getOrNull(slot+1)
     require(!target.kind.isTap() || target.verifyResult &&
-        target.resultMarker(script.steps.getOrNull(index+1)) != null) { "点击步骤需要有效的完成检查" }
-    val guard = DebugRun(script, emptySet(), index)
-    guard.enter(index, target, script.steps.getOrNull(index+1), false)
-    return guard.validateEdit(checkNotNull(guard.point),replacement)
+        target.resultMarker(next) != null) { "点击步骤需要有效的完成检查" }
+    val guard = DebugRun(block, emptySet(), slot)
+    guard.enter(slot, target, next, false)
+    val checked=guard.validateEdit(checkNotNull(guard.point),replacement)
+    if (!nested) return checked
+    return address.replace(script,checked.steps[slot]).also { checkScript(it,1,null) }
 }
 
 /** Never transplant a template file name between scripts without importing that asset. */
@@ -113,7 +144,7 @@ internal class ScenePending(reason: String) : IllegalStateException(reason)
 /** Read only the currently attached display, never inject, handle a popup, or speculate about a skip. */
 internal suspend fun verifyNext(
     script: Script, index: Int, device: IGameDevice, store: Store, vision: Vision, previous: Outcome? = null,
-    previousSource: Script = script,
+    previousSource: Script = script, reference:ByteArray? = null,
 ) {
     val target = script.steps[index]
     check(target.safeDestination()) { "目标需要人工确认" }
@@ -143,6 +174,16 @@ internal suspend fun verifyNext(
             val hit = matcher.find(target,frame,labels) ?: throw ScenePending("未找到第 ${index+1} 步目标")
             check(matcher.matchCount <= 1 && hit.positive && !hit.approval && safeIconPage(labels,hit.x,hit.y) &&
                 (prior == null || hit == prior)) { "尚未回到第 ${index + 1} 步的目标画面" }
+            if (reference!=null) {
+                val paused=checkNotNull(BitmapFactory.decodeByteArray(reference,0,reference.size)) { "无法核对暂停现场" }
+                try {
+                    val old=matcher.read(paused)
+                    check(matcher.samePage(paused,frame,hit) && matcher.sameLabels(old,labels) &&
+                        matcher.find(target,paused,old)==hit && matcher.matchCount<=1) {
+                        "子步骤现场已改变。请停止后核对分支，未应用修复"
+                    }
+                } finally { paused.recycle() }
+            }
             val result = target.resultMarker(script.steps.getOrNull(index+1))
             check(result == null || !matcher.arrived(result,frame,labels,beforeTap = true)) {
                 "结果已出现，请人工检查是否执行过此步"
