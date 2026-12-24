@@ -43,6 +43,9 @@ class Store(internal val root: File) {
     }
 
     internal fun writeCorrections(bytes: ByteArray) = write(File(root,"corrections-v1.json"),bytes)
+    internal fun writeNavigation(script: Script, bytes: ByteArray) =
+        write(File(file(script,"navigation-local"),"approval.json"),bytes)
+
     private fun write(destination: File, bytes: ByteArray) {
         val parent = destination.parentFile!!
         parent.mkdirs()

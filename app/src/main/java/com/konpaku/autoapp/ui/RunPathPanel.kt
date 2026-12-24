@@ -64,6 +64,7 @@ internal fun RunPathPanel(host:AutoApp, script:Script, record:TaskRecord?=null) 
                             "BRANCH" -> "分支"
                             "ITERATION" -> "循环"
                             "POPUP" -> "弹窗"
+                            "ROUTE" -> "页面找回"
                             "SKIP" -> "跳过"
                             "RESULT" -> "观察"
                             else -> e.action?.caption().orEmpty()

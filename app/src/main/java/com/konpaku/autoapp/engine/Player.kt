@@ -87,6 +87,8 @@ class Player(
     private var risky = false
     private var confirmed = false
     private var unverifiedAction = false
+    private var routeUsed = false
+    private var missingReceipt = false
     internal val endpointVerified get() = confirmed && !unverifiedAction
     @Volatile private var debug: DebugRun? = null
     internal val debugging get() = debug != null
@@ -341,6 +343,8 @@ class Player(
                 risky = false
                 confirmed = false
                 unverifiedAction = false
+                routeUsed = false
+                missingReceipt = false
                 attempt = 0
                 currentStep = 0
                 currentRound = 1
@@ -921,7 +925,10 @@ class Player(
                         if (result == null && (target.hit.approval ||
                                 consequential.containsMatchIn(step.text + step.name))) unverifiedAction = true
                     }
-                    gesture(script, step, target.hit) { attempted = true }
+                    gesture(script, step, target.hit) {
+                        attempted = true
+                        if (result==null) missingReceipt = true
+                    }
                     if (result == null) return target.hit
                     target.watch.defer(SystemClock.uptimeMillis())
                 } catch (e: CancellationException) {
@@ -993,12 +1000,70 @@ class Player(
                             }
                         }
                     }
+                    // A local permit can recover only a *missing* top-level goal, before its dispatch.
+                    // Re-enter the normal locate loop at this exact cursor after verifying the last hop.
+                    var routeError=false
+                    if (targetMiss && e.absent && !routeUsed && !missingReceipt && !attempted &&
+                        (!acted || confirmed) && !unverifiedAction && !batchGuard.assisted &&
+                        !batchGuard.manualInput && recovering==null && trial==null && corrected[step]==null &&
+                        script.steps.getOrNull(currentStep-1)===step && script.recovery.mode==FailureMode.PAUSE &&
+                        (!inject || result!=null) && step.navigationGoal()) {
+                        val permit=store.navigationPermit(script)
+                        if (permit!=null) {
+                            routeUsed=true
+                            try {
+                                progress("确认当前位置与录制页面")
+                                NavigationVision(script,store,vision).returnTo(step,permit,
+                                    capture={
+                                        checkRunning()
+                                        check(!batchGuard.manualInput) { "已手动接管" }
+                                        verify(script)
+                                        capture()
+                                    },
+                                    tap={ edge, nav, hit ->
+                                        verify(script)
+                                        gesture(script,nav,hit) {
+                                            verify(script)
+                                            check(!batchGuard.manualInput) { "已手动接管" }
+                                            attempted=true
+                                            acted=true
+                                            confirmed=false
+                                            unverifiedAction=true
+                                            batchGuard.assisted=true
+                                            event("ROUTE","${edge.from} → ${edge.to} · ${nav.text}")
+                                        }
+                                    },
+                                    arrived={ edge ->
+                                        attempted=false
+                                        unverifiedAction=false
+                                        event("RESULT","连续确认到达「${edge.to}」")
+                                        progress("已返回「${edge.to}」")
+                                    })
+                                checkRunning()
+                                verify(script)
+                                lines.clear()
+                                progress("路径已核实 · 重新查找当前目标")
+                                continue
+                            } catch (cancel:CancellationException) { throw cancel }
+                            catch (done:Finished) { throw done }
+                            catch (failure:Exception) {
+                                routeError=true
+                                release()
+                                reason+=" · 页面找回中止 · "+when {
+                                    attempted -> "导航结果未确认，请手动检查并停止，不会重复派发"
+                                    failure is ManualScreen -> "需要人工接管"
+                                    failure is IllegalStateException -> failure.message.orEmpty().take(70)
+                                    else -> "未核实页面或已被打断"
+                                }
+                            }
+                        }
+                    }
                     if (e is Miss) mark(if (sent == null) AttemptResult.TARGET_MISS else AttemptResult.RESULT_MISS)
-                    saveFailure(script,reason,e is ManualScreen)
+                    saveFailure(script,reason,e is ManualScreen || routeError)
                     if (skipMaintenance && e is ManualScreen && e.maintenance && !acted && sent == null &&
                         !batchGuard.manualInput && !batchGuard.attemptedInput)
                         throw Finished("维护跳过 · $reason")
-                    if (targetMiss && !attempted && !acted && !unverifiedAction && recovering == null &&
+                    if (!routeError && targetMiss && !attempted && !acted && !unverifiedAction && recovering == null &&
                         queued && assist.ready && batchGuard.mayDefer(script,step,currentRound,e.absent) &&
                         stillAtHome(script,matcher,step)) {
                         batchGuard.deferred = true
@@ -1044,13 +1109,13 @@ class Player(
                     }
                     if (e is ManualScreen) debug?.restrict()
                     if (gate.acknowledged(State.RUNNING)) {
-                        if (!trialRun && e !is ManualScreen && currentStep > 0 && recovering == null &&
+                        if (!routeError && !trialRun && e !is ManualScreen && currentStep > 0 && recovering == null &&
                             (!attempted || sent != null))
                             pausedPoint = script.livePoint(currentStep-1,step,sent != null)
-                        if (targetMiss && !debugging && corrected[step] == null && recovering==null)
+                        if (!routeError && targetMiss && !debugging && corrected[step] == null && recovering==null)
                             insertion = InsertionPoint.at(script,step,currentStep-1,currentRound,attempted)
                                 ?: InsertionPoint.child(script,step,currentStep-1,currentRound,attempted,lastFrame)
-                        if (targetMiss && !debugging && inject && corrected[step] == null)
+                        if (!routeError && targetMiss && !debugging && inject && corrected[step] == null)
                             missedTemplate = TemplateIncident.at(script, currentStep-1, step, attempted, failureImage, reason)
                         if (!debugging) runCatching { store.recordResult(script, "已暂停 · $reason") }
                         onPause(reason)

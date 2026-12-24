@@ -234,6 +234,9 @@ fun Editor(host: AutoApp, script: Script) {
                             OutlinedButton(enabled = ready, onClick = { dialog = "pageRoutes" }, modifier = Modifier.fillMaxWidth()) {
                                 Text("按页面执行")
                             }
+                            if (!script.shared) OutlinedButton(enabled=ready,onClick={dialog="navigation"},modifier=Modifier.fillMaxWidth()) {
+                                Text("按已录路径找回页面")
+                            }
                             OutlinedButton(enabled = ready, onClick = { dialog = "stability" }, modifier = Modifier.fillMaxWidth()) {
                                 Text("运行稳定性与更新检查")
                             }
@@ -392,6 +395,7 @@ fun Editor(host: AutoApp, script: Script) {
         "targetLibrary" -> TargetLibrary(host,script,dismiss)
         "pages" -> PageLibrary(host,script.game,script,dismiss)
         "pageRoutes" -> PageBranches(host,script,dismiss)
+        "navigation" -> NavigationEditor(host,script,dismiss)
         "debug" -> DebugSetup(script,dismiss) { stops,start ->
             dismiss()
             host.debug(script,stops,start)
