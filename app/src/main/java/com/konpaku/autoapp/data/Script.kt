@@ -158,6 +158,7 @@ data class Step(
     // Older IF steps share the primary region and threshold, without secondary filters.
     val secondCondition: ConditionStyle? = null,
     val listSearch: ListSearch? = null,
+    val numberRule: NumberRule? = null,
 )
 
 @Serializable

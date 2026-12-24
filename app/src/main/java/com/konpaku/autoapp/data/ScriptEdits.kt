@@ -101,7 +101,18 @@ internal class ScriptEdits(private val store: Store) {
                 }
             }
             File(stage, "script.json").writeText(json.encodeToString(script))
-            Files.move(stage.toPath(), File(root, stamp.toString()).toPath(), StandardCopyOption.ATOMIC_MOVE)
+            val target = File(root, stamp.toString()).toPath()
+            // On Windows a scanner can hold a newly written snapshot open for a moment.
+            var attempts = 0
+            while (true) {
+                try {
+                    Files.move(stage.toPath(), target, StandardCopyOption.ATOMIC_MOVE)
+                    break
+                } catch (busy: java.nio.file.AccessDeniedException) {
+                    if (File.separatorChar != '\\' || ++attempts > 4) throw busy
+                    Thread.sleep(20L * attempts)
+                }
+            }
             dirs.drop(11).forEach { it.deleteRecursively() }
         } finally {
             if (stage.exists()) stage.deleteRecursively()

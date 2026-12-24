@@ -219,9 +219,20 @@ internal class OfflineSimulation(
     }
 
     private fun checkTarget(step: Step, marker: Outcome?, image: Bitmap, lines: List<Label>): SimulationProbe {
+        if (step.numberRule?.source?.isNotEmpty() == true)
+            return review("变量取自实际运行的前序步骤，请在数值编辑中输入示例值试算")
         val hit = matcher.find(step,image,lines)
         val evidence = confidence()
         val rejected = matcher.vetoed
+        hit?.reading?.let {
+            val verdict = when {
+                step.numberRule?.use == com.konpaku.autoapp.data.NumberUse.SAVE -> "保存变量"
+                !it.yes -> "走否则分支"
+                it.rounds > 1 -> "执行 ${it.rounds} 次"
+                else -> "条件成立"
+            }
+            return SimulationProbe(SimulationStatus.MATCH, "数值 ${it.raw} → ${it.value} · $verdict", it.yes)
+        }
         if (step.kind == Kind.IF && hit != null)
             return SimulationProbe(SimulationStatus.MATCH,if (hit.positive) "命中匹配分支" else "命中否则分支",hit.positive)
         if (hit?.positive == false) return SimulationProbe(SimulationStatus.SKIP,"只命中跳过条件，未验证点击")

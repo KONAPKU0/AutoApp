@@ -147,7 +147,7 @@ internal fun RecognitionEditor(
                         }) { Text("用下一步目标 · " + next.name.take(18)) }
                     }
                     if (target.mode != MatchMode.ORIGINAL && target.error(false) == null)
-                        TextButton(onClick = { result = target; sense = ResultSense.DISAPPEARS }) { Text("用本步目标消失") }
+                        TextButton(onClick = { result = target.copy(region = search?.area ?: target.region); sense = ResultSense.DISAPPEARS }) { Text("用本步目标消失") }
                     if (capture != null) Text("已选新完成画面，保存步骤后生效。", style = MaterialTheme.typography.bodySmall)
                     if (verify && step.outcome == null && marker != null && result == initial)
                         Text("沿用下一步的等待目标。关闭验证不会删除等待步骤。", style = MaterialTheme.typography.bodySmall)

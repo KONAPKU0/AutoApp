@@ -11,7 +11,7 @@ import com.konpaku.autoapp.data.*
 
 internal fun Step.asMarker() = Outcome(
     text = text.takeIf { kind == Kind.WAIT_TEXT || kind == Kind.TAP_TEXT }.orEmpty(),
-    image = image, region = region, threshold = threshold, enhance = enhance, imageGroup = imageGroup)
+    image = image, region = listSearch?.area ?: region, threshold = threshold, enhance = enhance, imageGroup = imageGroup)
 
 internal data class ResultDraft(val original: Outcome?,
     val rule: RecognitionRule = RecognitionRule.result(original),

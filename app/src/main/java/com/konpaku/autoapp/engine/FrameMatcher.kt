@@ -19,7 +19,8 @@ import com.konpaku.autoapp.vision.LineCache
 import kotlin.math.abs
 
 internal data class Hit(val x: Int, val y: Int, val positive: Boolean = true, val approval: Boolean = false,
-                        val page: Int? = null, val manualArrival:Boolean=false)
+                        val page: Int? = null, val manualArrival:Boolean=false,
+                        val reading: com.konpaku.autoapp.data.NumberReading? = null)
 internal class ManualScreen(val maintenance: Boolean = false, update: Boolean = false) :
     IllegalStateException(when {
         maintenance -> "游戏维护中"
@@ -42,6 +43,7 @@ internal class FrameMatcher(
     // Recovery, automatic suggestions and global popup helpers retain their own checks.
     val scripted: Boolean = false,
 ) {
+    internal val numbers = mutableMapOf<String, Int>()
     private val visual = VisualCheck(vision)
     internal var similarity: com.konpaku.autoapp.vision.IconSimilarity? = null
         private set
@@ -74,6 +76,12 @@ internal class FrameMatcher(
     fun find(step: Step, bitmap: Bitmap, labels: List<Label> = read(bitmap)): Hit? {
         resetEvidence()
         if (!scripted) step.kind.guardObservation { labels.any { Safety.approval(it.text) } }
+        step.numberRule?.let { rule ->
+            val raw = if (rule.source.isEmpty()) vision.quantity(bitmap, requireNotNull(step.region), rule.part)
+                else numbers[rule.source]
+            val reading = raw?.let(rule::evaluate) ?: return null
+            return Hit(0, 0, positive = reading.yes, reading = reading)
+        }
         step.completionGuard?.let { guard ->
             val active = step.observeCompletion(labels.statusWords()) ?: return null
             val seen = if (active) guard.action else guard.done

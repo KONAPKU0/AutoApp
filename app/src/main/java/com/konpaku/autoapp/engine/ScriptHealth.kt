@@ -4,7 +4,7 @@ import com.konpaku.autoapp.data.*
 
 internal fun Step.acceptsVariant() = when (kind) {
     Kind.WAIT_IMAGE, Kind.WAIT_TEXT -> true
-    Kind.IF -> completionGuard == null && pageRoutes.isEmpty() && no.all { it.kind == Kind.WAIT_IMAGE || it.kind == Kind.WAIT_TEXT }
+    Kind.IF -> numberRule == null && completionGuard == null && pageRoutes.isEmpty() && no.all { it.kind == Kind.WAIT_IMAGE || it.kind == Kind.WAIT_TEXT }
     else -> false
 }
 
@@ -61,6 +61,7 @@ internal fun Script.audit(exists: (String) -> Boolean): ScriptAudit {
     val states = linkedMapOf<String,Int>()
     var taps = 0
     var checked = 0
+    val definedNumbers = mutableSetOf<String>()
     runCatching { checkScript(this,1,null) }.exceptionOrNull()?.let {
         issues += HealthIssue(-1,it.message ?: "脚本结构无效",true)
     }
@@ -72,6 +73,11 @@ internal fun Script.audit(exists: (String) -> Boolean): ScriptAudit {
                 else StepAddress(i,parent,positive)
             val index = address.root
             fun warn(text:String, bad:Boolean=false) { issues += HealthIssue(index,text,bad,address) }
+            step.numberRule?.let { rule ->
+                if (rule.source.isNotEmpty() && rule.source !in definedNumbers)
+                    warn("未找到前置变量「${rule.source}」，请检查数值来源和启用顺序")
+                definedNumbers += rule.name
+            }
             if (step.lostJump) warn("「${step.name}」原跳转目标失效，超时将暂停，请重新设置")
             val result = step.resultMarker(items.getOrNull(i+1))
             val variants = step.variants + step.outcome?.variants.orEmpty()

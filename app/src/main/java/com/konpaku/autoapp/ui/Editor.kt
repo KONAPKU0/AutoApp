@@ -485,6 +485,7 @@ fun Editor(host: AutoApp, script: Script) {
         "stability" -> StabilityDialog(host, script, dismiss, edit = { openAt(it,false) },
             inspect = { batch = it.toIntArray(); dialog = ""; reviewing = true })
         "replace", "condition" -> EditRange(host, script, index, dialog == "condition", dismiss)
+        "number" -> NumberDialog(host,script,index,dismiss)
         "doneGuard" -> CompletionDialog(host,script,index,dismiss)
         "from" -> AlertDialog(onDismissRequest = dismiss, title = { Text("从第 ${index + 1} 步开始") },
             text = { Text("请先将游戏切到该步骤的起始页面。将实际执行从此处到结尾的已启用步骤。") },
@@ -564,6 +565,10 @@ private fun EditAction(host: AutoApp, script: Script, originalMarker: Outcome?, 
                        onDelete: (() -> Unit)?, position: String, reidentify: Boolean, process: ((Step) -> Unit)?,
                        hasNext: Boolean, onSave: (Step) -> Unit) {
     val step = script.steps[index]
+    if (step.numberRule != null) {
+        NumberDialog(host, script, index, dismiss, onSave)
+        return
+    }
     if (step.kind.isTap() || step.kind == Kind.WAIT_IMAGE || step.kind == Kind.WAIT_TEXT) {
         RecognitionEditor(host, script, index, originalMarker, dismiss, onDelete, onSave,
             position = position, reidentify = reidentify, process = process, hasNext = hasNext)

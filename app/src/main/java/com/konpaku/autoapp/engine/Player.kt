@@ -450,6 +450,7 @@ class Player(
         var allVerified = true
         val start = resumeBoundary
         for (round in (start?.round ?: 1)..rounds) {
+            matcher.numbers.clear()
             var offset = if (start != null && start.round == round) start.next else 0
             risky = offset > 0
             confirmed = false
@@ -462,7 +463,9 @@ class Player(
                     revised[script.id] = script
                     offset = revision.index
                     lines.clear()
-                    matcher = FrameMatcher(script, store, vision, lines, scripted = true)
+                    matcher = FrameMatcher(script, store, vision, lines, scripted = true).also {
+                        it.numbers.putAll(matcher.numbers)
+                    }
                     risky = true
                     acted = true
                     confirmed = false
@@ -477,6 +480,7 @@ class Player(
                     lastFailure = skip.reason
                     return false
                 } catch (e: Recover) {
+                    matcher.numbers.clear()
                     checkRunningOrPause()
                     if (e.mode == FailureMode.RESTART) {
                         attempt++
@@ -729,7 +733,17 @@ class Player(
                 }
             }
             Kind.IF -> {
+                // Forget the previous assignment even when this observation times out and skips.
+                step.numberRule?.let { matcher.numbers.remove(it.name) }
                 val hit = perform(script, matcher, step, next = null, inject = false) {}
+                step.numberRule?.let { rule ->
+                    val result = checkNotNull(hit.reading)
+                    matcher.numbers[rule.name] = result.value
+                    val message = "${rule.name} = ${result.value} · 原值 ${result.raw}"
+                    event("NUMBER", message)
+                    onProgress(round,index,message)
+                    if (rule.use == com.konpaku.autoapp.data.NumberUse.SAVE) return
+                }
                 if (!auxiliary) matchedAnyTarget = true
                 val branch = if (step.pageRoutes.isNotEmpty()) {
                     val page = checkNotNull(hit.page) { "页面尚未确认" }
@@ -747,8 +761,12 @@ class Player(
                     confirmed = true
                     batchGuard.explicitCondition = true
                 }
-                executeSteps(script, matcher, branch, round, index,
-                    completion=step.takeIf { hit.positive && it.completionGuard!=null })
+                val rounds = hit.reading?.rounds ?: 1
+                repeat(rounds) { iteration ->
+                    if (rounds > 1) event("ITERATION", "数值循环 · 第 ${iteration+1}/$rounds 次")
+                    executeSteps(script, matcher, branch, round, index,
+                        completion=step.takeIf { hit.positive && it.completionGuard!=null })
+                }
             }
             else -> {
                 val hit = perform(script, matcher, step, next, step.kind != Kind.WAIT_IMAGE && step.kind != Kind.WAIT_TEXT) { phase ->
@@ -1405,7 +1423,7 @@ class Player(
                     val imageHit = candidate?.positive == true && firstEvidence?.text?.isEmpty() == true
                     if (candidate != null) sawTarget = true
                     absent = !sawTarget && !loading
-                    val hit = if (stableObservation?.observe(candidate?.positive, candidate?.page) == false) null else candidate
+                    val hit = if (stableObservation?.observe(candidate?.positive, candidate?.reading?.raw ?: candidate?.page) == false) null else candidate
                     checkRunning()
                     if (SystemClock.uptimeMillis() >= window.deadline) break
                     if (hit != null) {

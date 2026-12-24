@@ -52,6 +52,7 @@ internal fun StepMenu(step: Step, index: Int, size: Int, enabled: Boolean, onCho
                 add("toggle" to if (step.enabled) "停用" else "启用")
                 if (step.enabled) add("from" to "从这里运行")
                 add("condition" to "设为条件分支")
+                add("number" to "数值判断 / 循环 / 记录变量")
                 add("insert" to "在此之前录制")
                 add("replace" to "局部重新录制")
                 add("copy" to "复制为停用副本")

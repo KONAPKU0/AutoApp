@@ -7,6 +7,7 @@ import com.konpaku.autoapp.data.Kind
 import com.konpaku.autoapp.data.Script
 import com.konpaku.autoapp.data.Step
 import com.konpaku.autoapp.data.TimeoutAction
+import com.konpaku.autoapp.data.checkNumberRule
 import java.text.Normalizer
 
 internal fun normalized(value: String): String =
@@ -154,6 +155,7 @@ private fun checkStep(game: Game, step: Step, depth: Int) {
         it.checkInput(step.verifyResult)
     }
     step.listSearch?.error(game,step)?.let { throw IllegalArgumentException(it) }
+    step.checkNumberRule()
     if (step.completionGuard != null) step.checkCompletionGuard(game)
     if (step.pageRoutes.isNotEmpty()) step.checkPageRoutes()
     if (step.demonstratedWidth != 0) step.validateSeries()
@@ -237,7 +239,7 @@ private fun checkStep(game: Game, step: Step, depth: Int) {
     when (step.kind) {
         Kind.WAIT_IMAGE, Kind.TAP_IMAGE -> require(step.image.isNotBlank()) { "缺少目标图片" }
         Kind.WAIT_TEXT, Kind.TAP_TEXT -> require(step.text.isNotBlank() && step.text.split('|').none(String::isBlank)) { "缺少目标文字" }
-        Kind.IF -> if (step.pageRoutes.isEmpty()) {
+        Kind.IF -> if (step.pageRoutes.isEmpty() && step.numberRule == null) {
             require(step.text.isNotBlank() || step.image.isNotBlank()) { "缺少条件目标" }
             require(step.otherwiseText.isNotBlank() || step.otherwiseImage.isNotBlank()) { "缺少另一分支的识别目标" }
         }
