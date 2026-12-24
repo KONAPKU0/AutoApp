@@ -46,7 +46,10 @@ internal fun Script.withoutState(image: String): Script {
     return copy(steps = steps.map { it.clean() })
 }
 
-internal data class HealthIssue(val index: Int, val reason: String, val blocking: Boolean = false)
+internal data class HealthIssue(
+    val index: Int, val reason: String, val blocking: Boolean = false,
+    val address: StepAddress? = if (index >= 0) StepAddress(index) else null,
+)
 internal data class ScriptAudit(
     val taps: Int, val checked: Int, val issues: List<HealthIssue>, val variants: Map<String,Int>
 ) {
@@ -61,11 +64,14 @@ internal fun Script.audit(exists: (String) -> Boolean): ScriptAudit {
     runCatching { checkScript(this,1,null) }.exceptionOrNull()?.let {
         issues += HealthIssue(-1,it.message ?: "脚本结构无效",true)
     }
-    fun scan(items:List<Step>, parent:Int? = null) {
+    fun scan(items:List<Step>, parent:StepAddress? = null, positive:Boolean = true) {
         items.forEachIndexed { i, step ->
             if (!step.enabled) return@forEachIndexed
-            val index = parent ?: i
-            fun warn(text:String, bad:Boolean=false) { issues += HealthIssue(index,text,bad) }
+            // Immutable page markers must be edited through the page condition.
+            val address = if (parent != null && positive && parent.step(this@audit).pageRoutes.isNotEmpty()) parent
+                else StepAddress(i,parent,positive)
+            val index = address.root
+            fun warn(text:String, bad:Boolean=false) { issues += HealthIssue(index,text,bad,address) }
             if (step.lostJump) warn("「${step.name}」原跳转目标失效，超时将暂停，请重新设置")
             val result = step.resultMarker(items.getOrNull(i+1))
             val variants = step.variants + step.outcome?.variants.orEmpty()
@@ -83,7 +89,7 @@ internal fun Script.audit(exists: (String) -> Boolean): ScriptAudit {
                 if (step.kind == Kind.TAP) warn("依赖坐标，建议改用局部图片或文字")
                 if (step.timeoutMs < 3000) warn("动态加载时可能来不及识别")
             }
-            if (step.kind == Kind.IF || step.kind == Kind.LOOP) { scan(step.yes,index); scan(step.no,index) }
+            if (step.kind == Kind.IF || step.kind == Kind.LOOP) { scan(step.yes,address); scan(step.no,address,false) }
         }
     }
     scan(steps)

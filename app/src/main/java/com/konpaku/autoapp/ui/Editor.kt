@@ -70,6 +70,14 @@ fun Editor(host: AutoApp, script: Script) {
         reidentify = compare
         dialog = "detail"
     }
+    LaunchedEffect(ready,script,host.updateInspection) {
+        if (ready) host.updateInspection?.let { (expected,address) ->
+            host.updateInspection = null
+            if (expected == script) {
+                if (address == null) simulating = true else openAt(address,false)
+            }
+        }
+    }
     val pending = remember(script) { script.deferredReviews() }
     LaunchedEffect(ready,script.id,host.incidentEdit) {
         val request = host.incidentEdit ?: return@LaunchedEffect

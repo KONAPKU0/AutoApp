@@ -79,6 +79,10 @@ internal class Stability(private val store: Store, private val script: Script, v
             .take(16).joinToString("") { (it.toInt() and 255).toString(16).padStart(2,'0') }
     }
     fun track(step: Step) = Track(history[key(step)].orEmpty())
+    internal fun ruleId(step: Step): String = key(step)
+    internal fun previousVersion(): Long? = history.values.toList().asReversed().firstNotNullOfOrNull { samples ->
+        samples.lastOrNull { it.version > 0 && it.version != version }?.version
+    }
     fun record(step: Step, result: AttemptResult, lookup: Long, confirm: Long = 0, extraMs: Long = 0) {
         val key = key(step)
         val entry = Observation(result, lookup.coerceIn(0,3_600_000), confirm.coerceIn(0,3_600_000), version,

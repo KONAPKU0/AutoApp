@@ -146,6 +146,7 @@ internal fun GameLibrary(host: AutoApp, configure: (Game) -> Unit) {
         LazyColumn(state = list,contentPadding = PaddingValues(horizontal = 16.dp,vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (!host.simpleHome && !searching && host.flows.isNotEmpty()) item { TodayCard(host) }
+            if (!searching) item { VersionReviewCard(host) }
             item {
                 Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {
                     Text(if (searching) "匹配 ${matches.size} 款" else "我的游戏",

@@ -64,6 +64,7 @@ class AutoApp : Application() {
     var askDiscard by mutableStateOf(false)
     var renameRecorded by mutableStateOf<String?>(null)
     internal var reviewAfterRecording by mutableStateOf<String?>(null)
+    internal var updateInspection by mutableStateOf<Pair<Script,StepAddress?>?>(null)
     internal var recentRecordingId by mutableStateOf<String?>(null)
     val recordingForFlow get() = addRecordingAsLaunch != null
     var runningFlow by mutableStateOf<FlowPlan?>(null)

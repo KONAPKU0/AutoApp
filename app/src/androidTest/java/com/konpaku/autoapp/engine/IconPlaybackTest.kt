@@ -152,6 +152,26 @@ class IconPlaybackTest {
         assertTrue(motionAllowed(listOf(Label("消耗",Rect(322,10,431,60),.99f)),a))
     }
 
+    @Test fun versionChangeRequiresANewVerifiedReplayAndReadableTemplates() = fixture(0) { demo, actual ->
+        fun inspect(version:Long, saved:VersionMemory) = store.reviewUpdate(listOf(actual),version,saved) { s,file ->
+            val options = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeFile(store.file(s,file).path,options)
+            options.outWidth > 0 && options.outHeight > 0
+        }
+        val before = inspect(1,VersionMemory())
+        val after = inspect(2,before.memory)
+        assertTrue(after.scripts.isNotEmpty())
+        val device = Device(listOf(store.file(actual,"source.png").readBytes()),demo.destination)
+        val player = Player(device,vision,store,onPause={ error(it) },versionFor={ 2L })
+        assertEquals("已完成 1 轮",player.play(actual))
+        assertEquals(listOf(151 to 137),device.touches)
+        val verified = inspect(2,after.memory)
+        assertTrue(verified.scripts.toString(),verified.scripts.isEmpty())
+        store.snapshot(actual,"icon.png",byteArrayOf(0,1,2))
+        assertTrue(inspect(2,verified.memory).scripts.isNotEmpty())
+        assertEquals(1,device.touches.size)
+    }
+
     @Test fun historyFitsOneFrameAndChecksIndependentSuccessWithoutInput() = fixture(0) { device, actual ->
         store.rememberIcon(actual,step,device.frames.first(),null)
         assertNull(checkIconHistory(actual,step,store,vision)?.suggestion)
