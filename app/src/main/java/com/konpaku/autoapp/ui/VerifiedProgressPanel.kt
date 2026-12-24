@@ -23,7 +23,8 @@ internal fun ProgressPanel(host: AutoApp, script: Script) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp)) {
             Text("上次中断 · $destination", style = MaterialTheme.typography.titleMedium)
-            Text("请先回到第 ${point.next} 步完成后的画面，再核对断点。新任务开始或跨游戏日后失效。")
+            Text(if (point.next==0) "请回到上一轮结束画面，核对首步与上一轮的完成标志。"
+                else "请先回到第 ${point.next} 步完成后的画面，再核对断点。新任务开始或跨游戏日后失效。")
             if (point.fromQueue) Text("只恢复当前脚本及剩余轮次，其余流程请另行检查。")
             TextButton(onClick = {
                 if (attached) confirm = true else host.open(script.game)

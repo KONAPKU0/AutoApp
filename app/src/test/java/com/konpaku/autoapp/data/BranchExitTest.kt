@@ -43,6 +43,20 @@ class BranchExitTest {
         return requireNotNull(ledger.snapshot.value.record(plan,run.date,first))
     }
 
+    @Test fun sameDayRecheckKeepsOnlyPreviouslyVerifiedRounds() {
+        val multi=plan.copy(parts=listOf(first.copy(repeatCount=3)))
+        val run=ledger.planBatch(listOf(multi),scripts,BatchMode.ALL).single()
+        val book=BatchProgress(ledger,run)
+        book.begin(0,daily,3)
+        ledger.verifiedRound(run,0,1)
+        val signal=checkNotNull(step.exitAfter(false,null))
+        book.end(0,false,signal.reason,1,"",true,branch=signal)
+        now=now.plusSeconds(1200)
+        val next=ledger.planBatch(listOf(multi),scripts,BatchMode.REMAINING).single()
+        BatchProgress(ledger,next).begin(0,daily,3)
+        assertEquals(1,ledger.snapshot.value.record(multi,run.date,multi.parts.first())?.completedRounds)
+    }
+
     @Test fun untouchedDefaultContinuesAndNonBranchRulesCannotTerminate() {
         assertNull(step.exitAfter(true,null))
         val restored = Json.decodeFromString<Step>(Json.encodeToString(step))

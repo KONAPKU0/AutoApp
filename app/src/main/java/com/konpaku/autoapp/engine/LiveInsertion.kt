@@ -69,7 +69,7 @@ internal class InsertionPoint private constructor(
     }
 }
 
-private fun Step.manualDestination() = enabled && kind in setOf(Kind.TAP_TEXT,Kind.TAP_IMAGE,Kind.WAIT_TEXT,Kind.WAIT_IMAGE) &&
+internal fun Step.manualDestination() = enabled && kind in setOf(Kind.TAP_TEXT,Kind.TAP_IMAGE,Kind.WAIT_TEXT,Kind.WAIT_IMAGE) &&
     !lostJump && text.split('|').none { isLoadingLabel(it) }
 
 // Automatic checkpoint recovery and notice learning keep their stricter rules.

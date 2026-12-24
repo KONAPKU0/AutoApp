@@ -220,4 +220,22 @@ class DebugPlaybackTest {
             assertEquals(1,device.down)
         }
     }
+
+    @Test fun reviewedPrefixSkipsOnlyFirstSegmentsConfirmedRounds() = runBlocking {
+        withTimeout(40_000) {
+            val script=Script(game,"确认轮次",listOf(wait))
+            val seen=mutableListOf<Pair<Int,Int>>()
+            val stored=mutableListOf<Pair<Int,Int>>()
+            var segment=-1
+            val runner=Player(device,app.vision,store,
+                onProgress={ round,_,_ -> seen += segment to round })
+            runner.batchGuard.managed=true
+            runner.reviewedRounds=2
+            runner.onVerifiedRound={ round -> stored += segment to round }
+            assertEquals("已完成 2 段",runner.playQueue(listOf(script to 4,script to 1)) { i,_,_ -> segment=i })
+            assertEquals(listOf(0 to 3,0 to 4,1 to 1),seen.distinct())
+            assertEquals(listOf(0 to 3),stored)
+            assertEquals(0,device.down)
+        }
+    }
 }

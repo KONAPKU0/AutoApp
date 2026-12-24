@@ -147,6 +147,7 @@ class QueueCheckpointTest {
         val first = begin().first()
         ledger.finish(first,0,true)
         ledger.mark(first,1,TaskState.RUNNING)
+        ledger.verifiedRound(first,1,1)
         val point = VerifiedProgress(task.id,first.date.toString(),123,"test",2,3,1,true)
         val reopened = reopen()
         val preview = reopened.recoverQueue(plans,scripts,{version}) { point }
@@ -170,8 +171,14 @@ class QueueCheckpointTest {
         val restored = reopen()
         val snapshot = restored.preview()
         val edited = scripts.map { if (it == task) it.copy(steps=it.steps.drop(1)) else it }
+        val changed = restored.recoverQueue(plans,edited,{version}) { null }
+        assertEquals(2,changed.changed.size)
+        assertTrue(changed.blocked)
         assertThrows(IllegalStateException::class.java) {
-            restored.recoverQueue(plans,edited,{version}) { null }
+            restored.beginManaged(changed.runs,plans,edited,{version},changed) { null }
+        }
+        assertThrows(IllegalStateException::class.java) {
+            restored.beginManaged(snapshot.runs,plans,edited,{version},snapshot) { null }
         }
         assertThrows(IllegalStateException::class.java) {
             restored.recoverQueue(listOf(a.copy(parts=a.parts.reversed()),b),scripts,{version}) { null }
@@ -203,5 +210,104 @@ class QueueCheckpointTest {
         restored.beginManaged(recovery.runs,plans,scripts,{version},recovery) { null }
         restored.closePending(listOf(recovery.runs.first()),"跳过本游戏")
         assertEquals(listOf(last to 1),reopen().preview().runs.single().queue)
+    }
+
+    @Test fun changedUnstartedSlotNeedsApprovalAndDoesNotInvalidateAnEarlierPoint() {
+        val run=begin().first()
+        ledger.finish(run,0,true)
+        ledger.mark(run,1,TaskState.RUNNING)
+        val db=reopen()
+        val edited=scripts.map { if (it==last) it.copy(name="new") else it }
+        val point=VerifiedProgress(task.id,run.date.toString(),1L,"ok",1,3,1,true)
+        val preview=db.recoverQueue(plans,edited,{version}) { point }
+        assertEquals(point,preview.boundary)
+        assertEquals(1,preview.changed.size)
+        assertTrue(preview.blocked)
+        val approval=preview.copy(acceptChanges=true)
+        assertFalse(approval.blocked)
+        assertThrows(IllegalStateException::class.java) {
+            db.beginManaged(approval.runs,plans,scripts,{version},approval) { point }
+        }
+        db.beginManaged(approval.runs,plans,edited,{version},approval) { point }
+        assertEquals("new",approval.runs.last().items.last().script.name)
+    }
+
+    @Test fun completedAndInactiveEditsDoNotBlockLaterUnchangedSlots() {
+        val unused=Script(game,"inactive",listOf(Step("extra")))
+        val plan=a.copy(parts=a.parts+FlowPart(unused.id,enabled=false))
+        val runPlans=listOf(plan,b)
+        val runs=ledger.planBatch(runPlans,scripts+unused,BatchMode.REMAINING)
+        ledger.beginManaged(runs,runPlans,scripts+unused,{version},null){null}
+        ledger.finish(runs.first(),0,true)
+        ledger.finish(runs.first(),1,true)
+        val refreshed=listOf(boot.copy(name="renamed"),task,last,unused.copy(name="updated"))
+        val db=reopen()
+        val preview=db.recoverQueue(runPlans,refreshed,{version}) { null }
+        assertTrue(preview.changed.isEmpty())
+        assertFalse(preview.blocked)
+        assertEquals(1,preview.completed.size)
+        assertEquals(listOf(task to 2,last to 1),preview.runs.flatMap { it.queue })
+        db.beginManaged(preview.runs,runPlans,refreshed,{version},preview) { null }
+        val again=reopen().recoverQueue(runPlans,refreshed,{version}) { null }
+        assertEquals(preview.completed,again.completed)
+    }
+
+    @Test fun changedInterruptedSlotNeverUsesStaleBoundaryOrRetainedRounds() {
+        val run=begin().first()
+        ledger.finish(run,0,true)
+        ledger.mark(run,1,TaskState.RUNNING)
+        ledger.verifiedRound(run,1,1)
+        val modified=scripts.map { if (it==task) it.copy(name="renamed") else it }
+        val db=reopen()
+        val preview=db.recoverQueue(plans,modified,{version}) { error("stale checkpoint") }
+        assertTrue(preview.currentChanged)
+        assertFalse(preview.canRepeatRound)
+        assertTrue(preview.copy(acceptChanges=true,restartRound=true).blocked)
+        assertEquals(1,preview.pending?.completedRounds)
+    }
+
+    @Test fun reviewedRoundPrefixPersistsAcrossRestartsAndRequiresAnExplicitChoice() {
+        val run=begin().first()
+        ledger.finish(run,0,true)
+        ledger.mark(run,1,TaskState.RUNNING)
+        ledger.verifiedRound(run,1,2) // gap does not establish an earlier completion
+        assertEquals(0,ledger.snapshot.value.record(a,run.date,a.parts[0])?.completedRounds)
+        ledger.verifiedRound(run,1,1)
+        ledger.updateStep(run,1,2)
+        val db=reopen()
+        val preview=db.preview()
+        assertTrue(preview.blocked)
+        assertTrue(preview.canRepeatRound)
+        assertEquals(1,preview.pending?.completedRounds)
+        assertThrows(IllegalStateException::class.java) {
+            db.beginManaged(preview.runs,plans,scripts,{version},preview) { null }
+        }
+        val checked=preview.copy(restartRound=true)
+        db.beginManaged(checked.runs,plans,scripts,{version},checked) { null }
+        val continued=checked.runs.first()
+        BatchProgress(db,continued,checked.pending).begin(0,task,3)
+        db.verifiedRound(continued,0,2)
+        val second=reopen().preview()
+        assertEquals(2,second.pending?.completedRounds)
+        assertTrue(second.blocked)
+    }
+
+    @Test fun disabledPendingMayBeOmittedButUnresolvedTaskCannotDisappear() {
+        val run=begin().first()
+        ledger.finish(run,0,true)
+        ledger.mark(run,1,TaskState.RUNNING)
+        val db=reopen()
+        val disableLast=a.copy(parts=listOf(a.parts.first(),a.parts.last().copy(enabled=false)))
+        val point=VerifiedProgress(task.id,run.date.toString(),1L,"ok",1,3,1,true)
+        val resume=db.recoverQueue(listOf(disableLast,b),scripts,{version}) { point }
+        assertEquals(point,resume.boundary)
+        assertEquals(1,resume.omitted.size)
+        assertTrue(resume.blocked)
+        assertFalse(resume.copy(acceptChanges=true).blocked)
+        assertEquals(listOf(task to 3,last to 1),resume.runs.flatMap { it.queue })
+        val disableFirst=a.copy(parts=a.parts.drop(1))
+        assertThrows(IllegalStateException::class.java) {
+            db.recoverQueue(listOf(disableFirst,b),scripts,{version}) { point }
+        }
     }
 }

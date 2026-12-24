@@ -62,6 +62,8 @@ data class TaskRecord(
     val optionalSteps: Int = 0,
     val branchAction: BranchAction = BranchAction.CONTINUE,
     val retryAt: Long = 0L,
+    val completedRounds: Int = 0,
+    val slotVersion: String = "",
 ) {
     val isLaunch get() = partId == LAUNCH
     internal fun sameTask(other: TaskRecord) = pkg == other.pkg && date == other.date &&
@@ -76,7 +78,7 @@ internal const val TASK_HISTORY_LIMIT = 500
 private fun TaskRecord.forRequestedRounds(requested: Int): TaskRecord {
     if (rounds == requested || isLaunch || (state != TaskState.VERIFIED && state != TaskState.REVIEW)) return this
     val detail = if (state == TaskState.REVIEW && reason.isNotBlank()) "。$reason" else ""
-    return copy(rounds = requested, state = TaskState.REVIEW,
+    return copy(rounds = requested, state = TaskState.REVIEW, completedRounds = 0,
         reason = "重复次数已从 $rounds 次改为 $requested 次，请核实是否已完成新要求。允许重试将完整执行 $requested 次$detail")
 }
 
@@ -160,7 +162,9 @@ data class LedgerSnapshot(
             val rechecks = wakes.filter { wake ->
                 val slot = parts.singleOrNull { it.id == wake.part }
                 val target = if (slot == null) launchRecord else prior(slot)
-                wake.at <= instant.toEpochMilli() && wake.matches(plan,slot,target,date)
+                wake.at <= instant.toEpochMilli() && wake.matches(plan,slot,target,date) &&
+                    (target?.slotVersion.isNullOrBlank() ||
+                        target?.slotVersion == slotSnapshot(slot,byId.getValue(slot?.scriptId ?: plan.launchId)).digest)
             }
             val followers = rechecks.flatMap { it.followers }.toSet()
             val possible = mutableSetOf<String>()
@@ -351,12 +355,14 @@ class DailyLedger(private val root: File, private val clock: () -> Instant = { I
         checkReadable()
         if (resume == null) validate(runs,flows,scripts,true)
         else {
-            check(!resume.blocked && resume.runs == runs &&
-                data.value.reconstruct(flows,scripts,clock(),version,read,runs.first().runId) == resume) {
+            check(!resume.blocked && (!resume.restartRound || resume.canRepeatRound) &&
+                resume.runs == runs && data.value.reconstruct(flows,scripts,clock(),version,read,runs.first().runId) ==
+                resume.copy(acceptChanges=false,restartRound=false)) {
                 "断点或执行记录已改变，请重新预览"
             }
         }
-        beginBatch(runs,data.value.freezeQueue(runs,scripts,version))
+        val frozen=data.value.freezeQueue(runs,scripts,version)
+        beginBatch(runs,frozen.copy(previouslyCompleted=resume?.completed.orEmpty()))
     }
 
     @Synchronized fun beginBatch(runs: List<BatchRun>) =
@@ -407,6 +413,15 @@ class DailyLedger(private val root: File, private val clock: () -> Instant = { I
         val record = task(run, index, state, now)
         val old = data.value
         val prior = old.records.lastOrNull { it.sameTask(record) }
+        val slot=run.items[index]
+        val version=slotSnapshot(slot.part,slot.script).digest
+        val continued=if (state==TaskState.RUNNING && run.mode==BatchMode.REMAINING &&
+            prior?.state==TaskState.SKIPPED && prior.completedRounds>0 && resumed==null) {
+            check(prior.slotVersion==version && prior.rounds==slot.rounds && prior.completedRounds<slot.rounds) {
+                "上次已有部分轮次完成，任务已修改，请核实后重新安排"
+            }
+            prior.completedRounds
+        } else 0
         if (state == TaskState.RUNNING) {
             if (resumed != null) {
                 check(index == 0 && prior != null && prior == resumed && prior.state == TaskState.REVIEW && !prior.isLaunch &&
@@ -425,6 +440,9 @@ class DailyLedger(private val root: File, private val clock: () -> Instant = { I
             retryAt = deadline,
             detail = detail, optionalSteps = optionalSteps.coerceAtLeast(0),
             startedAt = current?.startedAt ?: now,
+            slotVersion=version,
+            completedRounds = if (state == TaskState.VERIFIED && branch==null) record.rounds
+                else current?.completedRounds ?: resumed?.completedRounds ?: continued,
             step = if (step > 0) step else current?.step ?: 0,
             reason = ((if (action == BranchAction.DELAY && deadline == 0L) "已跨刷新时间，本日不补跑 · " else "") +
                 reason.lineSequence().first()).take(200),
@@ -459,6 +477,17 @@ class DailyLedger(private val root: File, private val clock: () -> Instant = { I
         commit(old.copy(records = records, history = updatedHistory(history, event),checkpoint = checkpoint))
     }
 
+    /** Persist only a contiguous prefix of confirmed rounds. The next round remains unresolved. */
+    @Synchronized internal fun verifiedRound(run:BatchRun,index:Int,round:Int) {
+        val old=data.value
+        val current=old.record(run.plan,run.date,run.items[index].part) ?: return
+        if (current.runId != run.runId || current.state != TaskState.RUNNING ||
+            round !in 1 until current.rounds || round != current.completedRounds+1) return
+        val updated=current.copy(completedRounds=round,updatedAt=clock().toEpochMilli())
+        commit(old.copy(records=old.records.map { if (it==current) updated else it },
+            history=updatedHistory(old.history,updated)))
+    }
+
     @Synchronized fun updateStep(run: BatchRun, index: Int, step: Int, reason: String = "") {
         val current = data.value.record(run.plan, run.date, run.items[index].part)
         if (current?.runId != run.runId || current.state != TaskState.RUNNING) return
@@ -476,6 +505,7 @@ class DailyLedger(private val root: File, private val clock: () -> Instant = { I
             stored?.forRequestedRounds(record.rounds) == record) { "记录已改变，请重新查看" }
         val resolution = record.copy(
             detail = if (done) TaskDetail.ASSISTED else TaskDetail.UNKNOWN,
+            completedRounds = if (done) record.rounds else 0,
             state = if (done) TaskState.VERIFIED else TaskState.PENDING,
             reason = if (done) "用户已核实完成" else "用户确认可再次执行",
             updatedAt = clock().toEpochMilli(), failureImage = "",

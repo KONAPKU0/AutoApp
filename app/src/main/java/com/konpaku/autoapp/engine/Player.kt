@@ -108,6 +108,8 @@ class Player(
     private class DebugChange(val command: DebugRun.Command) : Exception()
     private var currentStep = 0
     private var currentRound = 0
+    internal var onVerifiedRound: ((Int)->Unit)? = null
+    internal var reviewedRounds = 0
     private var totalRounds = 1
     private var queued = false
     private var journal: ProgressJournal? = null
@@ -373,7 +375,10 @@ class Player(
                 checkNotNull(journal).consume(script,bookmark)
             }
             queue.forEachIndexed { index, (scheduled, rounds) ->
-                if (index > 0) resumeBoundary = null
+                if (index > 0) {
+                    resumeBoundary = null
+                    reviewedRounds = 0
+                }
                 val script = revised[scheduled.id] ?: scheduled
                 budget = null
                 awaitRunning()
@@ -395,7 +400,12 @@ class Player(
                 failureImage = ""
                 // A resumed prefix may already have dispatched input. Never treat a
                 // subsequent lookup failure as proof that the whole slot was untouched.
-                acted = index == 0 && bookmark != null && onSegment != null
+                acted = index == 0 && (bookmark != null || reviewedRounds>0) && onSegment != null
+                if (reviewedRounds>0) {
+                    check(onSegment!=null && batchGuard.managed && bookmark==null && reviewedRounds<rounds)
+                    batchGuard.assisted=true
+                    verifyNext(script,0,device,store,vision,manual=true)
+                }
                 risky = false
                 confirmed = false
                 unverifiedAction = false
@@ -475,6 +485,7 @@ class Player(
             insertion = null
             inserted = null
             resumeBoundary = null
+            reviewedRounds = 0
             revised.clear()
             receipt = null
             receiptEdit = null
@@ -516,7 +527,7 @@ class Player(
         var matcher = initial
         var allVerified = true
         val start = resumeBoundary
-        for (round in (start?.round ?: 1)..rounds) {
+        for (round in (start?.round ?: (reviewedRounds+1))..rounds) {
             matcher.numbers.clear()
             script = scheduledVersion(script)
             var offset = if (start != null && start.round == round) start.next else 0
@@ -586,6 +597,13 @@ class Player(
             }
             if (!debugging && (script.recovery.returnHome || (flow && assist.betweenParts))) restoreHome(script,matcher)
             allVerified = allVerified && confirmed
+            if (flow && !trialRun && allVerified && !unverifiedAction && !batchGuard.manualInput &&
+                round < rounds && skippedSteps == 0) {
+                onVerifiedRound?.invoke(round)
+                // Two-frame verification will check both the old result and the new target.
+                if (!script.recovery.returnHome && !assist.betweenParts && currentStep == script.steps.size)
+                    runCatching { journal?.save(scheduledVersion(script),round+1,rounds,0,true) }
+            }
         }
         confirmed = allVerified
         if (!matchedAnyTarget && skippedSteps > 0) {

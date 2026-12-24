@@ -286,6 +286,8 @@ fun BatchScreen(host: AutoApp, initialCheck: TaskRecord? = null, onReport: (() -
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(task.reason.ifBlank { "上次未能确认操作结果。" })
+                    if (task.completedRounds in 1 until task.rounds)
+                        Text("已核实 ${task.completedRounds}/${task.rounds} 轮。如有托管断点，可先从今日页核对并保留进度。")
                     if (task.step > 0 && task.rounds==1)
                         Text("如需从已识别的页面续跑，请先去「执行报告 → 查看现场与诊断」检查断点。")
                     Text("请在游戏中核实领取和消耗情况。若允许重试，下次托管会从这个脚本的第一步开始。")

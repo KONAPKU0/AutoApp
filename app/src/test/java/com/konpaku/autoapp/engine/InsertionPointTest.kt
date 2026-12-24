@@ -140,4 +140,23 @@ class InsertionPointTest {
         journal.invalidate()
         assertNull(journal.read(script))
     }
+
+    @Test fun betweenRoundsRequiresAPreviousVerifiedMarkerAndAnObservableFirstStep() {
+        val store=Store(folder.root)
+        store.save(original)
+        val journal=ProgressJournal(store) { "day" }
+        journal.save(original,2,3,0,true)
+        val point=requireNotNull(journal.read(original))
+        assertEquals(2,point.round)
+        assertEquals(0,point.next)
+        assertEquals("Inbox",point.marker(original)?.text)
+        journal.save(original,1,3,0,true)
+        assertNull(journal.read(original))
+        journal.save(original,2,3,0,false)
+        assertNull(journal.read(original))
+        val unknown=original.copy(steps=listOf(prior,step.copy(verifyResult=false)))
+        store.save(unknown)
+        journal.save(unknown,2,3,0,true)
+        assertNull(journal.read(unknown))
+    }
 }

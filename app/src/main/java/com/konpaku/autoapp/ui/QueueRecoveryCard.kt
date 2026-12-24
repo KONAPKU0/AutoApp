@@ -54,10 +54,13 @@ internal fun QueueRecoveryCard(
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { error = e.message ?: "无法读取断点" }
     }
-    val snapshot = recovery
+    var reviewedEdits by remember(recovery) { mutableStateOf(false) }
+    var reviewedRound by remember(recovery) { mutableStateOf(false) }
+    val snapshot = recovery?.copy(acceptChanges=reviewedEdits,restartRound=reviewedRound)
     val first = snapshot?.runs?.firstOrNull()?.items?.firstOrNull()?.script
     val point = snapshot?.boundary
-    val locate = point != null && first != null && host.game != first.game
+    val locate = (point != null || reviewedRound) && first != null && host.game != first.game
+    val unresolved = snapshot?.pending != null && point == null && !reviewedRound
     AlertDialog(
         onDismissRequest = { opened = false },
         title = { Text("核对中断队列") },
@@ -66,12 +69,46 @@ internal fun QueueRecoveryCard(
                 item {
                     Text(when {
                         snapshot == null -> error ?: "正在核对版本和游戏日期…"
-                        snapshot.blocked -> "中断项结果不明，请先核实。不会自动重复点击。"
+                        snapshot.currentChanged -> "中断段已修改。旧断点不可用，请先核实中断项。"
+                        unresolved -> "中断项结果不明，请先核实。不会自动重复点击。"
+                        reviewedRound -> "只重试未确认的轮次。请回到本轮第一步画面，再核对并执行。"
                         point != null -> "将从第 ${point.round}/${point.rounds} 轮第 ${point.next+1} 步继续。请先在预览定位到断点画面，返回后再核对。不能安全定位时请先核实。"
                         else -> "按原顺序继续。已验证的日常不会重跑。已执行的启动脚本不会重复，必要时请先打开游戏并定位。"
                     })
                 }
-                snapshot?.pending?.takeIf { point != null }?.let { pending ->
+                if (snapshot != null) {
+                    if (snapshot.completed.isNotEmpty()) {
+                        item { Text("已完成 · 不再重跑",style=MaterialTheme.typography.titleSmall) }
+                        items(snapshot.completed) { label -> Text(label,style=MaterialTheme.typography.bodyMedium) }
+                    }
+                    snapshot.pending?.let { pending ->
+                        item {
+                            val done = pending.completedRounds
+                            Text("中断 · ${pending.scriptName} · 已确认 $done/${pending.rounds} 轮")
+                            if (snapshot.canRepeatRound) Row {
+                                Checkbox(checked=reviewedRound,onCheckedChange={ reviewedRound=it })
+                                Text("我已在游戏中核实第 ${done+1} 轮可从头重试。保留前 $done 轮。此轮若已有操作生效，可能重复执行。")
+                            }
+                        }
+                    }
+                    if (snapshot.changed.isNotEmpty()) {
+                        item { Text("尚未执行 · 内容已修改",style=MaterialTheme.typography.titleSmall) }
+                        items(snapshot.changed) { label -> Text(label,style=MaterialTheme.typography.bodyMedium) }
+                    }
+                    if (snapshot.omitted.isNotEmpty()) {
+                        item { Text("已停用或删除 · 不执行",style=MaterialTheme.typography.titleSmall) }
+                        items(snapshot.omitted) { label -> Text(label,style=MaterialTheme.typography.bodyMedium) }
+                    }
+                    if (snapshot.changed.isNotEmpty() || snapshot.omitted.isNotEmpty()) {
+                        item {
+                            Row {
+                                Checkbox(checked=reviewedEdits,onCheckedChange={ reviewedEdits=it })
+                                Text("已核对以上变更，按当前配置续跑")
+                            }
+                        }
+                    }
+                }
+                snapshot?.pending?.takeIf { point != null || reviewedRound }?.let { pending ->
                     item {
                         TextButton(enabled = available,onClick = {
                             opened = false
@@ -89,15 +126,17 @@ internal fun QueueRecoveryCard(
             }
         },
         confirmButton = {
-            if (snapshot != null && first != null) TextButton(enabled = available,onClick = {
+            if (snapshot != null && first != null) TextButton(enabled = available &&
+                (unresolved || !snapshot.blocked),onClick = {
                 opened = false
                 when {
-                    snapshot.blocked -> review(requireNotNull(snapshot.pending))
+                    unresolved -> review(requireNotNull(snapshot.pending))
                     locate -> host.open(first.game)
                     else -> host.continueQueue(snapshot)
                 }
             }) { Text(when {
-                snapshot.blocked -> "核实中断项"
+                unresolved -> "核实中断项"
+                snapshot.approvalRequired -> "请先核对修改"
                 locate -> "打开游戏定位"
                 else -> "确认续跑"
             }) }

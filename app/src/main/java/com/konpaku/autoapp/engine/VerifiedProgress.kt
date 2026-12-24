@@ -25,6 +25,7 @@ internal data class VerifiedProgress(
             it.scriptId == id && it.pkg == script.game.pkg && it.date == date && it.rounds == rounds &&
                 it.state == TaskState.REVIEW && !it.isLaunch
         } ?: return null
+        if (round != pending.completedRounds + 1) return null
         if (ledger.history.any { it.scriptId == id && it.startedAt > pending.startedAt && it.state != TaskState.SKIPPED })
             return null
         val plan = plans.singleOrNull { it.id == pending.planId && it.game == script.game } ?: return null
@@ -37,13 +38,14 @@ internal data class VerifiedProgress(
     }
 
     fun marker(script: Script): Outcome? {
-        if (id != script.id || round !in 1..rounds || rounds !in 1..999 || next !in 1..script.steps.lastIndex ||
-            !script.steps[next].safeDestination()) return null
-        val step = script.steps[next-1]
+        if (id != script.id || round !in 1..rounds || rounds !in 1..999 || next !in script.steps.indices ||
+            !script.steps[next].safeDestination() || (next == 0 && (!fromQueue || round == 1))) return null
+        val previous = if (next == 0) script.steps.lastIndex else next-1
+        val step = script.steps[previous]
         if (!step.enabled || step.breakAfter || !step.safeDestination()) return null
         val marker = when (step.kind) {
-            Kind.WAIT_IMAGE,Kind.WAIT_TEXT -> script.livePoint(next-1,step,false)?.marker
-            else -> script.livePoint(next-1,step,true)?.marker
+            Kind.WAIT_IMAGE,Kind.WAIT_TEXT -> script.livePoint(previous,step,false)?.marker
+            else -> script.livePoint(previous,step,true)?.marker
         }
         return marker?.takeIf { it.text.isNotBlank() || it.image.isNotBlank() }
     }
@@ -86,7 +88,7 @@ internal class ProgressJournal(private val store: Store, private val day: (Game)
 
     fun save(script: Script, round: Int, rounds: Int, next: Int, fromQueue: Boolean) = synchronized(store) {
         invalidate()
-        if (next !in 1..script.steps.lastIndex) return@synchronized
+        if (next !in script.steps.indices || (next == 0 && (!fromQueue || round == 1))) return@synchronized
         if (active !== script) {
             active = script
             modified = stamp(script)

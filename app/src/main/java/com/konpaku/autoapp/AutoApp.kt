@@ -1000,16 +1000,20 @@ class AutoApp : Application() {
         task("核对中断的托管队列") {
             val runs = recovery.runs
             val first = runs.first().items.first().script
-            val expected = recovery.boundary?.let { point ->
+            val expected = if (recovery.boundary != null || recovery.restartRound) {
+                val point = recovery.boundary
                 val display = displayId
                 val remote = checkNotNull(link.device) { "请先在预览中定位游戏画面" }
                 check(game == first.game && display > 0) { "请先在预览中定位游戏画面" }
                 cancelTouch()
                 withContext(input) { /* drain the last manual input before reading the display */ }
-                withContext(Dispatchers.IO) { point.verify(first,remote,store,vision) }
+                withContext(Dispatchers.IO) {
+                    if (point != null) point.verify(first,remote,store,vision)
+                    else com.konpaku.autoapp.engine.verifyNext(first,0,remote,store,vision,manual=true)
+                }
                 check(displayId == display && remote === link.device && game == first.game) { "游戏画面已关闭" }
                 display
-            }
+            } else null
             launchQueue(runs.first().queue,null,runs,true,null,null,
                 expectedDisplay=expected,resume=recovery.boundary,recovery=recovery)
         }
@@ -1514,6 +1518,10 @@ class AutoApp : Application() {
                     p.batchGuard.explicitCondition,p.optionalSteps,p.branchReport)
             })
         p.batchGuard.managed = managed
+        if (managed && tracker != null) {
+            p.onVerifiedRound = { round -> ledger.verifiedRound(tracker.run,tracker.current,round) }
+            if (resumed != null && resume == null) p.reviewedRounds=resumed.completedRounds
+        }
         p.autoRepair = displayPrefs.getBoolean(com.konpaku.autoapp.engine.AUTO_REPAIR,false)
         p.autoOptimize = displayPrefs.getBoolean(com.konpaku.autoapp.engine.AUTO_OPTIMIZE_ICONS,false)
         p.autoOffset = displayPrefs.getBoolean(com.konpaku.autoapp.engine.AUTO_OFFSET,false)
@@ -1543,6 +1551,11 @@ class AutoApp : Application() {
                 else if (tracker == null) p.play(queue.first().first,rounds,trial) else
                 p.playQueue(queue) { i,script,repeatCount ->
                     tracker.begin(i,script,repeatCount)
+                    if (resume==null && p.reviewedRounds==0) {
+                        val tracked=tracker.run
+                        p.reviewedRounds=ledger.snapshot.value.record(tracked.plan,tracked.date,
+                            tracked.items[i].part)?.completedRounds ?: 0
+                    }
                     val live = p.scheduledVersion(script)
                     ui.launch {
                         position = prefix+"${i+1}/${queue.size} ${script.name} · "
