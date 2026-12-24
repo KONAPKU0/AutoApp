@@ -44,6 +44,7 @@ class RecoveryPlaybackTest {
         override fun destroy() = Unit
         override fun preview(surface: Surface?) = Unit
         override fun valid(pkg: String) = pkg == game.pkg
+        override fun localFrame(pkg: String) = frame()
         override fun frame(): ByteArray = bytes
         override fun touch(action: Int, x: Int, y: Int, contact: Int): Boolean {
             if (action == 0) downs++

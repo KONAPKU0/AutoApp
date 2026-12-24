@@ -22,7 +22,7 @@ internal inline fun Store.readTargetFrame(script:Script,path:String,inspect:(Bit
 private fun Store.replayButton(script:Script, at:StepAddress, candidate:Step, vision:Vision,
                                assets:Map<String,ByteArray>):String {
     checkScript(at.replace(script,candidate),1,null)
-    val matcher=FrameMatcher(script,this,vision,drafts=assets,inspectModel=true,verifyingTarget=true)
+    val matcher=FrameMatcher(script,this,vision,drafts=assets,inspectModel=true,verifyingTarget=true, scripted = true)
     val marker=candidate.resultMarker(at.block(script).steps.getOrNull(at.index+1))
     readTargetFrame(script,candidate.before) { image ->
         val labels=matcher.read(image)

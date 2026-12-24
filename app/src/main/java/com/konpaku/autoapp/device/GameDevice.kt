@@ -192,17 +192,29 @@ class GameDevice @JvmOverloads constructor(private val application: Context? = n
     override fun frame(): ByteArray? = asService<ByteArray?>(null) {
         val bitmap = screen ?: return@asService null
         if (!current(game)) return@asService null
-        // Allow the user to see and interact with the SDK, without sending its pixels
-        // to recording, recognition, failure diagnostics, or AI.
+        // SDK windows stay out of recordings, failure diagnostics, and AI requests.
         if (manualOnly) return@asService ByteArray(0)
-        if (!CaptureBridge.copy(bitmap)) return@asService null
+        encodeFrame(bitmap)
+    }
+
+    @Synchronized
+    override fun localFrame(pkg: String): ByteArray? = asService<ByteArray?>(null) {
+        val bitmap = screen ?: return@asService null
+        if (!current(pkg)) return@asService null
+        // A game can use the same SDK activity for its menus and sign-in. Local
+        // playback checks the actual screen. Recheck ownership after compression.
+        encodeFrame(bitmap)?.takeIf { current(pkg) }
+    }
+
+    private fun encodeFrame(bitmap: Bitmap): ByteArray? {
+        if (!CaptureBridge.copy(bitmap)) return null
         val stream = ByteArrayOutputStream(192 * 1024)
         for (quality in intArrayOf(89, 72, 50, 32)) {
             stream.reset()
-            if (!bitmap.compress(Bitmap.CompressFormat.JPEG, quality, stream)) return@asService null
-            if (stream.size() < 700 * 1024) return@asService stream.toByteArray()
+            if (!bitmap.compress(Bitmap.CompressFormat.JPEG, quality, stream)) return null
+            if (stream.size() < 700 * 1024) return stream.toByteArray()
         }
-        null
+        return null
     }
 
     @Synchronized

@@ -80,6 +80,7 @@ class IconPlaybackTest {
         override fun destroy() = Unit
         override fun preview(surface:Surface?) = Unit
         override fun valid(pkg:String) = pkg == game.pkg
+        override fun localFrame(pkg: String) = frame()
         override fun frame() = if (touches.isEmpty()) frames[scans++ % frames.size] else destination
         override fun touch(action:Int,x:Int,y:Int,contact:Int):Boolean {
             if (action == 1) {

@@ -47,6 +47,7 @@ internal suspend fun checkQueue(store:Store,source:Script,vision:Vision,screen:B
                     override fun destroy()=Unit
                     override fun preview(surface:Surface?)=Unit
                     override fun valid(pkg:String)=pkg==run.plan.game.pkg
+                    override fun localFrame(pkg: String) = frame()
                     override fun frame()=screen
                     override fun touch(action:Int,x:Int,y:Int,contact:Int)=action==3
                 }

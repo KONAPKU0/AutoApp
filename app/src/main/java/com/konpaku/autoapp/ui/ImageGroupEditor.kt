@@ -70,11 +70,11 @@ internal suspend fun RecognitionRule.extendGroup(
 ): RecognitionRule = withContext(Dispatchers.Default) {
     val box = requireNotNull(imageBox)
     val more = group?.extra.orEmpty()
-    val labels = FrameMatcher(script,host.store,host.vision).read(frame)
-    require(labels.none { isLoadingLabel(it.text) || Safety.approval(it.text) }) { "请在页面就绪后重新选择" }
+    val labels = FrameMatcher(script,host.store,host.vision, scripted = true).read(frame)
+    require(labels.none { isLoadingLabel(it.text) }) { "请在页面就绪后重新选择" }
     val next = if (word != null) {
         require(word.score >= .8f && word.text.length in 1..80 && '|' !in word.text &&
-            !Safety.blocked(word.text) && !Safety.approval(word.text)) { "请选择清晰稳定的文字" }
+            word.text.isNotBlank()) { "请选择清晰稳定的文字" }
         val dx = word.box.centerX() - (box.left + box.right) / 2
         val dy = word.box.centerY() - (box.top + box.bottom) / 2
         require(dx in -400..400 && dy in -400..400) { "请选择距离图标更近的文字" }
@@ -96,7 +96,7 @@ internal suspend fun RecognitionRule.extendGroup(
             else withGroup(more + extra.name, group?.anchor)
         revised.copy(extras = extras + extra)
     }
-    val match = FrameMatcher(script,host.store,host.vision,drafts = next.draftImages)
+    val match = FrameMatcher(script,host.store,host.vision,drafts = next.draftImages, scripted = true)
     val hit = match.find(next.applyTarget(step), frame, labels)
     if (reject) {
         require(hit?.positive != true) { "反例仍会命中，请缩小搜索范围或重新框选" }

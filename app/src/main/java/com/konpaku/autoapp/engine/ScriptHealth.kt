@@ -85,7 +85,6 @@ internal fun Script.audit(exists: (String) -> Boolean): ScriptAudit {
                 if (step.verifyResult && result != null) checked++
                 else warn(if (Regex("领取|領取|受取|claim|确认|確定", RegexOption.IGNORE_CASE).containsMatchIn(step.name+step.text))
                     "领取或确认后缺少验证，请补充结果标志" else "点击后缺少结果验证")
-                if (Safety.blockedDescription(step.name) || Safety.blocked(step.text)) warn("操作受限，请人工处理",true)
                 if (step.kind == Kind.TAP) warn("依赖坐标，建议改用局部图片或文字")
                 if (step.timeoutMs < 3000) warn("动态加载时可能来不及识别")
             }

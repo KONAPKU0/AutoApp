@@ -73,6 +73,7 @@ class OffsetDeviceTest {
         override fun stop()=Unit
         override fun destroy()=Unit
         override fun preview(surface:Surface?)=Unit
+        override fun localFrame(pkg: String) = frame()
         override fun frame()=if (up==0) first else last
         override fun touch(action:Int,x:Int,y:Int,contact:Int):Boolean {
             if (action==3) return true

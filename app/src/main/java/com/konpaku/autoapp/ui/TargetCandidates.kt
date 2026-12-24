@@ -57,10 +57,8 @@ internal suspend fun compareTargets(
     val tap = step.kind.isTap()
     require(tap || step.kind == Kind.WAIT_TEXT || step.kind == Kind.WAIT_IMAGE)
     val game = script.game
-    val labels = FrameMatcher(script, host.store, host.vision).read(frame)
+    val labels = FrameMatcher(script, host.store, host.vision, scripted = true).read(frame)
     check(labels.none { isLoadingLabel(it.text) }) { "画面仍在加载，请换一张页面已就绪的截图" }
-    check(!Safety.blocked(step.text) && !Safety.approval(step.text) &&
-        labels.none { Safety.approval(it.text) }) { "涉及确认或受限操作，请手动查看原图" }
     suspend fun trial(rule: RecognitionRule, original: Boolean = false): FrameInspection {
         val draft = rule.applyTarget(step)
         val inputs = rule.draftImages
@@ -69,6 +67,12 @@ internal suspend fun compareTargets(
             frame, result = false, drafts = inputs, checkedLabels = labels)
     }
     val current = trial(target, original = true)
+    // The selected rule can always be tested. Automatic alternatives still use the
+    // stricter suggestion policy and must not silently retarget a confirmation.
+    if (Safety.blocked(step.text) || Safety.approval(step.text) ||
+        Safety.screenWarning(labels.map { it.text }) || labels.any { Safety.approval(it.text) }) {
+        return@withContext TargetComparison(current, emptyList())
+    }
     val anchor = (if (target.mode.pixels) target.imageBox else target.textBox)
         ?: current.box?.takeIf { current.success && !tap }
     val cx = anchor?.let { (it.left + it.right) / 2 } ?: if (tap) target.x

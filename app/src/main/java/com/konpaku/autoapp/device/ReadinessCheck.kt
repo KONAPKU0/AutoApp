@@ -168,6 +168,7 @@ private suspend fun verifyReplay(host: AutoApp, store: Store, script: Script,
         override fun destroy() = Unit
         override fun preview(surface: Surface?) = Unit
         override fun valid(pkg:String) = pkg == script.game.pkg
+        override fun localFrame(pkg: String) = frame()
         override fun frame() = when {
             taps > 0 -> done
             reads++ == 0 -> loading
@@ -206,6 +207,7 @@ private suspend fun verifyInterruption(host:AutoApp, store:Store, original:Scrip
         override fun destroy()=Unit
         override fun preview(surface: Surface?)=Unit
         override fun valid(pkg:String)=pkg==demo.game.pkg
+        override fun localFrame(pkg: String) = frame()
         override fun frame():ByteArray? = if(live.get()) image.also { reads.incrementAndGet() } else null
         override fun touch(action:Int,x:Int,y:Int,contact:Int):Boolean {
             if(action!=3) touches.incrementAndGet()

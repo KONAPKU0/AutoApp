@@ -182,12 +182,12 @@ class RecordingPlanTest {
         assertArrayEquals(byteArrayOf(1,2,3),store.file(original,claim.before).readBytes())
     }
 
-    @Test fun unresolvedRepeatedRewardAndSensitiveActionsGetExplicitWarnings() {
+    @Test fun unresolvedRepeatedRewardsStillGetWarnings() {
         val input=script(claim.copy(outcome=null),claim.copy(outcome=null),tap("确认","完成"),tap("充值","支付"))
         val analysis=input.recordingPlan(null)
         assertTrue(analysis.findings.any { it.contains("重复点击") })
-        assertTrue(analysis.findings.any { it.contains("确认弹窗") })
-        assertTrue(analysis.findings.any { it.contains("受限") })
+        assertFalse(analysis.findings.any { it.contains("确认弹窗") })
+        assertFalse(analysis.findings.any { it.contains("受限") })
         assertTrue(analysis.proposals.isEmpty())
     }
 }

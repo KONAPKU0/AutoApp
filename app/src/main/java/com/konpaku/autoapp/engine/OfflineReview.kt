@@ -18,7 +18,7 @@ internal class OfflineReview(
     private val cache: Cache? = null,
     private val masks: Boolean = true,
 ) {
-    private val matcher = FrameMatcher(script, store, vision, LineCache())
+    private val matcher = FrameMatcher(script, store, vision, LineCache(), scripted = true)
     private val extractor = OutcomeExtractor(script, store, vision)
 
     /** Owned by one review screen. Keep raw inspection results only, never bitmaps or an applicable plan. */

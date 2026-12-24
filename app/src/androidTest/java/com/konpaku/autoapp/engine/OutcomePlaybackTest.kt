@@ -57,6 +57,7 @@ class OutcomePlaybackTest {
             checkedSinceFrame = true
             return pkg == game.pkg
         }
+        override fun localFrame(pkg: String) = frame()
         override fun frame() = nextFrame().also { checkedSinceFrame = false }
         override fun touch(action: Int, x: Int, y: Int, contact: Int): Boolean {
             if (action == 1) {

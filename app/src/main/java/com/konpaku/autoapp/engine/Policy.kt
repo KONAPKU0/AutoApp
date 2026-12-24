@@ -17,14 +17,14 @@ internal fun matchesText(value: String, target: String): Boolean {
     return text.isNotEmpty() && target.split('|').any { normalized(it) == text }
 }
 
-/** Substrings are opt-in at the interaction layer. State, payment and dialog decisions stay exact. */
-internal fun matchesButton(value: String, target: String, fuzzy: Boolean): Boolean {
+/** Only tap targets opt into substring matching. State checks stay exact. */
+internal fun matchesButton(value: String, target: String, fuzzy: Boolean, scripted: Boolean = false): Boolean {
     if (matchesText(value, target)) return true
-    if (!fuzzy || Safety.blocked(value) || Safety.approval(value)) return false
+    if (!fuzzy || (!scripted && (Safety.blocked(value) || Safety.approval(value)))) return false
     val line = normalized(value)
     return target.split('|').any {
         val term = normalized(it)
-        term.isNotEmpty() && term in line && !Safety.approval(term) &&
+        term.isNotEmpty() && term in line && (scripted || !Safety.approval(term)) &&
             !ambiguousState.containsMatchIn(line)
     }
 }
@@ -143,7 +143,7 @@ private fun ImageGroup.validate(game: Game, main: String, region: Region?) {
         region.right - region.left >= width && region.bottom - region.top >= height)) { "搜索区域无法容纳模板" }
     anchor?.let {
         require(it.text.isNotBlank() && it.text.length <= 80 && '|' !in it.text &&
-            !isLoadingLabel(it.text) && !Safety.blocked(it.text) && !Safety.approval(it.text) &&
+            !isLoadingLabel(it.text) &&
             it.dx in -400..400 && it.dy in -400..400) { "请选择图标附近的稳定文字" }
     }
 }

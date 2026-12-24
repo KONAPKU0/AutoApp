@@ -61,6 +61,7 @@ class NavigationDeviceTest {
         override fun stop()=Unit
         override fun destroy()=Unit
         override fun preview(surface:Surface?)=Unit
+        override fun localFrame(pkg: String) = frame()
         override fun frame():ByteArray {
             observations++
             return if (ups==0) home else result

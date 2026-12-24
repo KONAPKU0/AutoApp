@@ -95,7 +95,7 @@ Claim loops can exit early when two frames show a complete all-claimed or no-rew
 
 Name a page in the preview. Two frames must reproduce a local crop and its position relative to a separate text landmark. The editor can insert a wait for that page or use it as a tap result. Each step keeps its own copy.
 
-Recording review can suggest remembering a notice dismissal for this game, making it optional, or ignoring the suggestion. Reuse requires explicit approval. Playback checks the title, close control and return state. Unknown dialogs, confirmations and payments require manual review.
+Recording review can suggest remembering a notice dismissal for this game, making it optional, or ignoring the suggestion. Reuse requires explicit approval. Playback checks the title, close control and return state.
 
 ## On-device icon verification and offline retrieval
 
@@ -202,7 +202,7 @@ Each lookup can inherit the script policy, pause, skip the current step, skip it
 
 **跳转至指定步骤** selects an enabled step later in the same block. The editor shows the destination and adjusts jumps and skip counts when you insert or reorder steps or apply review suggestions. If the target is removed, disabled, moved ahead of the source or moved outside the block, the timeout action changes to pause with a warning. Select a new destination or confirm the pause.
 
-Automatic skips apply only to missing targets. Loading, login checks, and uncertain results after a tap still require attention. Single-step tests and debugging pause for inspection. A wait with its own policy runs independently of the preceding tap. Set an explicit result marker on that tap if necessary. A skipped script cannot satisfy a dependency.
+Automatic skips apply only to missing targets. Loading and uncertain results after a tap still require attention. Single-step tests and debugging pause for inspection. A wait with its own policy runs independently of the preceding tap. Set an explicit result marker on that tap if necessary. A skipped script cannot satisfy a dependency.
 
 ## Upgrading from 1.4 to 2.x
 
@@ -226,7 +226,7 @@ The library starts empty. Try opening a menu and returning to the home screen fi
 1. Download the APK from [Releases](https://github.com/KONAPKU0/AutoApp/releases/latest) and compare its SHA-256 checksum with the one published for the same release. Install it and start Shizuku. Grant access in the top right of AutoApp and check for **Shizuku 已连接** (connected). Allow notifications to pause, resume or stop a run from the notification shade.
 2. Go to **游戏 → 添加游戏** (Games → Add game) and search installed apps by name or package. Tap **启动游戏** (Launch), sign in manually and wait for the home screen to load. The default virtual display is 1280 × 720 in landscape at 160 DPI. Choose a resolution before recording. Existing scripts keep their original display settings.
 3. Tap the floating control on the right, then **开始录制** (Start recording). Open a menu, wait for its contents and return home. Tap **结束录制** (Finish). AutoApp records taps, long presses, swipes and multi-touch gestures.
-4. In **脚本** (Scripts), review each target and its expected result. Return to the starting screen and try a run. **Test runs perform real actions.** Avoid purchases, resource spending and account changes.
+4. In **脚本** (Scripts), review each target and its expected result. Return to the starting screen and try a run. **Test runs perform real actions.** Automatic suggestions filter out sensitive screens. Playback follows your local script and won’t pause solely because it reads “Sign in”, “Buy” or “Confirm”.
 
 ## Put scripts in order
 
@@ -244,7 +244,7 @@ You can switch apps during playback. **息屏挂机** (Idle mode) dims AutoApp i
 ## Troubleshooting
 
 - **A button appears before it responds.** Set an expected result that appears only after a successful tap, such as the next page's title or an image. AutoApp can then wait for that marker. If the layout changes, re-record a section or restore an earlier script revision.
-- **A task needs review.** Open **托管 → 执行报告** (Queue → Run reports) and check the captured screen. Verify what happened in the game before marking the task complete or retrying it. Handle sign-in checks, payments and unfamiliar prompts yourself.
+- **A task needs review.** Open **托管 → 执行报告** (Queue → Run reports) and check the captured screen. Verify what happened in the game before marking the task complete or retrying it.
 - **The preview is black or launch fails.** Check that Shizuku is running and access is granted. Some apps restrict virtual displays or screen capture. Power-saving settings can also interrupt background or scheduled runs.
 
 Recognition can make mistakes. Supervise the first run and use automation only where the app and account rules permit it.

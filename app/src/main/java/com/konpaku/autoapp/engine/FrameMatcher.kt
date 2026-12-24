@@ -37,6 +37,9 @@ internal class FrameMatcher(
     // Scoped to the first child of one confirmed task. Helpers and siblings cannot inherit it.
     internal val completionParent: Step? = null,
     private val verifyingTarget: Boolean = false,
+    // Only explicit script steps (including editor previews) select this mode.
+    // Recovery, automatic suggestions and global popup helpers retain their own checks.
+    val scripted: Boolean = false,
 ) {
     private val visual = VisualCheck(vision)
     internal var similarity: com.konpaku.autoapp.vision.IconSimilarity? = null
@@ -61,6 +64,7 @@ internal class FrameMatcher(
         val game = script.game
         check(bitmap.width == game.width && bitmap.height == game.height) { "分辨率与录制时不同" }
         val labels = vision.readFrame(bitmap, lines)
+        if (scripted) return labels
         val words = labels.map { it.text }
         if (Safety.screenWarning(words)) throw ManualScreen(Safety.maintenanceOnly(words),Safety.requiresUpdate(words))
         return labels
@@ -68,7 +72,7 @@ internal class FrameMatcher(
 
     fun find(step: Step, bitmap: Bitmap, labels: List<Label> = read(bitmap)): Hit? {
         resetEvidence()
-        step.kind.guardObservation { labels.any { Safety.approval(it.text) } }
+        if (!scripted) step.kind.guardObservation { labels.any { Safety.approval(it.text) } }
         step.completionGuard?.let { guard ->
             val active = step.observeCompletion(labels.statusWords()) ?: return null
             val seen = if (active) guard.action else guard.done
@@ -80,7 +84,7 @@ internal class FrameMatcher(
             val both = labels.filter { region!!.contains(it.box.centerX(),it.box.centerY()) &&
                 (matchesText(it.text,step.text) || matchesText(it.text,after.text)) }
             val mode = both.singleOrNull()?.takeIf { it.score >= .86f } ?: return null
-            check(labels.none { Safety.approval(it.text) }) { "出现了未录制的确认弹窗，请手动处理" }
+            if (!scripted) check(labels.none { Safety.approval(it.text) }) { "出现了未录制的确认弹窗，请手动处理" }
             if (matchesText(mode.text,after.text)) {
                 evidence = mode
                 return Hit(mode.box.centerX(),mode.box.centerY(),positive=false)
@@ -109,7 +113,8 @@ internal class FrameMatcher(
                     step.variants.firstNotNullOfOrNull { matchAlternate(it, bitmap) }
             Kind.TAP_TEXT -> findTarget(step, step.text, step.image, bitmap, labels, region)
             else -> {
-                // Coordinate gestures are valid only in the same context in which they were recorded.
+                if (scripted && step.kind == Kind.TAP) return Hit(step.x, step.y)
+                // Recorded gestures also depend on the placement of their original target.
                 check(step.before.isNotBlank()) { "缺少操作前画面，请在预览稳定后重新录制" }
                 val reference = BitmapFactory.decodeFile(store.file(script, step.before).path)
                     ?: error("缺少录制画面")
@@ -121,7 +126,7 @@ internal class FrameMatcher(
                 Hit(step.x, step.y)
             }
         } ?: run {
-            check(labels.none { Safety.approval(it.text) }) { "出现了未录制的确认弹窗，请手动处理" }
+            if (!scripted) check(labels.none { Safety.approval(it.text) }) { "出现了未录制的确认弹窗，请手动处理" }
             // An entry button can disappear between observing it and dispatching a tap.
             // A known destination on the same frame is positive evidence to skip this tap.
             if (step.kind == Kind.TAP_IMAGE || step.kind == Kind.TAP_TEXT) {
@@ -130,9 +135,9 @@ internal class FrameMatcher(
             }
             return null
         }
-        if (step.kind != Kind.WAIT_IMAGE && step.kind != Kind.WAIT_TEXT) {
-            check(!Safety.blocked(step.text) && !Safety.blockedDescription(step.name)) { "受限操作，请手动处理" }
+        if (!scripted && step.kind != Kind.WAIT_IMAGE && step.kind != Kind.WAIT_TEXT) {
             val near = Rect(target.x - 48, target.y - 24, target.x + 48, target.y + 24)
+            check(!Safety.blocked(step.text) && !Safety.blockedDescription(step.name)) { "受限操作，请手动处理" }
             check(labels.none { Rect.intersects(it.box, near) && Safety.blocked(it.text) }) {
                 "目标附近检测到敏感操作，请手动处理"
             }
@@ -266,7 +271,7 @@ internal class FrameMatcher(
             val source = if (text == step.text && step.enhance.filtersActive)
                 vision.readEnhanced(bitmap,region,step.enhance) else labels
             val found = source.filter { label ->
-                label.score >= .70f && matchesButton(label.text, text, fuzzy) &&
+                label.score >= .70f && matchesButton(label.text, text, fuzzy, scripted) &&
                     (region == null || region.contains(label.box.centerX(), label.box.centerY()))
             }
             matchCount = found.size
@@ -288,7 +293,7 @@ internal class FrameMatcher(
                 if (step.kind == Kind.TAP_TEXT && text == step.text) {
                     if (step.templateBox != null && step.image.isEmpty()) return relativeHit(step, unique.box)
                     if (found.size == 1 && step.textAnchor != null && unique.score >= .80f &&
-                        !Safety.approval(unique.text) && labels.none { Safety.approval(it.text) }) {
+                        (scripted || labels.none { Safety.approval(it.text) })) {
                         val b = unique.box
                         val shifted = step.recordedTextHit(Region(b.left, b.top, b.right, b.bottom))
                         if (shifted != null && shifted.x in 0 until bitmap.width && shifted.y in 0 until bitmap.height)
@@ -354,7 +359,7 @@ internal class FrameMatcher(
     fun sameTarget(reference: Bitmap, current: Bitmap, hit: Hit): Boolean {
         val bounds = Rect(hit.x - 52, hit.y - 30, hit.x + 52, hit.y + 30)
         if (!bounds.intersect(0, 0, reference.width, reference.height)) return false
-        return consistent(reference, current, bounds) && (!hit.approval ||
+        return consistent(reference, current, bounds) && (scripted || !hit.approval ||
             consistent(reference, current, dialogBody(reference, hit), samples = 100, fraction = .998f))
     }
 

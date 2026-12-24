@@ -1,6 +1,5 @@
 package com.konpaku.autoapp.data
 
-import com.konpaku.autoapp.engine.Safety
 import com.konpaku.autoapp.engine.normalized
 import com.konpaku.autoapp.recorder.manualResult
 import java.io.File
@@ -166,8 +165,7 @@ internal fun Script.guardRange(index: Int, count: Int, yesLabel: String, noLabel
 
 internal fun validPair(first: String, second: String): Boolean {
     val labels = (first.split('|') + second.split('|')).map(::normalized)
-    return labels.all { it.isNotEmpty() && !Safety.blocked(it) && !Safety.approval(it) } &&
-        labels.distinct().size == labels.size
+    return labels.none(String::isEmpty) && labels.distinct().size == labels.size
 }
 
 internal fun Script.move(from: Int, to: Int): Script {

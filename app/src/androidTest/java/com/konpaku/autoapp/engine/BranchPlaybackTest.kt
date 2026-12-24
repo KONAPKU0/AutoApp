@@ -150,6 +150,7 @@ class BranchPlaybackTest {
         override fun stop() = Unit
         override fun preview(surface: Surface?) = Unit
         override fun destroy() = Unit
+        override fun localFrame(pkg: String) = frame()
         override fun frame(): ByteArray {
             if (taps == pages.lastIndex) recheckedHome = true
             return pages[taps].bytes

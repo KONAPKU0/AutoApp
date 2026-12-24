@@ -158,8 +158,6 @@ internal fun Script.recordingPlan(raw:Script?, exists:(String)->Boolean = { true
             notes += if (s.supportsCompletion())
                 "第 ${index+1} 步「${s.text}」缺少可靠的完成标志。可在步骤菜单「已完成时跳过」补拍完成页并核对范围。"
             else "第 ${index+1} 步没有同位置的已完成文字。无法自动判断已领，请人工核对或录制另一种状态。"
-        if (s.kind.isTap() && (Safety.approval(s.text) || Safety.approval(s.name)))
-            notes += "第 ${index+1} 步涉及确认弹窗，请核对原始对话内容。"
         val prev = steps.getOrNull(index-1)
         if (prev!=null && prev.enabled && prev.kind.isTap() && !prev.breakAfter && s.kind.isTap() &&
             abs(prev.x-s.x)<16 && abs(prev.y-s.y)<16 && (explicitClaim || isClaim(prev.text)))

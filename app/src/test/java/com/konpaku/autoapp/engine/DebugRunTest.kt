@@ -139,7 +139,8 @@ class DebugRunTest {
         val run = DebugRun(script,emptySet(),0)
         run.enter(0,tap,wait,false)
         val point = requireNotNull(run.point)
-        listOf(wait,stop,tap.copy(text="菜单|购买"),tap.copy(text=""),tap.copy(kind=Kind.TAP),
+        assertEquals("菜单|购买",run.validateEdit(point,tap.copy(text="菜单|购买")).steps.first().text)
+        listOf(wait,stop,tap.copy(text=""),tap.copy(kind=Kind.TAP),
             tap.copy(image="../other.png"),tap.copy(verifyResult=false),tap.copy(timeoutMs=500),
             tap.copy(yes=listOf(tap)),tap.copy(outcome=Outcome(text="完成")),
             tap.copy(events=listOf(Point(0,2,3,0,0),Point(1,2,3,0,50)))).forEach { invalid ->

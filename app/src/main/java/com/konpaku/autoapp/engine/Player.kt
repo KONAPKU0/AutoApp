@@ -208,7 +208,9 @@ class Player(
     private val timeline = IncidentTimeline()
 
     private fun noteFrame(script:Script, labels:List<Label>, region:Region?, loading:Boolean, verifying:Boolean) {
-        if (auxiliary || !script.recovery.keepFailure || Suggestions.privateScreen(labels.map { it.text })) {
+        if (skipMaintenance && Safety.maintenanceOnly(labels.map { it.text })) throw ManualScreen(maintenance = true)
+        if (Suggestions.privateScreen(labels.map { it.text })) lastFrame = null
+        if (auxiliary || !script.recovery.keepFailure || lastFrame == null) {
             timeline.clear()
             return
         }
@@ -353,7 +355,7 @@ class Player(
                 currentRound = 1
                 popupBudget.reset()
                 lines.clear()
-                val matcher = FrameMatcher(script, store, vision,lines)
+                val matcher = FrameMatcher(script, store, vision, lines, scripted = true)
                 onSegment?.invoke(index, scheduled, rounds)
                 totalRounds = rounds
                 queued = onSegment != null || bookmark?.fromQueue == true
@@ -458,7 +460,7 @@ class Player(
                     revised[script.id] = script
                     offset = revision.index
                     lines.clear()
-                    matcher = FrameMatcher(script,store,vision,lines)
+                    matcher = FrameMatcher(script, store, vision, lines, scripted = true)
                     risky = true
                     acted = true
                     confirmed = false
@@ -526,7 +528,7 @@ class Player(
         } finally { auxiliary = false; activePopup = null }
     }
 
-    private fun identifyPopup(labels: List<Label>) = selectPopup(assist.popups,popupWords(labels))
+    private fun identifyPopup(labels: List<Label>) = selectPopup(assist.popups,popupWords(labels), scripted = !auxiliary)
 
     private suspend fun popup(
         script: Script, labels: List<Label>, pending: Boolean = false,
@@ -587,7 +589,6 @@ class Player(
                     try {
                         val labels = matcher.read(frame)
                         checkRunning()
-                        check(labels.none { Safety.approval(it.text) }) { "主页出现确认弹窗" }
                         if (popup(script,labels)) { matches = 0; continue }
                         if (home.visible(assist,frame,labels)) {
                             if (++matches >= 2) return
@@ -633,7 +634,7 @@ class Player(
             val index = parent ?: (i + 1)
             try {
                 val active=if (i==0 && completion!=null)
-                    FrameMatcher(script,store,vision,lines,completionParent=completion) else matcher
+                    FrameMatcher(script,store,vision,lines,completionParent=completion,scripted=matcher.scripted) else matcher
                 execute(script, active, items[i], round, index, items.getOrNull(i+1), nested = parent != null)
                 i++
             } catch (skip: SkipSteps) {
@@ -1259,6 +1260,7 @@ class Player(
         val stableObservation = if ((!inject && step.stableObservation) || step.modeChange()) StableObservation() else null
         val parent=matcher.completionParent
         val checkingTask=parent!=null || step.completionGuard!=null
+        val scriptedPackage = script.game.pkg.takeIf { matcher.scripted }
         val repair = automatic ?: corrected[step]?.takeIf { it.incident.script === script && inject && !auxiliary }
         val collectIcon = repair == null && adaptIcons && inject && result != null && !auxiliary && !trialRun &&
             !debugging && step.canCollectIcon()
@@ -1273,13 +1275,13 @@ class Player(
             checkRunning()
             absent = false
             verify(script)
-            val bitmap = capture()
+            val bitmap = capture(scriptedPackage)
             try {
                 val labels = matcher.read(bitmap)
                 checkRunning()
                 val loading = labels.loading()
                 window.observe(SystemClock.uptimeMillis(),loading)?.let(progress)
-                if (checkingTask && (labels.any { Safety.blocked(it.text) } ||
+                if (!matcher.scripted && checkingTask && (labels.any { Safety.blocked(it.text) } ||
                         Suggestions.privateScreen(labels.map { it.text }))) throw ManualScreen()
                 noteFrame(script,labels,step.region,loading,false)
                 checks.observed(SystemClock.uptimeMillis(),loading,sawTarget,false)?.let(progress)
@@ -1337,7 +1339,7 @@ class Player(
                     if (hit != null) {
                         if (step.completionGuard!=null) {
                             verify(script)
-                            val nowVisible=capture()
+                            val nowVisible=capture(scriptedPackage)
                             try {
                                 check(matcher.sameTaskEvidence(step,hit.positive,labels,bitmap,nowVisible)) {
                                     "任务页在判断时已改变，未点击或跳过"
@@ -1353,7 +1355,7 @@ class Player(
                                 "点击前已存在结果标志，无法区分页面，请检查验证条件"
                             }
                         }
-                        val fresh = capture()
+                        val fresh = capture(scriptedPackage)
                         var sample: ByteArray? = null
                         val stable = try {
                             // Only share within this exact capture, never across frames or actions.
@@ -1368,8 +1370,8 @@ class Player(
                             val masked = chosen.enhance.weighted || chosen.enhance.mask.isNotEmpty() || chosen.imageGroup != null
                             if (parent!=null) {
                                 val live=freshLabels
-                                if (live.any { Safety.blocked(it.text) } ||
-                                    Suggestions.privateScreen(live.map { it.text })) throw ManualScreen()
+                                if (!matcher.scripted && (live.any { Safety.blocked(it.text) } ||
+                                    Suggestions.privateScreen(live.map { it.text }))) throw ManualScreen()
                                 val last=matcher.find(step,fresh,live)
                                 check(last==hit && parent.confirmsTaskTap(step,last,matcher.evidence,live) &&
                                     identifyPopup(live)==null && noticeHeading(live,script.game)==null &&
@@ -1379,7 +1381,7 @@ class Player(
                                 }
                                 checkRunning()
                                 verify(script)
-                                val nowVisible=capture()
+                                val nowVisible=capture(scriptedPackage)
                                 try {
                                     check(matcher.sameTaskEvidence(parent,true,live,fresh,nowVisible)) {
                                         "任务页在识别期间已改变，未点击"
@@ -1401,7 +1403,7 @@ class Player(
                                 // the original anchor and the same policy checks, in a new capture.
                                 val live = freshLabels
                                 val nextHit = if (!live.loading() && identifyPopup(live) == null &&
-                                    live.none { Safety.approval(it.text) }) matcher.find(chosen, fresh, live) else null
+                                    (matcher.scripted || live.none { Safety.approval(it.text) })) matcher.find(chosen, fresh, live) else null
                                 val secondEvidence = matcher.evidence
                                 if (nextHit == null || secondEvidence?.text?.isEmpty() != true ||
                                     (result != null && matcher.arrived(result, fresh, live, beforeTap = true))) false
@@ -1480,6 +1482,7 @@ class Player(
         sent: Target, window: AdaptiveWait, progress: (String) -> Unit,
     ) {
         val watch = sent.watch
+        val scriptedPackage = script.game.pkg.takeIf { matcher.scripted }
         val cadence = ObservationPace(window.typical)
         val checks = ObservationProgress(SystemClock.uptimeMillis())
         var loadingUntil = 0L
@@ -1487,7 +1490,7 @@ class Player(
         while (SystemClock.uptimeMillis() < window.deadline) {
             checkRunning()
             verify(script)
-            val bitmap = capture()
+            val bitmap = capture(scriptedPackage)
             try {
                 val labels = matcher.read(bitmap)
                 checkRunning()
@@ -1510,7 +1513,7 @@ class Player(
                     loadingUntil = now + 500
                 } else if (now >= loadingUntil) {
                     val arrived = reached
-                    if (labels.any { Safety.approval(it.text) }) {
+                    if (!matcher.scripted && labels.any { Safety.approval(it.text) }) {
                         // Only a dialog already recorded at this point may be observed. No action is taken.
                         val recorded = if (arrived) next else step
                         check(recorded != null && recorded.before.isNotBlank() && recorded.kind.isTap() &&
@@ -1560,12 +1563,20 @@ class Player(
         if (!device.valid(script.game.pkg)) throw GameLeftScreen()
     }
 
-    private fun capture(): android.graphics.Bitmap {
-        val data = device.frame() ?: error("没有可用画面，请检查游戏")
-        if (data.isEmpty()) throw ManualScreen()
-        if (lastFrame != null && !data.contentEquals(lastFrame)) revisions++
+    private fun capture(scriptedPackage: String? = null): android.graphics.Bitmap {
+        val frame = device.frame() ?: error("没有可用画面，请检查游戏")
+        val data = if (frame.isEmpty()) {
+            // SDK frames are for local matching only. Never retain them for diagnostics or learning.
+            lastFrame = null
+            timeline.clear()
+            if (scriptedPackage == null || auxiliary) throw ManualScreen()
+            device.localFrame(scriptedPackage)?.takeIf { it.isNotEmpty() } ?: throw ManualScreen()
+        } else {
+            if (lastFrame != null && !frame.contentEquals(lastFrame)) revisions++
+            lastFrame = frame
+            frame
+        }
         framesRead++
-        lastFrame = data
         return BitmapFactory.decodeByteArray(data, 0, data.size) ?: error("画面解码失败")
     }
 

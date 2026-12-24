@@ -57,6 +57,7 @@ internal suspend fun recordingCheck(vision:Vision, store:Store):ScreenCheck {
                 override fun stop()=Unit
                 override fun destroy()=Unit
                 override fun valid(pkg:String)=pkg==game.pkg
+                override fun localFrame(pkg: String) = frame()
                 override fun frame()=if(taps==0) pending else received
                 override fun touch(action:Int,x:Int,y:Int,contact:Int)=when(action) {
                     0 -> ++downs==1 && x in 150..360 && y in 112..188

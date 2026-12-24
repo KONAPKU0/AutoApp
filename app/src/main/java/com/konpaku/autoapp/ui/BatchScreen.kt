@@ -377,7 +377,7 @@ private fun DaySettings(game: Game, day: GameDay, ready: Boolean, close: () -> U
                 Text("主页缺少入口时先处理其他游戏", Modifier.weight(1f))
                 Switch(checked=defer,onCheckedChange={defer=it})
             }
-            Text("需在预览中设为主页。仅托管脚本首个目标按默认策略超时、尚未触控且连续两次确认主页时生效。当前任务记为失败，本游戏剩余任务留待重试。登录、付费和结果不明的操作仍需人工处理。",
+            Text("需在预览中设为主页。仅托管脚本首个目标按默认策略超时、尚未触控且连续两次确认主页时生效。当前任务记为失败，本游戏剩余任务留待重试。已发送的操作不会因这个设置自动跳过。",
                 style = MaterialTheme.typography.bodySmall)
         }
     }, confirmButton = { TextButton(enabled = valid && ready, onClick = {

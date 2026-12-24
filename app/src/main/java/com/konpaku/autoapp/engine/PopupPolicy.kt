@@ -96,12 +96,12 @@ internal fun passiveNotice(words: List<String>): Boolean {
 }
 
 /** The selector only identifies a registered prompt. It never manufactures an action. */
-internal fun selectPopup(rules: List<PopupRule>, words: List<Pair<String,Float>>): PopupRule? {
+internal fun selectPopup(rules: List<PopupRule>, words: List<Pair<String,Float>>, scripted: Boolean = false): PopupRule? {
     val text = words.map { it.first }
     val network = text.any { networkIssue.containsMatchIn(normalized(it)) }
     val candidates = rules.filter { r -> r.enabled && text.any { matchesText(it,r.title) } }
     if (candidates.isEmpty()) {
-        check(!network) { "未登记的网络异常，请手动检查连接" }
+        check(scripted || !network) { "未登记的网络异常，请手动检查连接" }
         return null
     }
     val rule = candidates.singleOrNull() ?: error("同时识别到多个弹窗，请手动处理")
@@ -112,7 +112,7 @@ internal fun selectPopup(rules: List<PopupRule>, words: List<Pair<String,Float>>
         "公告可能包含选择或奖励操作，请手动核对"
     }
     check(!network || rule.kind == PopupKind.NETWORK) { "网络错误只允许使用单独登记的重试规则" }
-    check(!Safety.screenWarning(text) && text.none { Safety.approval(it) || Safety.blocked(it) }) {
+    if (!scripted) check(!Safety.screenWarning(text) && text.none { Safety.approval(it) || Safety.blocked(it) }) {
         "弹窗可能涉及敏感操作，请手动处理"
     }
     return rule

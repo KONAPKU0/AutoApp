@@ -43,7 +43,7 @@ internal fun ScriptRecovery(host: AutoApp, script: Script) {
     val close = { open = false }
     AlertDialog(onDismissRequest=close,title={Text("脚本异常处理")},text={
         Column(Modifier.verticalScroll(rememberScrollState())) {
-            Text("仅处理目标查找超时。遇到验证、付费或点击结果不明时会暂停。重跑前会检查已执行的操作。",
+            Text("仅处理目标查找超时。点击结果不明时会暂停，重跑前会检查已执行的操作。",
                 style=MaterialTheme.typography.bodySmall)
             FailureMode.entries.forEach { mode ->
                 Row(Modifier.fillMaxWidth().clickable { policy=policy.copy(mode=mode) },
@@ -117,7 +117,7 @@ internal fun GameRecovery(host: AutoApp, game: Game, close: () -> Unit) {
                 Text("弹窗库 · ${cfg.popups.size}",Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)
                 TextButton(enabled=cfg.popups.size<32,onClick={editing=cfg.popups.size}) { Text("添加规则") }
             }
-            Text("按标题精确匹配。普通规则每份脚本执行一次，网络重试最多三次。登录验证、更新、支付和未确认的操作需人工处理。",
+            Text("按标题精确匹配。普通规则每份脚本执行一次，网络重试最多三次。只处理已启用的规则，未登记的弹窗由脚本自己的步骤处理。",
                 style=MaterialTheme.typography.bodySmall)
             cfg.popups.forEachIndexed { i,r ->
                 val helper=options.find { it.id==r.scriptId }

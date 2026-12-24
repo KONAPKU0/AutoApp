@@ -123,8 +123,7 @@ internal class OutcomeExtractor(
             // that intermediate frame cannot independently confirm that the page is ready.
             val corroboration by lazy(LazyThreadSafetyMode.NONE) { witness?.let { vision.read(it) }.orEmpty() }
             val blockedWitness by lazy(LazyThreadSafetyMode.NONE) {
-                Safety.screenWarning(corroboration.map { it.text }) ||
-                    corroboration.any { isLoadingLabel(it.text) || Safety.approval(it.text) }
+                Safety.screenWarning(corroboration.map { it.text }) || corroboration.any { isLoadingLabel(it.text) }
             }
             val results = mutableListOf<OutcomeCandidate>()
             var existed = false
@@ -210,8 +209,10 @@ internal class OutcomeExtractor(
                 val canAuto = label.score >= .85f && usefulLabel(label.text) && (known || touched || (header && tap != null))
                 consider(label.text, padded(label.box, destination, 3), basis, canAuto)
             }
-            // Icon-only evidence requires the same shape at the next independent action.
-            if (tap != null && (tap.delayMs >= 600 || step.frames.isNotEmpty())) {
+            // An OCR miss on a confirmation must not turn that button into an automatic icon marker.
+            if (tap != null && (tap.delayMs >= 600 || step.frames.isNotEmpty()) &&
+                tap.text.split('|').none(Safety::approval) && !Safety.approval(tap.name) &&
+                corroboration.none { Safety.approval(it.text) }) {
                 val icon = padded(Rect(tap.x - 44, tap.y - 28, tap.x + 44, tap.y + 28), destination, 0)
                 if (!icon.isEmpty && !icon.contains(step.x, step.y) && found.none { Rect.intersects(it.box, icon) })
                     consider("", icon, "下一步图标", canAuto = true)

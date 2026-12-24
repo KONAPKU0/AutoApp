@@ -16,8 +16,7 @@ internal data class DebugPoint(
 ) {
     val canSkip: Boolean get() = !restricted && !dispatched && !nested &&
         step.kind !in setOf(Kind.IF,Kind.LOOP,Kind.STOP)
-    val canEdit: Boolean get() = canSkip && (step.kind.isTap() || step.kind.isWait()) &&
-        !Safety.blockedDescription(step.name) && !Safety.blocked(step.text)
+    val canEdit: Boolean get() = canSkip && (step.kind.isTap() || step.kind.isWait())
 }
 
 private fun Kind.isWait() = this == Kind.WAIT_IMAGE || this == Kind.WAIT_TEXT
@@ -86,9 +85,6 @@ internal class DebugRun(
         check(expected.canEdit && old == script.steps[expected.index]) { "当前步骤不能现场修复" }
         require((old.kind.isTap() && replacement.kind in setOf(Kind.TAP_IMAGE,Kind.TAP_TEXT)) ||
             (old.kind.isWait() && replacement.kind.isWait())) { "只能修复同类目标" }
-        require(replacement.text.split('|').none { Safety.blocked(it) || Safety.screenWarning(listOf(it)) }) {
-            "请手动处理敏感页面"
-        }
         require(replacement.image.isEmpty() || replacement.image == old.image ||
             replacement.image.matches(Regex("[A-Za-z0-9_-]{1,150}[.](png|jpg)"))) { "无效的目标素材" }
         // No edits to the gesture, branches, result checks, delays or recovery behaviour.

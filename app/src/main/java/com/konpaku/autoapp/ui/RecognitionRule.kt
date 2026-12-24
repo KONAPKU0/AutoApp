@@ -1,7 +1,6 @@
 package com.konpaku.autoapp.ui
 
 import com.konpaku.autoapp.data.*
-import com.konpaku.autoapp.engine.Safety
 import com.konpaku.autoapp.engine.isLoadingLabel
 import com.konpaku.autoapp.engine.isTap
 
@@ -47,8 +46,8 @@ internal data class RecognitionRule(
                 region.bottom - region.top < imageBox.bottom - imageBox.top) -> "搜索范围小于模板"
         !mode.words || (result && mode == MatchMode.TEXT && activeText.isBlank()) -> null
         activeText.split('|').any { it.isBlank() } -> "请选取或填写匹配文字"
-        result && activeText.split('|').any { isLoadingLabel(it) || Safety.approval(it) || Safety.blocked(it) } ->
-            "请选择页面标题或完成状态，避开加载、确认和付费提示"
+        result && activeText.split('|').any(::isLoadingLabel) ->
+            "加载提示不能作为完成标志，请选择页面就绪后出现的文字"
         else -> null
     }
 

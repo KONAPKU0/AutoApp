@@ -353,7 +353,7 @@ fun AppUi(host:AutoApp,askNotifications:()->Unit) {
     var count by remember { mutableIntStateOf(1) }
     AlertDialog(onDismissRequest=close,title={Text(s.name)},text={
         Column {
-            Text("在虚拟屏后台运行。遇到登录验证或目标不明确时会暂停。")
+            Text("在虚拟屏后台按脚本执行，找不到目标时按步骤的超时设置处理。")
             Spacer(Modifier.height(12.dp))
             Row(verticalAlignment=Alignment.CenterVertically) {
                 Text("执行次数",Modifier.weight(1f))

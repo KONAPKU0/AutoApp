@@ -50,6 +50,7 @@ class RecorderPlaybackTest {
         override fun destroy() = Unit
         override fun preview(surface: Surface?) = Unit
         override fun valid(pkg: String) = attached && pkg == "example.game"
+        override fun localFrame(pkg: String) = frame()
         override fun frame(): ByteArray? { frames.incrementAndGet(); return jpg }
         override fun touch(action: Int, x: Int, y: Int, contact: Int): Boolean {
             actions.add(action)

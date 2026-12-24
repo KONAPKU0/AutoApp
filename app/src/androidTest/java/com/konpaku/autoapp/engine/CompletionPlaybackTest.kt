@@ -63,6 +63,7 @@ class CompletionPlaybackTest {
         override fun destroy()=Unit
         override fun preview(surface:Surface?)=Unit
         override fun valid(pkg:String)=pkg==game.pkg
+        override fun localFrame(pkg: String) = frame()
         override fun frame():ByteArray {
             frames++
             return if (up) done else read(frames)

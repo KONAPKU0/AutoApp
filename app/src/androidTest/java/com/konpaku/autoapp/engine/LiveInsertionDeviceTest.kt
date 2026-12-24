@@ -40,6 +40,7 @@ class LiveInsertionDeviceTest {
         override fun destroy() = Unit
         override fun preview(surface: Surface?) = Unit
         override fun valid(pkg: String) = valid && game.pkg == pkg
+        override fun localFrame(pkg: String) = frame()
         override fun frame(): ByteArray = bytes.also { nextFrame?.let { bytes = it; nextFrame = null } }
         override fun touch(action: Int, x: Int, y: Int, contact: Int): Boolean {
             if (action == 0) { down++; onDown() }

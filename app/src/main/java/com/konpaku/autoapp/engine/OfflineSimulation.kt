@@ -19,7 +19,7 @@ internal class OfflineSimulation(
     private val records: List<TaskRecord> = emptyList(),
 ) {
     private val cache = LineCache()
-    private val matcher = FrameMatcher(script,store,vision,cache)
+    private val matcher = FrameMatcher(script,store,vision,cache, scripted = true)
 
     suspend fun run(progress: suspend (Int,Int,SimulationRow) -> Unit = { _,_,_ -> }): SimulationReport =
         withContext(Dispatchers.Default) {

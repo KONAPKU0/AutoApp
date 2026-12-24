@@ -42,7 +42,7 @@ class ScriptEditsTest {
         assertEquals(2, alternate.steps.size)
         assertFalse(validPair("Present|Gifts", "ＧＩＦＴＳ"))
         assertFalse(validPair("领取", ""))
-        assertFalse(validPair("确定", "未领取"))
+        assertTrue(validPair("确定", "未领取"))
         assertThrows(IllegalArgumentException::class.java) { script.guardRange(1, 3, "领取", "已领取") }
         assertThrows(IllegalArgumentException::class.java) { script.guardRange(0, 2, "领取", "已领取", 2) }
     }

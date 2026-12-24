@@ -27,7 +27,7 @@ internal suspend fun inspectFrame(
     checkedLabels: List<Label>? = null,
 ): FrameInspection = withContext(Dispatchers.Default) {
     val start = SystemClock.elapsedRealtime()
-    val matcher = FrameMatcher(script, host.store, host.vision, drafts = drafts, inspectModel = true)
+    val matcher = FrameMatcher(script, host.store, host.vision, drafts = drafts, inspectModel = true, scripted = true)
     var words = emptyList<Label>()
     try {
         words = checkedLabels ?: matcher.read(frame)
@@ -44,7 +44,7 @@ internal suspend fun inspectFrame(
             val same = ref != null && try { sameIconPage(ref,frame,step.templateBox) } finally { ref.recycle() }
             if (same) for (area in widerAreas(step.region,frame.width,frame.height)) {
                 ensureActive()
-                val check = FrameMatcher(script, host.store, host.vision, drafts = drafts)
+                val check = FrameMatcher(script, host.store, host.vision, drafts = drafts, scripted = true)
                 val found = check.find(step.copy(region = area),frame,words)
                 val match = check.evidence
                 if (found?.positive != true || found.approval || match == null || match.score < maxOf(.94f,step.threshold)) continue

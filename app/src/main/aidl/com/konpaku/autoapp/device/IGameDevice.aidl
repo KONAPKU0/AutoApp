@@ -11,6 +11,8 @@ interface IGameDevice {
     byte[] frame() = 4;
     boolean touch(int action, int x, int y, int contact) = 5;
     void stop() = 6;
+    // In-memory local playback only. Do not persist, export, or use for cloud requests.
+    byte[] localFrame(String pkg) = 7;
     // Shizuku BinderContainer.USER_SERVICE_TRANSACTION_destroy.
     void destroy() = 16777114;
 }

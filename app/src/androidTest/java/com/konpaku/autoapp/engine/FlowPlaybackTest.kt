@@ -40,6 +40,7 @@ class FlowPlaybackTest {
         override fun destroy() = Unit
         override fun preview(surface: Surface?) = Unit
         override fun valid(pkg: String) = pkg == game.pkg
+        override fun localFrame(pkg: String) = frame()
         override fun frame() = frameBytes
         override fun touch(action: Int, x: Int, y: Int, contact: Int): Boolean {
             if (action == 0) taps.add(x)
