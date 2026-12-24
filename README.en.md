@@ -6,6 +6,26 @@ AutoApp records and replays Android game routines on a virtual display. Record s
 
 **Android 10+ · ARM64 · Requires [Shizuku](https://shizuku.rikka.app/) · Simplified Chinese interface**
 
+## 7.0 · Which routines still need your help?
+
+Open **托管 → 执行报告 → 长期验收** (Queue → Run reports → Trends) and choose 7 or 30 days. Each cell represents one game day, using that game's time zone and reset hour. Choose **逐日查看记录** to inspect individual attempts. The report highlights the script and step interrupted on the most days. Open the latest incident at that step to investigate.
+
+Retries add attempts to the same day. Earlier failures and requests for review remain visible. **全自动** means every retained entry for that day completed automatically. Conditions already met, assisted runs and skips have separate labels. A launch alone or a day without records cannot establish completion. All games share a limit of **500 flow entries**, including launches. Older days may be incomplete.
+
+New here? [Record a short script](#record-your-first-script), then [arrange scripts into a flow](#put-scripts-in-order). In the table, **More** means **重新分析、历史与更多** in the script editor.
+
+| Version | How to use it |
+| --- | --- |
+| 6.1 | For icons on animated backgrounds, wait for the page transition to finish before tapping. The recorder compares frames from the same page before the tap and filters out duplicates and obvious transitions. Capture another sample after recording if prompted. |
+| 6.2 | Enable **设置 → 图片匹配 → 自动蒙版** (Automatic masks). The recorder tries crops around stable edges, preserves the tap point and checks colors and nearby rivals on a held-out frame. If the check fails, crop the icon manually or narrow the search area. |
+| 6.3 | Open **模拟运行与历史回测** and check the step's **相似模板** (Similar templates) notes. If two different buttons look alike, add a text anchor or narrow the search area. Retrieval runs locally. |
+| 6.4 | Fix and save a button, then open **More → 统一目标库 → 查找并回测**. Select steps that pass the offline checks for the same game and display profile. Confirm each update. The steps keep their own tap points, timeouts and completion checks. |
+| 6.5 | Save at least two distinct pages in **页面库** in the preview. Under **More → 按已录路径找回页面**, check and approve a recorded navigation route. Set the script to pause on errors and the step to inherit that policy. If an eligible top-level wait or navigation lookup times out before input, recovery can run once per segment for up to three hops. Ambiguous routes pause playback. |
+| 6.6 | On a supported claim, dispatch or check-in text tap, choose **⋮ → 已完成时跳过**. Select a recorded frame, capture the finished page or import it. Confirm two page markers and the steps to skip. A “Claimed” row also needs a task name on that row and only covers that item. Skipping a block requires an explicit page-wide status. Two consecutive frames must agree. A timeout pauses playback. |
+| 6.7 | After a layout change, open the recorded page in the virtual display and choose **改版适配** in the preview controls. Review the offsets, select steps and keep the page still while tapping **核实并适配**. Two frames must confirm the page markers and a unique target before search areas change. Repeat for each affected page. |
+| 6.8 | **设置 → 图片匹配 → 超时后找回偏移的导航按钮** is off by default. Under the default pause policy, eligible navigation text or icons with text anchors get one temporary correction attempt per script. A successful live check permits a real tap. Unclear results pause playback. The script stays unchanged. |
+| 6.9 | Use **今日** (Today) to record, review deferred items or pin a script. **运行一次** runs the pinned script independently of the managed queue and its completion records. Follow prompts to review checkpoints or unresolved tasks first. Use **上次中断** to revisit an interruption. |
+
 ## 6.0 · Fix the steps that matter first
 
 After recording, open **集中检查 → 优先修复**. Deferred prompts appear first. Choose the highest priority item to edit the exact step, check recognition, save and move on to the next issue. Run an offline simulation when the list is clear. A match on recorded frames cannot guarantee a successful live run.
@@ -77,11 +97,37 @@ Name a page in the preview. Two frames must reproduce a local crop and its posit
 
 Recording review can suggest remembering a notice dismissal for this game, making it optional, or ignoring the suggestion. Reuse requires explicit approval. Playback checks the title, close control and return state. Unknown dialogs, confirmations and payments require manual review.
 
-## 2.10 · On-device icon verification
+## On-device icon verification and offline retrieval
 
 Local vision is on by default. Test an image step to compare its crop with positive and negative samples. Playback checks only candidates scoring below 94% or with explicit negatives. Reference vectors are cached. The model can veto a match but cannot initiate a tap. Regular image checks remain active if the model is disabled or unavailable.
 
-Two offline networks (about 463 KiB combined) were trained on procedural shapes. The 48D network checks known negative examples. Simulation uses the 96D network to find similar icons among up to 256 distinct templates per script. Similarity never authorizes a tap. Run `python tools/train_icon.py --evaluate` with NumPy and OpenCV, then add `--search` to compare retrieval. Synthetic results do not predict accuracy in a specific game.
+The APK bundles three icon models, about 4 MiB in total. The 48D model checks candidates during playback. Version 6.3 introduced 576D features from MobileNetV3 Small. Offline simulation and the shared target library prefer those features for similarity search. If either template lacks them, the comparison falls back to the 96D model. Both small models were trained on generated shapes. Simulation indexes up to 256 distinct templates per script. Similarity scores guide review and never authorize taps.
+
+<details>
+<summary>Reproduce the model comparison locally</summary>
+
+Install NumPy and OpenCV. From the repository root, evaluate the two small models on synthetic examples. The `--evaluate` flag reads the bundled weights without overwriting them.
+
+```sh
+python tools/train_icon.py --evaluate
+python tools/train_icon.py --evaluate --search
+```
+
+To include MobileNetV3, also install `onnx` and `onnxruntime`. Create `../icon-eval/` outside the repository. Save the full ONNX model from the revision pinned in [third-party notices](THIRD_PARTY_NOTICES.md) as `source.onnx` there. The script checks its digest. The bundled `mobile.onnx` lacks the classification head and cannot serve as the source file.
+
+Place at least eight distinct icons you created in the same directory. Save this example as `samples.json` there. Paths are relative to the manifest.
+
+```json
+[{"templates":["a.png","b.png","c.png","d.png","e.png","f.png","g.png","h.png"]}]
+```
+
+```sh
+python tools/compare_icons.py ../icon-eval/samples.json ../icon-eval/source.onnx
+```
+
+The tool alternates icons between two groups. It fits comparison weights on one group and checks retrieval on the other. The fusion score is experimental. Append `--export ../icon-eval/pooled.onnx` to export the feature network. Keep inputs and outputs local. Synthetic results cannot predict accuracy in a specific game.
+
+</details>
 
 ## 2.9 · Image matching and exclusions
 
@@ -211,7 +257,7 @@ Recognition can make mistakes. Supervise the first run and use automation only w
 
 ## Build from source
 
-Use JDK 17 or 21 with Android SDK Platform 36, Build Tools 36.0.0, NDK 29.0.14206865 and CMake 3.22.1. Set `ANDROID_HOME` or define `sdk.dir` in your local `local.properties`. The repository includes the Gradle Wrapper and OCR models.
+Use JDK 17 or 21 with Android SDK Platform 36, Build Tools 36.0.0, NDK 29.0.14206865 and CMake 3.22.1. Set `ANDROID_HOME` or define `sdk.dir` in your local `local.properties`. The repository includes the Gradle Wrapper and all OCR and icon models. Building the app requires no model training.
 
 ```sh
 ./gradlew :app:testDebugUnitTest :app:assembleDebug

@@ -98,4 +98,16 @@ class CompletionGuardTest {
             tap("领取").suggestCompletion(near+StatusWord("领取",820,350),near+StatusWord("已领取",820,350))
         }
     }
+
+    @Test fun reflowAndUnrelatedSidePanelAreNotCompletionEvidence() {
+        val single=guard("领取","已领取")
+        val left=StatusWord("无可领取报酬",80,120)
+        assertEquals(true,single.observeCompletion(words("领取")+left))
+        val moved=words("前往")+StatusWord("领取全部",80,120)
+        assertNull(single.observeCompletion(moved))
+        assertNull(single.observeCompletion(moved+StatusWord("已领取",820,470)))
+        assertThrows(IllegalArgumentException::class.java) {
+            tap("领取").suggestCompletion(words("领取")+left,moved)
+        }
+    }
 }

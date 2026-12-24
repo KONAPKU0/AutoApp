@@ -67,6 +67,7 @@ data class TaskRecord(
 }
 
 private const val LAUNCH = "@launch"
+internal const val TASK_HISTORY_LIMIT = 500
 
 /** Changing the count on an existing slot neither authorizes replay nor proves the new
  * requirement. Project a review for the current plan without rewriting the execution history. */
@@ -300,7 +301,7 @@ class DailyLedger(private val root: File, private val clock: () -> Instant = { I
     }
 
     private fun updatedHistory(old: List<TaskRecord>, record: TaskRecord) =
-        (old.filterNot { it.runId == record.runId && it.sameTask(record) } + record).takeLast(500)
+        (old.filterNot { it.runId == record.runId && it.sameTask(record) } + record).takeLast(TASK_HISTORY_LIMIT)
 
     @Synchronized internal fun recoverQueue(
         flows: List<FlowPlan>, scripts: List<Script>, version: (String) -> Long,

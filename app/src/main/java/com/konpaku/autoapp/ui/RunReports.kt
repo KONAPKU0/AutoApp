@@ -33,7 +33,7 @@ private fun elapsed(ms: Long): String {
     }
 }
 
-private val TaskState.description get() = when (this) {
+internal val TaskState.description get() = when (this) {
     TaskState.VERIFIED -> "已验证"
     TaskState.SKIPPED -> "已跳过"
     TaskState.REVIEW -> "待核实"
@@ -64,12 +64,21 @@ fun RunReports(host: AutoApp) {
     var game by rememberSaveable { mutableStateOf("") }
     var chooseGame by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<TaskRecord?>(null) }
-    val games = remember(reports) { reports.flatMap { it.items }.associate { it.pkg to it.gameName } }
-    val filtered = remember(reports, errorsOnly, todayOnly, game, now, ledger.settings) {
+    var showTrends by rememberSaveable { mutableStateOf(false) }
+    var window by rememberSaveable { mutableIntStateOf(7) }
+    val games = remember(reports, host.games, host.flows) {
+        reports.asReversed().flatMap { it.items }.associate { it.pkg to it.gameName } +
+            host.flows.associate { it.game.pkg to it.game.name } + host.games.associate { it.pkg to it.name }
+    }
+    val chosen = game.takeIf { it in games }.orEmpty()
+    val trends = remember(showTrends, window, games, chosen, now, ledger.history, ledger.settings) {
+        if (showTrends) ledger.executionTrends(now, window, games, chosen) else emptyList()
+    }
+    val filtered = remember(reports, errorsOnly, todayOnly, chosen, now, ledger.settings) {
         reports.mapNotNull { report ->
             val matching = report.items.filter { item ->
                 val day = if (item.planId.isEmpty()) GameDay() else ledger.settings[item.pkg] ?: GameDay()
-                (game.isEmpty() || item.pkg == game) && (!todayOnly || item.date == day.dateAt(now).toString())
+                (chosen.isEmpty() || item.pkg == chosen) && (!todayOnly || item.date == day.dateAt(now).toString())
             }
             if (matching.isEmpty() || (errorsOnly && matching.none { it.needsAttention })) null else RunReport(matching)
         }
@@ -96,6 +105,19 @@ fun RunReports(host: AutoApp) {
                         }
                     }
                 }
+            }
+        }
+        item(key = "trend-controls") {
+            TrendControls(showTrends, window, ledger.history.size,
+                toggle = { showTrends = !showTrends }, select = { window = it })
+        }
+        items(trends, key = { "trend-${it.pkg}" }) { trend ->
+            TrendCard(trend) { selected = it }
+        }
+        if (showTrends && trends.isEmpty()) item { Text("尚无游戏或流程样本。") }
+        item(key = "run-filters") {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (showTrends) Text("批次明细", style = MaterialTheme.typography.titleMedium)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     FilterChip(todayOnly, { todayOnly = !todayOnly }, label = { Text("今日") })
                     FilterChip(errorsOnly, { errorsOnly = !errorsOnly }, label = { Text("含异常") })

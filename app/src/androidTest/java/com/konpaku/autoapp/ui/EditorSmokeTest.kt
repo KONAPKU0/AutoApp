@@ -113,6 +113,24 @@ class EditorSmokeTest {
         }
     }
 
+    @Test fun inspectTrendWindowsWithoutStartingOrEditingAnyTask() {
+        val previous=app.screen
+        val ledger=app.ledger.snapshot.value
+        launch()
+        try {
+            test.runOnMainSync { app.screen="执行报告" }
+            node("查看趋势",scroll=true)
+            node("近 30 天",scroll=true)
+            node("长期验收 · 近 30 天",click=false)
+            node("近 7 天")
+            node("长期验收 · 近 7 天",click=false)
+            node("收起")
+            check(!app.active && app.ledger.snapshot.value==ledger)
+        } finally {
+            test.runOnMainSync { app.screen=previous }
+        }
+    }
+
     @Test fun todayTodoShortcutOpensTheRecordingReviewWithoutStartingAQueue() {
         val demo = Script(Game("test.local.quickreview","示例"),"合成待办",listOf(
             Step("示例按钮",Kind.TAP_TEXT,x=90,y=45,text="Menu",outcome=Outcome(text="Inbox"),
