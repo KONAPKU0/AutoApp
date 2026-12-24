@@ -8,6 +8,27 @@ import com.konpaku.autoapp.data.Step
 import com.konpaku.autoapp.data.Store
 import kotlin.math.abs
 
+/** Keep the original coarse timeline separate from the local pre-touch color map. */
+internal fun captureSample(time: Long, jpeg: ByteArray, game: Game, detailed: Boolean): CapturedFrame? {
+    val opts = BitmapFactory.Options().apply { inSampleSize = if (detailed) 8 else 32 }
+    val bitmap = BitmapFactory.decodeByteArray(jpeg,0,jpeg.size,opts) ?: return null
+    return try {
+        val width=bitmap.width
+        val height=bitmap.height
+        if (abs(width*opts.inSampleSize-game.width)>=opts.inSampleSize ||
+            abs(height*opts.inSampleSize-game.height)>=opts.inSampleSize) return null
+        val pixels=IntArray(width*height)
+        bitmap.getPixels(pixels,0,width,0,0,width,height)
+        if (!detailed) return CapturedFrame(time,jpeg,pixels)
+        val w=(game.width+31)/32
+        val h=(game.height+31)/32
+        val small=IntArray(w*h) { i ->
+            pixels[minOf(height-1,i/w*4+2)*width+minOf(width-1,i%w*4+2)]
+        }
+        CapturedFrame(time,jpeg,small,TouchMap(width,height,pixels))
+    } finally { bitmap.recycle() }
+}
+
 /**
  * Store references to existing compressed frames. There are no new screenshot files and no
  * bitmap work on the input thread. The small window is drained at every DOWN, before the game
@@ -21,15 +42,16 @@ internal class IconSamples(
     private val history = linkedMapOf<Int, List<CapturedFrame>>()
     private var buffered = 0
     private var retained = 0
-    private val CapturedFrame.bytes get() = jpeg.size + pixels.size * Int.SIZE_BYTES
+    private val CapturedFrame.bytes get() = jpeg.size + pixels.size * Int.SIZE_BYTES + (map?.bytes ?: 0)
 
     fun offer(frame: CapturedFrame) {
         val last = recent.lastOrNull()
         if (last != null) {
             if (frame.time <= last.time) return
             // Do not reach back through a navigation, stalled capture or a screen change.
-            if (frame.time - last.time > 900L || !sameScene(last.pixels, frame.pixels)) clearWindow()
-            else if (frame.time - last.time < 220L) return
+            if (frame.time - last.time > 900L || !sameScene(last.pixels, frame.pixels) ||
+                (last.map!=null && frame.map!=null && !last.map.sameLight(frame.map))) clearWindow()
+            else if (frame.time - last.time < 120L) return
         }
         recent.addLast(frame)
         buffered += frame.bytes
@@ -43,7 +65,9 @@ internal class IconSamples(
 
     /** Preview the exact sample pool for a tap now. Do not consume it, or count the source itself. */
     fun status(source: CapturedFrame): SampleStatus {
-        val choices = candidates(source)
+        val candidates = candidates(source)
+        val choices = if (source.map==null) candidates else candidates
+            .filter { it.map?.fingerprint != source.map.fingerprint }.distinctBy { it.map?.fingerprint }
         return SampleStatus(minOf(MAX_SAMPLES, choices.size), choices.any { prior ->
             // Ignore small decoder/lighting noise; the full icon check still decides the mask.
             source.pixels.indices.any { i ->
@@ -55,9 +79,11 @@ internal class IconSamples(
         })
     }
 
-    fun drain(source: CapturedFrame?): List<CapturedFrame> {
+    fun drain(source: CapturedFrame?, x:Int = -1, y:Int = -1): List<CapturedFrame> {
         val choices = if (source == null) emptyList() else candidates(source)
         clearWindow()
+        if (source?.map != null && x>=0 && y>=0)
+            return diverseFrames(source,choices,x/8,y/8,MAX_SAMPLES)
         if (choices.size <= MAX_SAMPLES) return choices.asReversed()
         // Cover the whole time range, rather than just the four latest frames.
         return List(MAX_SAMPLES) { i -> choices[choices.lastIndex - i * choices.lastIndex / (MAX_SAMPLES - 1)] }
@@ -105,11 +131,11 @@ internal class IconSamples(
 
 internal data class SampleStatus(val count: Int, val variation: Boolean) {
     val label: String get() = when {
-        count == 0 -> "正在采集同页画面"
+        count == 0 -> "等待不同画面 · 重复帧不计"
         count < 2 && variation -> "画面有变化，可稍等再点"
         count < 2 -> "已采 1 张 · 停留可补采"
-        variation -> "同页已采 $count 张 · 有变化"
-        else -> "同页已采 $count 张"
+        variation -> "同页候选 $count 张 · 点击时筛选"
+        else -> "同页候选 $count 张 · 变化较小"
     }
 }
 
@@ -132,7 +158,8 @@ internal inline fun <T> withIconSamples(
     try {
         for (frame in frames.take(limit)) {
             val bitmap = BitmapFactory.decodeByteArray(frame.jpeg, 0, frame.jpeg.size) ?: continue
-            if (bitmap.width == game.width && bitmap.height == game.height) samples += bitmap
+            if (bitmap.width == game.width && bitmap.height == game.height &&
+                !bitmap.sameAs(source) && samples.none { it.sameAs(bitmap) }) samples += bitmap
             else bitmap.recycle()
         }
         // An evicted tap or a fresh reanalysis can reuse the preceding action's keyframes.
@@ -143,7 +170,8 @@ internal inline fun <T> withIconSamples(
                 if (manualResult(name)) continue
                 val other = BitmapFactory.decodeFile(store.file(script, name).path) ?: continue
                 if (other.width == game.width && other.height == game.height &&
-                    IconSamples.sameScene(baseline, other.thumbnail())) samples += other
+                    IconSamples.sameScene(baseline, other.thumbnail()) && !other.sameAs(source) &&
+                    samples.none { it.sameAs(other) }) samples += other
                 else other.recycle()
             }
         }

@@ -2,7 +2,7 @@ package com.konpaku.autoapp.recorder
 
 import kotlin.math.abs
 
-internal class CapturedFrame(val time: Long, val jpeg: ByteArray, val pixels: IntArray)
+internal class CapturedFrame(val time: Long, val jpeg: ByteArray, val pixels: IntArray, val map: TouchMap? = null)
 
 /**
  * One gesture at a time. Storage does not grow with loading time. Two earlier scene changes,

@@ -1,6 +1,5 @@
 package com.konpaku.autoapp.recorder
 
-import android.graphics.BitmapFactory
 import android.os.SystemClock
 import com.konpaku.autoapp.ai.AssistOptions
 import com.konpaku.autoapp.vision.Vision
@@ -89,7 +88,7 @@ class Recorder(
                             delay(140)
                             continue
                         }
-                        val frame = bytes?.let { sample(time, it) }
+                        val frame = bytes?.let { captureSample(time, it, game, iconSamples!=null && !finishing) }
                         if (frame != null) {
                             misses = 0
                             acceptFrame(frame, generation)
@@ -115,13 +114,25 @@ class Recorder(
     fun touch(action: Int, x: Int, y: Int, contact: Int) {
         if (!accepting || finishing) return
         val now = SystemClock.uptimeMillis()
-        if (action == 0 && !gestures.touching) {
+        if (action==3) {
+            epoch++
+            iconSamples?.clearWindow()
+            before=null
+            latest=null
+            witnesses=emptyList()
+            advisor?.clear()
+        }
+        if (action == 0 && !gestures.touching && contact in 0..15) {
+            epoch++ // Ignore an in-flight capture that began on the other side of DOWN.
             advisor?.clear()
             completeAfter()
             before = latest?.takeIf { now - it.time <= 900 }
-            witnesses = iconSamples?.drain(before).orEmpty()
+            witnesses = iconSamples?.drain(before,x,y).orEmpty()
+            latest = null
         }
         val step = gestures.feed(action, x, y, contact, now) ?: return
+        epoch++ // A press highlight captured while the finger was down is not a new target.
+        latest=null
         val filename = before?.let {
             val name = "before-${steps.size}.jpg"
             writes.add(name to it.jpeg)
@@ -210,8 +221,10 @@ class Recorder(
     @Synchronized
     private fun acceptFrame(frame: CapturedFrame, generation: Int) {
         if (generation != epoch || (!accepting && !finishing)) return
+        if (gestures.touching) return
         val start = timeline?.started
-        if (accepting && !gestures.touching && frame.time > (start ?: 0L)) {
+        if (frame.time <= (start ?: 0L)) return
+        if (accepting) {
             iconSamples?.let {
                 it.offer(frame)
                 advisor?.observeSamples(it,frame)
@@ -239,12 +252,4 @@ class Recorder(
         steps[index] = steps[index].copy(after = name, frames = earlier)
     }
 
-    private fun sample(time: Long, jpeg: ByteArray): CapturedFrame? {
-        val opts = BitmapFactory.Options().apply { inSampleSize = 32 }
-        val bitmap = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, opts) ?: return null
-        val pixels = IntArray(bitmap.width * bitmap.height)
-        bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
-        bitmap.recycle()
-        return CapturedFrame(time, jpeg, pixels)
-    }
 }

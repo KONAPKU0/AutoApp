@@ -31,7 +31,7 @@ internal data class RepeatEvidence(val tested: Int, val passed: Int, val shifted
     val score get() = if (tested == 0) null else passed * 100 / tested
     val reliable get() = tested > 0 && passed == tested && !shifted
     val text get() = when {
-        tested == 0 -> "仅有来源图 · 缺少独立同页样本"
+        tested == 0 -> "缺少独立同页样本 · 下次点击前稍作停留，动态背景可多采几帧"
         shifted -> "复测命中 $passed/$tested · 点击位置改变，请核对重复目标"
         else -> "同页复测 $passed/$tested · 通过率 $score%"
     }

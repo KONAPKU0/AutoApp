@@ -60,7 +60,7 @@ class Analyzer(private val vision: Vision, private val store: Store, private val
             try {
                 if (frame.width != raw.game.width || frame.height != raw.game.height) return@mapIndexed step
                 val labels = results.labels(step.before, frame)
-                val target = if (needsTarget) optimize(raw, index, step, frame, labels, witnesses) else step
+                val target = if (needsTarget) optimize(raw, index, step, frame, labels, witnesses, samples==null) else step
                 if (!infer) return@mapIndexed target
                 ensureActive()
                 val result = results.find(index, frame, labels) ?: return@mapIndexed target
@@ -76,7 +76,7 @@ class Analyzer(private val vision: Vision, private val store: Store, private val
     }
 
     private fun optimize(raw: Script, index: Int, step: Step, frame: Bitmap, labels: List<Label>,
-                         witnesses: List<CapturedFrame>): Step {
+                         witnesses: List<CapturedFrame>, reanalyzing:Boolean): Step {
         val w = frame.width
         val h = frame.height
         val x = step.x
@@ -99,7 +99,7 @@ class Analyzer(private val vision: Vision, private val store: Store, private val
         val canMask = autoMask && !Safety.screenWarning(labels.map { it.text }) && labels.none { isLoadingLabel(it.text) }
         if (upgrade && !canMask) return step
         val candidate = withIconSamples(raw.game, if (canMask) witnesses else emptyList(), frame,
-            previous.takeIf { canMask }, raw, store) { samples ->
+            previous.takeIf { canMask && reanalyzing }, raw, store) { samples ->
             vision.recordedIcon(raw.game, step, frame, samples, canMask, if (upgrade) step.region else region,
                 threshold, requireProfile = upgrade)
         }

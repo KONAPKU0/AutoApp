@@ -91,6 +91,27 @@ class RecordedIconDeviceTest {
         assertEquals(1, root.walkTopDown().count { it.extension == "jpg" })
     }
 
+    @Test fun firstRecordingSelectsDistinctLocalFramesAndNeverExportsThem() = runBlocking {
+        fun decode(time:Long,color:Int) = requireNotNull(captureSample(time,frame(color,time).jpeg,game,true))
+        val samples=IconSamples()
+        val source=decode(1250,Color.rgb(28,42,100))
+        val green=Color.rgb(17,167,79)
+        samples.offer(decode(100,Color.rgb(231,58,28)))
+        samples.offer(decode(390,green))
+        samples.offer(decode(670,green))
+        samples.offer(decode(950,Color.rgb(28,42,100)))
+        samples.offer(source)
+        val selected=samples.drain(source,tap.x,tap.y)
+        assertEquals(2,selected.size)
+        samples.keep(0,selected)
+        store.snapshot(script,tap.before,source.jpeg)
+        val result=Analyzer(vision,store).analyze(script,samples)
+        assertMaskAndOffset(result.steps.single())
+        assertEquals(2,store.reviewSamples.forStep(result,result.steps.single()).size)
+        assertEquals(1,root.walkTopDown().count { it.extension=="jpg" })
+        assertNull(captureSample(100,source.jpeg,game.copy(width=1280),true))
+    }
+
     @Test fun liveChoiceAndDeferredTemplateKeepTheSameVerifiedMask() = runBlocking {
         val advisor = LiveAdvisor(game, vision, AssistOptions(eachTap = true, mask = true, enhance = false))
         try {
