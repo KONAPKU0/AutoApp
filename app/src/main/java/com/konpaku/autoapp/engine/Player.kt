@@ -273,8 +273,9 @@ class Player(
         pausedDebug().replace(point,candidate)
 
     internal suspend fun playDebug(
-        script: Script, breakpoints: Set<Int>, start: Int = script.steps.indexOfFirst { it.enabled }
-    ): String = runSegments(listOf(script to 1),null,null,DebugRun(script,breakpoints,start))
+        script: Script, breakpoints: Set<Int>, start: Int = script.steps.indexOfFirst { it.enabled },
+        section: TrialSection? = null,
+    ): String = runSegments(listOf(script to 1),null,null,DebugRun(script,breakpoints,start,section))
 
     suspend fun play(script: Script, rounds: Int = 1, trial: Int? = null): String =
         runSegments(listOf(script to rounds), trial, null)
@@ -393,8 +394,19 @@ class Player(
                     val ok = runScript(script,matcher,rounds,onSegment != null)
                     journal?.invalidate()
                     awaitRunning()
-                    debug?.let {
-                        return@withContext if (it.skipped == 0) "调试结束" else "调试结束 · 已手动跳过 ${it.skipped} 步"
+                    debug?.let { run ->
+                        run.section?.let { section ->
+                            val reached = ok && run.skipped == 0 && currentStep == section.last + 1
+                            if (!reached) return@withContext "区间结束 · 未完整到达终点，未续录"
+                            if (!section.append) {
+                                release()
+                                if (gate.acknowledged(State.RUNNING))
+                                    onPause("区间到达第 $currentStep 步末尾 · 继续即结束，不执行后续步骤")
+                                awaitRunning()
+                            }
+                            return@withContext TrialSection.READY
+                        }
+                        return@withContext if (run.skipped == 0) "调试结束" else "调试结束 · 已手动跳过 ${run.skipped} 步"
                     }
                     skippedActions += skippedSteps
                     if (skippedByRule) skipped++ else if (!ok) failed++
@@ -659,7 +671,9 @@ class Player(
         offset: Int = 0, completion: Step? = null,
     ) {
         var i = if (parent == null) debug?.start ?: offset else 0
-        while (i < items.size) {
+        // A section bounds the root cursor, including jumps. Nested actions belong to their parent.
+        val section = debug?.section.takeIf { parent == null }
+        while (i < items.size && section?.allows(i) != false) {
             val index = parent ?: (i + 1)
             try {
                 val active=if (i==0 && completion!=null)

@@ -23,10 +23,10 @@ private fun Kind.isWait() = this == Kind.WAIT_IMAGE || this == Kind.WAIT_TEXT
 
 /** One interactive run. No debug state is attached to stored scripts, batch jobs or alarms. */
 internal class DebugRun(
-    private var script: Script, breakpoints: Set<Int>, val start: Int
+    private var script: Script, breakpoints: Set<Int>, val start: Int, val section: TrialSection? = null
 ) {
     private val stops = breakpoints.toSet()
-    private var stopNext = stops.isEmpty()
+    private var stopNext = section == null && stops.isEmpty()
     private var command: Command? = null
     enum class Command { REPLACE, SKIP }
     var skipped = 0
@@ -34,12 +34,17 @@ internal class DebugRun(
     @Volatile var point: DebugPoint? = null
         private set
     init {
+        section?.let {
+            it.validate(script)
+            require(it.first == start && stops.isEmpty()) { "区间起点与调试设置不一致" }
+        }
         require(script.steps.getOrNull(start)?.enabled == true) { "请选择启用的起点" }
         require(stops.all { it >= start && script.steps.getOrNull(it)?.enabled == true }) { "断点与当前脚本不符" }
     }
 
     @Synchronized fun enter(index: Int, step: Step, next: Step?, nested: Boolean): Boolean {
         check(command == null)
+        check(section?.allows(index) != false) { "已到达区间边界" }
         point = DebugPoint(script,index,step,next,nested)
         val pause = stopNext || (!nested && index in stops)
         stopNext = false

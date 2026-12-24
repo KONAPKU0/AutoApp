@@ -46,6 +46,7 @@ internal fun StepMenu(step: Step, index: Int, size: Int, enabled: Boolean, onCho
                 }
                 add("bulk" to "从这里多选 / 粘贴")
                 if (step.enabled) {
+                    add("section" to "区间试跑 / 找起点")
                     add("until" to "运行到这里")
                     add("extend" to "运行到这里并续录")
                 }

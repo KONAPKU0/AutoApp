@@ -11,6 +11,7 @@ import com.konpaku.autoapp.device.DISPLAY_BUSY
 import com.konpaku.autoapp.device.DisplayBusyException
 import com.konpaku.autoapp.engine.Player
 import com.konpaku.autoapp.engine.DebugPoint
+import com.konpaku.autoapp.engine.TrialSection
 import com.konpaku.autoapp.engine.RepairSession
 import com.konpaku.autoapp.engine.TemplateCorrection
 import com.konpaku.autoapp.engine.InsertionPoint
@@ -1196,7 +1197,9 @@ class AutoApp : Application() {
                             resume?.takeIf { n == 0 },resumed)
                         if (run == null) {
                             status = result
-                            if (append != null && !cancelBatch && result.startsWith("已完成 1 轮") && game == append.script.game) {
+                            val completedRange = if (debug?.section != null) result == TrialSection.READY
+                                else result.startsWith("已完成 1 轮")
+                            if (append != null && !cancelBatch && completedRange && game == append.script.game) {
                                 val valid = withContext(Dispatchers.IO) { link.device?.valid(s.game.pkg) == true }
                                 if (valid && !cancelBatch) {
                                     val saved = scripts.firstOrNull { it.id == append.script.id } ?: append.script
@@ -1283,7 +1286,22 @@ class AutoApp : Application() {
             }
     }
 
-    private data class DebugRequest(val breaks: Set<Int>, val start: Int)
+    private data class DebugRequest(val breaks: Set<Int>, val start: Int, val section: TrialSection? = null)
+
+    internal fun trySection(script: Script, section: TrialSection, matchedDisplay: Int?) {
+        if (active || busy.isNotBlank() || editing != script) return
+        task("准备区间试跑") {
+            section.validate(script)
+            if (matchedDisplay != null)
+                check(displayId == matchedDisplay && matchedDisplay > 0 && game == script.game) {
+                    "匹配时的虚拟屏已关闭，请重新选择起点"
+                }
+            val append = if (section.append) EditCapture(script, section.last+1, 0) else null
+            launchQueue(listOf(script to 1), null, emptyList(), false, null, null,
+                expectedDisplay = matchedDisplay, append = append,
+                debug = DebugRequest(emptySet(), section.first, section))
+        }
+    }
 
     internal fun debug(script: Script, breaks: Set<Int>, start: Int) {
         if (active || editing != script) return
@@ -1493,7 +1511,7 @@ class AutoApp : Application() {
         player=p
         var result = "意外中断"
         try {
-            result = if (debug != null) p.playDebug(queue.single().first,debug.breaks,debug.start)
+            result = if (debug != null) p.playDebug(queue.single().first,debug.breaks,debug.start,debug.section)
                 else if (tracker == null) p.play(queue.first().first,rounds,trial) else
                 p.playQueue(queue) { i,script,repeatCount ->
                     tracker.begin(i,script,repeatCount)

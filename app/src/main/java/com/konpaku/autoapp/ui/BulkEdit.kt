@@ -9,11 +9,12 @@ import androidx.compose.ui.*
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.konpaku.autoapp.AutoApp
+import com.konpaku.autoapp.engine.TrialSection
 import com.konpaku.autoapp.data.*
 
 @Composable
 internal fun BulkEdit(host:AutoApp,script:Script,initial:Int, previous: IntArray?, close:()->Unit,
-                      test: (Set<Int>) -> Unit) {
+                      runSection: (TrialSection) -> Unit, test: (Set<Int>) -> Unit) {
     var selected by remember { mutableStateOf(previous?.toSet() ?:
         if(initial in script.steps.indices) setOf(initial) else emptySet()) }
     var at by remember { mutableIntStateOf(if(initial in script.steps.indices) initial else script.steps.size) }
@@ -25,6 +26,7 @@ internal fun BulkEdit(host:AutoApp,script:Script,initial:Int, previous: IntArray
     val usable=clipboard.accepts(script)
     val has=selected.isNotEmpty()
     val remains=selected.size<script.steps.size
+    val section = TrialSection.selection(selected)
     fun submit(command:String) {
         close()
         host.bulk(script,selected,command,at,name.trim(),delay.toLongOrNull(),timeout.toLongOrNull())
@@ -38,7 +40,7 @@ internal fun BulkEdit(host:AutoApp,script:Script,initial:Int, previous: IntArray
             }
             TextButton(close){Text("关闭")}
         }
-        Text("勾选两端后点「连选」。点击行末箭头设置粘贴位置。",Modifier.padding(horizontal=14.dp),style=MaterialTheme.typography.bodySmall)
+        Text("勾选两端后点「连选」即可区间试跑。行末箭头设置粘贴位置。",Modifier.padding(horizontal=14.dp),style=MaterialTheme.typography.bodySmall)
         LazyColumn(Modifier.weight(1f),state=rememberLazyListState(initial.coerceIn(0,script.steps.lastIndex.coerceAtLeast(0)))) {
             itemsIndexed(script.steps) { i,s ->
                 if(at==i) PasteLine()
@@ -61,6 +63,7 @@ internal fun BulkEdit(host:AutoApp,script:Script,initial:Int, previous: IntArray
         Column(Modifier.heightIn(max=184.dp).verticalScroll(rememberScrollState()).padding(horizontal=10.dp)) {
             Row(Modifier.horizontalScroll(rememberScrollState())) {
                 TextButton({selected=(selected.min()..selected.max()).toSet()},enabled=selected.size>1){Text("连选")}
+                TextButton({section?.let(runSection)},enabled=section!=null){Text("区间试跑")}
                 TextButton({submit("copy")},enabled=has){Text("复制")}
                 TextButton({submit("cut")},enabled=has&&remains){Text("剪切")}
                 TextButton({submit("paste")},enabled=usable){Text("粘贴")}

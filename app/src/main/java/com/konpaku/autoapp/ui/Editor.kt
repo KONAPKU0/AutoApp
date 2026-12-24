@@ -48,6 +48,7 @@ import com.konpaku.autoapp.data.nextAfter
 import com.konpaku.autoapp.data.replaceSibling
 import com.konpaku.autoapp.data.validPair
 import com.konpaku.autoapp.engine.isTap
+import com.konpaku.autoapp.engine.TrialSection
 import com.konpaku.autoapp.engine.resultMarker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
@@ -98,6 +99,7 @@ fun Editor(host: AutoApp, script: Script) {
     val queue = remember(pending, selected) { pending.filter { selected == null || it.index in selected } }
     val pendingIndices = remember(pending) { pending.mapTo(mutableSetOf()) { it.index } }
     var index by rememberSaveable(script.id) { mutableIntStateOf(-1) }
+    var sectionEnd by rememberSaveable(script.id) { mutableIntStateOf(-1) }
     LaunchedEffect(ready,script.id,host.reviewAfterRecording) {
         if (ready && host.reviewAfterRecording == script.id) {
             host.reviewAfterRecording = null
@@ -187,6 +189,11 @@ fun Editor(host: AutoApp, script: Script) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("${script.steps.count { it.enabled }}/${script.steps.size} 步启用",
                                 Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                            TextButton(enabled = ready && script.steps.any { it.enabled }, onClick = {
+                                index = script.steps.indexOfFirst { it.enabled }
+                                sectionEnd = script.steps.indexOfLast { it.enabled }
+                                dialog = "section"
+                            }) { Text("区间试跑") }
                             TextButton(onClick = { host.recordEdit(script, script.steps.size, 0) }, enabled = ready) {
                                 Icon(Icons.Default.Add, null, Modifier.size(16.dp))
                                 Text("追加录制")
@@ -337,6 +344,7 @@ fun Editor(host: AutoApp, script: Script) {
                         StepMenu(step, i, script.steps.size, ready) { command ->
                             index = i
                             when (command) {
+                                "section" -> { sectionEnd = i; dialog = command }
                                 "toggle" -> update(i, step.copy(enabled = !step.enabled))
                                 "copy" -> host.saveEdit(script.duplicateStep(i))
                                 "bulk" -> { bulkSelection = null; dialog = command }
@@ -404,7 +412,12 @@ fun Editor(host: AutoApp, script: Script) {
             dismiss()
             host.debug(script,stops,start)
         }
-        "bulk" -> BulkEdit(host, script, index, bulkSelection, dismiss) { indices ->
+        "section" -> TrialSectionDialog(host,script,TrialSection(index,sectionEnd),dismiss)
+        "bulk" -> BulkEdit(host, script, index, bulkSelection, dismiss, runSection = {
+            index = it.first
+            sectionEnd = it.last
+            dialog = "section"
+        }) { indices ->
             batch = indices.sorted().toIntArray()
             dialog = ""
             reviewing = true

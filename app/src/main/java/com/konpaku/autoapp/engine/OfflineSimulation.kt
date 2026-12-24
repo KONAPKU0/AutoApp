@@ -17,6 +17,7 @@ internal class OfflineSimulation(
     private val store: Store,
     private val vision: Vision,
     private val records: List<TaskRecord> = emptyList(),
+    private val section: TrialSection? = null,
 ) {
     private val cache = LineCache()
     private val matcher = FrameMatcher(script,store,vision,cache, scripted = true)
@@ -25,10 +26,10 @@ internal class OfflineSimulation(
         withContext(Dispatchers.Default) {
             try {
                 ensureActive()
-                val positions = script.simulationPositions()
+                val positions = script.simulationPositions().filter { section?.allows(it.root) != false }
                 val similar = script.neighbours(positions,store,if (vision.useEmbedding) vision.retrieval else null,vision)
                 val audit = script.audit { runCatching { store.file(script,it).length() > 0L }.getOrDefault(false) }
-                val warnings = audit.issues.map {
+                val warnings = audit.issues.filter { it.index < 0 || section?.allows(it.index) != false }.map {
                     (if (it.index >= 0) "第 ${it.index+1} 步 · " else "") + it.reason
                 }
                 val history = SimulationHistory(script,store,records)
