@@ -30,6 +30,31 @@ class OfflineSimulationDeviceTest {
         outcome=Outcome(image="finished.png",region=area,threshold=.97f))
     @After fun cleanup() { root.deleteRecursively() }
 
+    @Test fun targetLibraryRequiresBothSourceAndRecipientEvidenceBeforePublishing() = runBlocking {
+        val source=Script(game,"来源",listOf(target))
+        val good=Script(game,"正例",listOf(target.copy(timeoutMs=9400)))
+        val other=Script(game,"反例",listOf(target.copy(after=target.before)))
+        for (script in listOf(source,good,other)) {
+            save(script,false)
+            save(script,true)
+            store.save(script)
+        }
+        val plan=store.testTargets(source,StepAddress(0),app.vision)
+        val yes=plan.uses.indexOfFirst { it.script==good }
+        val no=plan.uses.indexOfFirst { it.script==other }
+        assertTrue(plan.uses[yes].note,plan.uses[yes].passed)
+        assertFalse(plan.uses[no].passed)
+        assertTrue(runCatching { store.applyTargets(plan,setOf(yes,no)) }.isFailure)
+        assertTrue(store.scripts().contains(good))
+        assertEquals(1,store.applyTargets(plan,setOf(yes)))
+        val updated=store.scripts().single { it.id==good.id }
+        assertEquals(9400L,updated.steps.single().timeoutMs)
+        assertNotNull(updated.steps.single().targetLink)
+        assertNotEquals(target.image,updated.steps.single().image)
+        assertTrue(store.scripts().contains(other))
+        assertFalse(store.file(updated,"history.txt").exists())
+    }
+
     @Test fun titleAndStableAnchorsSurviveScalingButLoadingAndLowConfidenceAbstain() {
         fun sample(scale:Int)=listOf(Label("Daily Tasks",Rect(20*scale,10*scale,140*scale,34*scale),.97f),
             Label("任務一覧",Rect(300*scale,180*scale,400*scale,216*scale),.95f))

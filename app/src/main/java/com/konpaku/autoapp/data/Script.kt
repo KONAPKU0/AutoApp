@@ -140,4 +140,6 @@ data class Step(
     // A page IF stores its immutable WAIT_IMAGE markers in yes and moved actions in no.
     // Each marker selects one action index or -1 for an explicit skip. Never execute no in order.
     val pageRoutes: List<Int> = emptyList(),
+    // An editor-only association. Playback always reads this step's private snapshot.
+    val targetLink: TargetLink? = null,
 )

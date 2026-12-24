@@ -365,6 +365,22 @@ class AutoApp : Application() {
         }
     }
 
+    internal fun updateTargets(source:Script, plan:TargetPlan?, selection:Set<Int>, undo:List<PublishedTarget>) {
+        if (active || editing!=source) return
+        task("更新关联目标") {
+            val count=withContext(Dispatchers.IO) {
+                if (plan==null) store.undoPublication(source,undo)
+                else {
+                    check(source==plan.owner)
+                    store.applyTargets(plan,selection)
+                }
+            }
+            refresh()
+            notice=if (plan==null) "已撤销上次目标更新，共 $count 份脚本"
+                else "已更新 $count 份脚本的 ${selection.size} 处目标，可在统一目标库撤销"
+        }
+    }
+
     internal fun updatePublicSteps(plan: Publication, selection: Set<Int>, detach: Boolean, undo: Boolean) {
         if (active || editing != plan.source) return
         task("整理公共步骤") {

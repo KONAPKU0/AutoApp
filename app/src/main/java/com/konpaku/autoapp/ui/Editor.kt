@@ -226,6 +226,8 @@ fun Editor(host: AutoApp, script: Script) {
                             modifier = Modifier.fillMaxWidth(), enabled = ready) { Text("批量更新引用") }
                         if (tools) {
                             HorizontalDivider()
+                            if (!script.shared) OutlinedButton(enabled=ready,onClick={dialog="targetLibrary"},
+                                modifier=Modifier.fillMaxWidth()) { Text("统一目标库") }
                             TextButton(enabled = ready, onClick = { dialog = "pages" }, modifier = Modifier.fillMaxWidth()) {
                                 Text("页面库")
                             }
@@ -387,6 +389,7 @@ fun Editor(host: AutoApp, script: Script) {
     val dismiss = { dialog = "" }
     when (dialog) {
         "groups" -> SharedGroupsDialog(host, script, dismiss)
+        "targetLibrary" -> TargetLibrary(host,script,dismiss)
         "pages" -> PageLibrary(host,script.game,script,dismiss)
         "pageRoutes" -> PageBranches(host,script,dismiss)
         "debug" -> DebugSetup(script,dismiss) { stops,start ->
