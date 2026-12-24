@@ -177,7 +177,33 @@ internal class FrameMatcher(
     }
 
     fun arrived(result: Outcome, bitmap: Bitmap, labels: List<Label>, beforeTap: Boolean = false): Boolean {
-        resetEvidence()
+        return result.satisfied(beforeTap) { part ->
+            resetEvidence()
+            if (part.sense == com.konpaku.autoapp.data.ResultSense.CHANGED) {
+                val box = requireNotNull(part.changeBox)
+                val source = loadImage(part.image)
+                try {
+                    check(source.width == box.right-box.left && source.height == box.bottom-box.top) { "变化区域与参考图不符" }
+                    var total = 0
+                    var changed = 0
+                    for (y in 0 until source.height step maxOf(1, source.height / 64))
+                        for (x in 0 until source.width step maxOf(1, source.width / 96)) {
+                            val a = source.getPixel(x,y)
+                            val b = bitmap.getPixel(box.left+x,box.top+y)
+                            if (abs((a and 255)-(b and 255)) + abs((a shr 8 and 255)-(b shr 8 and 255)) +
+                                abs((a shr 16 and 255)-(b shr 16 and 255)) >= 100) changed++
+                            total++
+                        }
+                    !changedPixels(total,changed,part.threshold)
+                } finally { source.recycle() }
+            } else {
+                val visible = markerVisible(part,bitmap,labels,beforeTap)
+                if (vetoed || (!visible && matchCount > 1)) null else visible
+            }
+        }
+    }
+
+    private fun markerVisible(result: Outcome, bitmap: Bitmap, labels: List<Label>, beforeTap: Boolean): Boolean {
         val region = result.region?.let { Rect(it.left, it.top, it.right, it.bottom) }
         if (result.text.isNotBlank()) {
             val source = if (result.enhance.filtersActive) vision.readEnhanced(bitmap,region,result.enhance) else labels

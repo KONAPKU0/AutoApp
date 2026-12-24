@@ -13,6 +13,10 @@ internal data class Revision(val time: Long, val name: String, val count: Int)
 
 internal fun Step.mapAssets(rewrite: (String) -> String): Step {
     fun path(name: String) = if (name.isBlank()) "" else rewrite(name)
+    fun Outcome.remap(): Outcome = copy(image = path(image),
+        imageGroup = imageGroup?.copy(extra = imageGroup.extra.map(::path), negative = imageGroup.negative.map(::path)),
+        variants = variants.map { it.copy(image = path(it.image)) },
+        alternate = alternate?.let { it.copy(image = path(it.image)) }, more = more.map { it.remap() })
     return copy(
         image = path(image), otherwiseImage = path(otherwiseImage),
         imageGroup = imageGroup?.copy(extra = imageGroup.extra.map(::path), negative = imageGroup.negative.map(::path)),
@@ -20,10 +24,7 @@ internal fun Step.mapAssets(rewrite: (String) -> String): Step {
         frames = frames.map(::path),
         alternate = alternate?.let { it.copy(image = path(it.image)) },
         variants = variants.map { it.copy(image = path(it.image)) },
-        before = path(before), after = path(after), outcome = outcome?.copy(image = path(outcome.image),
-            imageGroup = outcome.imageGroup?.let { it.copy(extra = it.extra.map(::path), negative = it.negative.map(::path)) },
-            variants = outcome.variants.map { it.copy(image = path(it.image)) },
-            alternate = outcome.alternate?.let { it.copy(image = path(it.image)) }),
+        before = path(before), after = path(after), outcome = outcome?.remap(),
         yes = yes.map { it.mapAssets(rewrite) }, no = no.map { it.mapAssets(rewrite) }
     ).rebindCopiedAdvice(this)
 }
@@ -72,7 +73,9 @@ internal class ScriptEdits(private val store: Store) {
             name in imageGroup?.assets.orEmpty() || name in outcome?.imageGroup?.assets.orEmpty() ||
             reviewHint?.choices.orEmpty().any { it.image == name } ||
             variants.any { it.image == name } || outcome?.variants.orEmpty().any { it.image == name } ||
-            yes.any { it.references(name) } || no.any { it.references(name) }
+            outcome?.more.orEmpty().any { part -> name == part.image || name == part.alternate?.image ||
+            part.variants.any { it.image == name } || name in part.imageGroup?.assets.orEmpty() } ||
+        yes.any { it.references(name) } || no.any { it.references(name) }
 
     private fun link(source: File, dest: File) {
         try {

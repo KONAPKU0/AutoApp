@@ -43,7 +43,8 @@ internal fun Step.navigationTarget(): Boolean =
 private val combatModes = mapOf("手动" to "自动", "手動" to "自動", "manual" to "auto", "手動操作" to "自動操作")
 internal fun Step.modeChange(marker: Outcome? = outcome): Boolean {
     val scope = region ?: return false
-    return kind == Kind.TAP_TEXT && verifyResult && marker != null && region == marker.region &&
+    return kind == Kind.TAP_TEXT && verifyResult && marker != null && marker.more.isEmpty() &&
+        marker.sense == com.konpaku.autoapp.data.ResultSense.APPEARS && region == marker.region &&
         scope.right - scope.left in 12..320 && scope.bottom - scope.top in 8..150 &&
         image.isEmpty() && marker.image.isEmpty() && marker.alternate == null && marker.variants.isEmpty() &&
         otherwiseText.isEmpty() && otherwiseImage.isEmpty() && !enhance.filtersActive && !marker.enhance.filtersActive &&

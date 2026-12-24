@@ -32,6 +32,12 @@ internal fun RecognitionEditor(
     var newAfter by remember(step) { mutableStateOf<SampleSource?>(null) }
     val initial = remember(marker) { RecognitionRule.result(marker) }
     var result by remember(initial) { mutableStateOf(initial) }
+    var sense by remember(marker) { mutableStateOf(marker?.sense ?: ResultSense.APPEARS) }
+    var all by remember(marker) { mutableStateOf(marker?.all == true) }
+    val secondary = remember(marker) { marker?.more.orEmpty().map { ResultDraft(it) }.toMutableStateList() }
+    val primary = ResultDraft(marker,result,sense)
+    val combined = primary.build()?.copy(all = all, more = secondary.mapNotNull { it.build() })
+    val changed = combined != marker
     var name by remember { mutableStateOf(step.name) }
     var delay by remember { mutableStateOf(step.delayMs.toString()) }
     var timeout by remember(step) { mutableStateOf(TimeoutDraft(step)) }
@@ -42,10 +48,10 @@ internal fun RecognitionEditor(
     val scope = rememberCoroutineScope()
     val valid = name.isNotBlank() && (delay.toLongOrNull() ?: -1) in 0L..3_600_000L
     val targetStep = target.applyTarget(step)
-    val expected = if (!tap) null else result.applyResult(marker)
+    val expected = if (!tap) null else combined
     val mode = targetStep.copy(verifyResult=verify,outcome=expected).modeChange()
     val canRetry = tap && verify && (targetStep.navigationTarget() || mode) && expected != null
-    val validRules = target.error(false) == null && (repair == null || target.mode != MatchMode.ORIGINAL) && (repair != null || !verify || !tap || result.error(true) == null)
+    val validRules = target.error(false) == null && (repair == null || target.mode != MatchMode.ORIGINAL) && (repair != null || !verify || !tap || (primary.valid && secondary.all { it.valid && it.build() != null } && (secondary.isEmpty() || combined != null)))
     val capture = newAfter
     val reviewed = target != originalTarget ||
         (step.reviewHint?.choices?.isEmpty() == true && (capture != null || (verify && result != initial)))
@@ -57,7 +63,7 @@ internal fun RecognitionEditor(
     fun save(advance: Boolean = false) {
         val modified = timeout.applyTo(draft).copy(name = name.trim(), delayMs = delay.toLong(),
             reviewHint = step.reviewHint.takeUnless { reviewed },
-            outcome = if (verify && result != initial) expected else step.outcome,
+            outcome = if (verify && changed) expected else step.outcome,
             allowRetry = if (tap) canRetry && retry else step.allowRetry, manual = true)
         saving = true
         scope.launch {
@@ -66,10 +72,11 @@ internal fun RecognitionEditor(
                     capture?.bytes?.let { host.store.snapshot(script, capture.path, it) }
                     for (extra in target.extras) if (extra.name in modified.imageGroup?.assets.orEmpty())
                         host.store.snapshot(script, extra.name, extra.bytes)
-                    listOfNotNull(target.crop, result.crop).forEach {
-                        if (it.name == modified.image || it.name == modified.outcome?.image)
-                            host.store.snapshot(script, it.name, it.bytes)
-                    }
+                    val refs = listOfNotNull(modified.outcome) + modified.outcome?.more.orEmpty()
+                    for (rule in listOf(target, result) + secondary.map { it.rule })
+                        for ((file,bytes) in rule.draftImages) if (file == modified.image ||
+                            refs.any { file == it.image || file in it.imageGroup?.assets.orEmpty() })
+                            host.store.snapshot(script,file,bytes)
                 }
                 when {
                     repair != null -> repair(modified)
@@ -125,12 +132,37 @@ internal fun RecognitionEditor(
                 title = if (tap) "点击目标" else "等待目标", onChange = { target = it; retry = false })
             if (repair != null) return@Column
             if (tap) {
-                RulePanel(host, script, index, draft, result, result = true, enabled = verify, title = "完成条件",
+                RulePanel(host, script, index, draft.copy(outcome = primary.build()), result, result = true, enabled = verify, title = "完成条件",
                     onEnable = { verify = it }, onChange = { result = it },
                     capture = capture, onCapture = { newAfter = it }) {
+                    SenseChips(sense) { sense = it }
+                    val next = script.steps.getOrNull(index+1)
+                    if (next != null && next.enabled && next.kind in setOf(Kind.TAP_TEXT, Kind.TAP_IMAGE, Kind.WAIT_TEXT, Kind.WAIT_IMAGE)) {
+                        TextButton(onClick = {
+                            result = RecognitionRule.result(next.asMarker())
+                            sense = ResultSense.APPEARS
+                        }) { Text("用下一步目标 · " + next.name.take(18)) }
+                    }
+                    if (target.mode != MatchMode.ORIGINAL && target.error(false) == null)
+                        TextButton(onClick = { result = target; sense = ResultSense.DISAPPEARS }) { Text("用本步目标消失") }
                     if (capture != null) Text("已选新完成画面，保存步骤后生效。", style = MaterialTheme.typography.bodySmall)
                     if (verify && step.outcome == null && marker != null && result == initial)
                         Text("沿用下一步的等待目标。关闭验证不会删除等待步骤。", style = MaterialTheme.typography.bodySmall)
+                }
+                if (verify) {
+                    if (secondary.isNotEmpty()) ToggleLine("需要全部满足 · 关闭时任一满足即可",all) { all=it }
+                    secondary.forEachIndexed { n, item ->
+                        key(n, item.original) {
+                            RulePanel(host,script,index,draft.copy(outcome=item.build()),item.rule,true,true,
+                                "条件 ${n+2}", { secondary[n]=item.copy(rule=it) }, capture=capture) {
+                                SenseChips(item.sense) { secondary[n] = item.copy(sense=it) }
+                                TextButton(onClick={ secondary.removeAt(n) }) { Text("移除此条件") }
+                            }
+                        }
+                    }
+                    if (secondary.size < 3 && primary.build()!=null)
+                        TextButton(onClick={ secondary.add(ResultDraft(null)) }) { Text("＋ 添加完成条件") }
+                    if (!primary.valid || secondary.any { !it.valid }) Text("区域变化需要从操作前画面框选图片。")
                 }
             }
             Text("执行设置", style = MaterialTheme.typography.titleMedium)
@@ -211,7 +243,7 @@ private fun RulePanel(
                 Text("保存此模式将移除附加模板和定位文字。", color = MaterialTheme.colorScheme.tertiary)
             if (rule.mode.words) {
                 OutlinedTextField(rule.text, { onChange(rule.copy(text = it.take(160))) },
-                    label = { Text(if (result) "完成后才出现的文字" else "匹配文字") },
+                    label = { Text(if (result) "条件文字" else "匹配文字") },
                     modifier = Modifier.fillMaxWidth(), singleLine = true, trailingIcon = {
                         TextButton(onClick = { tool = FrameTool.WORDS }) { Text("看图选字") }
                     })

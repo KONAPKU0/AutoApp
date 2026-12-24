@@ -75,7 +75,16 @@ data class Outcome(
     val variants: List<ImageMarker> = emptyList(),
     val enhance: Enhancement = Enhancement(),
     val imageGroup: ImageGroup? = null,
+    val sense: ResultSense = ResultSense.APPEARS,
+    val more: List<Outcome> = emptyList(),
+    val all: Boolean = false,
+    val changeBox: Region? = null,
 )
+
+@Serializable
+enum class ResultSense(val label: String) {
+    APPEARS("出现"), DISAPPEARS("消失"), CHANGED("区域变化")
+}
 
 /**
  * Coordinates are in game display pixels. Image paths are names under this script's directory.

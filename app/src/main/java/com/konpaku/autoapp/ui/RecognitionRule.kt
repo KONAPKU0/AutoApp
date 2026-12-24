@@ -132,7 +132,7 @@ internal data class RecognitionRule(
         fun result(marker: Outcome?) = RecognitionRule(
             mode(marker?.text.orEmpty(), marker?.image.orEmpty()), marker?.text.orEmpty(),
             marker?.image.orEmpty(), marker?.region, marker?.threshold ?: .9f, enhance = marker?.enhance ?: Enhancement(),
-            group = marker?.imageGroup, imageBox = marker?.imageGroup?.box
+            group = marker?.imageGroup, imageBox = marker?.changeBox ?: marker?.imageGroup?.box
         )
     }
 }

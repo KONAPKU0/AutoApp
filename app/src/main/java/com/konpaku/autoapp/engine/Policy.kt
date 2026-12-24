@@ -191,7 +191,18 @@ private fun checkStep(game: Game, step: Step, depth: Int) {
         require(it.left >= 0 && it.right <= game.width && it.top >= 0 && it.bottom <= game.height &&
             it.left < it.right && it.top < it.bottom) { "识别区域超出画面" }
     }
+    step.outcome?.let { root ->
+        require(root.more.size <= 3 && root.more.all { it.more.isEmpty() }) { "每步最多四个并列结果" }
+        root.more.forEach { item ->
+            checkStep(game, Step("检查条件", Kind.TAP, outcome = item), depth)
+        }
+    }
     step.outcome?.let { result ->
+        if (result.sense == com.konpaku.autoapp.data.ResultSense.CHANGED) {
+            val area = requireNotNull(result.changeBox) { "请从点击前画面框选变化区域" }
+            require(area.left >= 0 && area.top >= 0 && area.right in (area.left+1)..game.width &&
+                area.bottom in (area.top+1)..game.height && result.image.isNotBlank()) { "变化区域无效" }
+        }
         result.imageGroup?.let {
             require(result.image.isNotBlank() && result.text.isBlank()) { "联合定位需要图片条件" }
             it.validate(game, result.image, result.region)
