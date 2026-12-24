@@ -154,6 +154,7 @@ data class Step(
     // A wider region proved on this installation must continue to reject rival icons.
     val layoutVersion: Long = 0,
     val completionGuard: CompletionGuard? = null,
+    val clicks: ClickPlan? = null,
 )
 
 @Serializable

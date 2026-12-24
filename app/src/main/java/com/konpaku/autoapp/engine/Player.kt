@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.SystemClock
 import com.konpaku.autoapp.data.Kind
+import com.konpaku.autoapp.data.ClickMode
+import com.konpaku.autoapp.data.ReceiptTimeout
 import com.konpaku.autoapp.data.IncidentPhase
 import com.konpaku.autoapp.data.IncidentTimeline
 import com.konpaku.autoapp.data.Region
@@ -53,7 +55,7 @@ class Player(
 ) {
     private class Miss(message: String, val absent: Boolean = false) : Exception(message)
     private class GameLeftScreen : IllegalStateException("游戏不在目标虚拟屏上，请检查 Shizuku 和游戏状态")
-    private class SkipSteps(val additional: Int) : Exception()
+    private class SkipSteps(val additional: Int, val afterInput: Boolean = false) : Exception()
     private var currentBook: Pair<Script,Stability>? = null
     private fun book(script: Script, step: Step): Stability? {
         val version = versionFor ?: return null
@@ -642,9 +644,9 @@ class Player(
                 val count = minOf(skip.additional + 1, items.size - i)
                 skippedSteps += count
                 confirmed = false
-                val destination = if (items[i].onTimeout == TimeoutAction.JUMP)
+                val destination = if (!skip.afterInput && items[i].onTimeout == TimeoutAction.JUMP)
                     "，跳转至本层第 ${i + count + 1} 步「${items[i + count].name}」" else ""
-                reportSkip("目标未出现，跳过 $count 步$destination")
+                reportSkip(if (skip.afterInput) "结果未核实，按设置继续" else "目标未出现，跳过 $count 步$destination")
                 i += count
             }
         }
@@ -780,6 +782,9 @@ class Player(
         val calibration: Enhancement? = null,
         val relocation: NavigationOffset? = null,
     ) {
+        var clicks = 1
+        var clickedAt = 0L
+        var reachedOnce = false
         val watch = OutcomeWatch(SystemClock.uptimeMillis(), reference != null)
         var interrupted = false
     }
@@ -1023,6 +1028,17 @@ class Player(
                         attempted = true
                         if (result==null) missingReceipt = true
                     }
+                    target.clickedAt = SystemClock.uptimeMillis()
+                    val plan = step.clicks
+                    if (!debugging && !auxiliary && plan?.mode == ClickMode.COUNT) {
+                        while (target.clicks < plan.count) {
+                            waitWhileRunning(plan.intervalMs)
+                            checkRunning()
+                            verify(script)
+                            progress("连续点击 ${target.clicks + 1}/${plan.count}")
+                            gesture(script,step,target.hit) { target.clicks++ }
+                        }
+                    }
                     if (result == null) return target.hit
                     target.watch.defer(SystemClock.uptimeMillis())
                 } catch (e: CancellationException) {
@@ -1049,6 +1065,23 @@ class Player(
                     sent?.watch?.suspendRetries()
                     release()
                     if (auxiliary) throw e
+                    if (e is Miss && sent != null && !debugging && !trialRun && !auxiliary &&
+                        gate.state == State.RUNNING && shifted == null) {
+                        when (step.clicks?.timeout ?: ReceiptTimeout.PAUSE) {
+                            ReceiptTimeout.PAUSE -> Unit
+                            ReceiptTimeout.STOP -> throw Finished("结果超时 · 已按设置停止")
+                            ReceiptTimeout.NEXT, ReceiptTimeout.SCRIPT -> {
+                                mark(AttemptResult.RESULT_MISS)
+                                unverifiedAction = true
+                                missingReceipt = true
+                                journal?.invalidate()
+                                event("SKIP","点击已发送，结果超时未确认")
+                                if (step.clicks?.timeout == ReceiptTimeout.SCRIPT)
+                                    throw SkipScript("结果超时，按设置跳过脚本",false)
+                                throw SkipSteps(0,true)
+                            }
+                        }
+                    }
                     if (e !is Miss) recorded = true
                     var reason = "${step.name} · ${e.message ?: "服务已断开"}"
                     if (shifted!=null) {
@@ -1432,6 +1465,11 @@ class Player(
                             verify(script)
                             if (!window.dispatchAllowed(SystemClock.uptimeMillis())) break
                             if (repaired != null) progress("已在新画面复核图标蒙版，等待点击结果")
+                            if (step.clicks != null && !debugging && !auxiliary) {
+                                if (step.clicks.mode == ClickMode.RETRY && result != null)
+                                    return Target(hit,bitmap.copy(Bitmap.Config.ARGB_8888,false),labels)
+                                return Target(hit,iconSample=sample,calibration=repaired?.enhance)
+                            }
                             if (debugging || result == null || repaired != null || repair != null || !matcher.navigationVisible(step, hit, labels))
                                 return Target(hit, iconSample = sample, calibration = repaired?.enhance)
                             return Target(hit, bitmap.copy(Bitmap.Config.ARGB_8888, false), labels)
@@ -1521,7 +1559,32 @@ class Player(
                             "验证时出现陌生确认弹窗，请手动处理"
                         }
                     }
-                    val original = !arrived && window.dispatchAllowed(now) && sent.reference != null &&
+                    if (arrived) sent.reachedOnce = true
+                    val plan = step.clicks
+                    if (plan != null && !sent.reachedOnce && plan.needsResult && !sent.interrupted &&
+                        sent.relocation == null && !debugging && !auxiliary && window.dispatchAllowed(now) &&
+                        plan.canRepeat(sent.clicks,now-sent.clickedAt,
+                            sent.reference?.let { matcher.samePage(it,bitmap,sent.hit) } == true, true)) {
+                        val found = matcher.find(step, bitmap, labels)
+                        if (found?.positive == true && (plan.mode != ClickMode.RETRY || found == sent.hit)) {
+                            verify(script)
+                            val fresh = capture(scriptedPackage)
+                            try {
+                                val words = matcher.read(fresh)
+                                if (!words.loading() && identifyPopup(words) == null &&
+                                    matcher.find(step,fresh,words) == found && matcher.sameTarget(bitmap,fresh,found) &&
+                                    !matcher.arrived(result,fresh,words,beforeTap=true)) {
+                                    checkRunning()
+                                    verify(script)
+                                    if (gesture(script,step,found,retryWindow=window) { sent.clicks++ }) {
+                                        sent.clickedAt = SystemClock.uptimeMillis()
+                                        progress("按设置点击 ${sent.clicks}/${plan.count}")
+                                    }
+                                }
+                            } finally { fresh.recycle() }
+                        }
+                    }
+                    val original = plan == null && !arrived && window.dispatchAllowed(now) && sent.reference != null &&
                         matcher.samePage(sent.reference, bitmap, sent.hit) &&
                         matcher.sameLabels(sent.labels, labels) && matcher.navigationVisible(step, sent.hit, labels)
                     checkRunning()

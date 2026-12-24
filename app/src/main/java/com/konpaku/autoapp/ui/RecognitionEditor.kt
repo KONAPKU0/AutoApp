@@ -42,6 +42,7 @@ internal fun RecognitionEditor(
     var delay by remember { mutableStateOf(step.delayMs.toString()) }
     var timeout by remember(step) { mutableStateOf(TimeoutDraft(step)) }
     var verify by remember { mutableStateOf(step.verifyResult) }
+    var clicks by remember { mutableStateOf(step.clicks) }
     var retry by remember { mutableStateOf(step.allowRetry) }
     var saving by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf("") }
@@ -59,12 +60,13 @@ internal fun RecognitionEditor(
         after = capture?.path ?: step.after,
         frames = if (capture == null) step.frames else (step.frames + step.after)
             .filter(String::isNotBlank).distinct().takeLast(4))
-    val canSave = !saving && valid && validRules && timeout.valid
+    val clickValid = clicks?.let { runCatching { it.checkInput(verify && expected != null) }.isSuccess } ?: true
+    val canSave = !saving && valid && validRules && timeout.valid && clickValid
     fun save(advance: Boolean = false) {
         val modified = timeout.applyTo(draft).copy(name = name.trim(), delayMs = delay.toLong(),
             reviewHint = step.reviewHint.takeUnless { reviewed },
             outcome = if (verify && changed) expected else step.outcome,
-            allowRetry = if (tap) canRetry && retry else step.allowRetry, manual = true)
+            clicks = clicks, allowRetry = if (tap) clicks == null && canRetry && retry else step.allowRetry, manual = true)
         saving = true
         scope.launch {
             try {
@@ -170,7 +172,8 @@ internal fun RecognitionEditor(
             if (!valid) Text("名称不能为空，延时不得超过一小时。", color = MaterialTheme.colorScheme.error)
             TimeoutControls(timeout, script.recovery.mode, script.steps, index) { timeout = it }
             if (mode) Text("连续两帧确认战斗模式。已是自动会跳过切换。")
-            if (canRetry) ToggleLine("原页面无响应时最多重试 2 次", retry) { retry = it }
+            if (tap) ClickOptions(clicks ?: ClickPlan(),verify && expected != null) { clicks=it; retry=false }
+            if (canRetry && clicks == null) ToggleLine("原页面无响应时最多重试 2 次", retry) { retry = it }
             if (onDelete != null) TextButton(onClick = onDelete, enabled = !saving) { Text("删除步骤", color = MaterialTheme.colorScheme.error) }
         }
     }
