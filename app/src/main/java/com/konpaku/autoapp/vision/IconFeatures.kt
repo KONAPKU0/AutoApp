@@ -130,7 +130,26 @@ internal class IconFeatures(private val width: Int, private val height: Int, pix
             if (i % WIDTH != WIDTH-1) distance[i] = minOf(distance[i], distance[i+1]+1)
         }
         val candidates = mutableListOf<MaskGrid>()
-        if (moving.any { it }) candidates += MaskGrid.excluding(excluded)
+        if (moving.any { it }) {
+            candidates += MaskGrid.excluding(excluded)
+            // Translucent rims change less than the moving texture behind them. Keep the
+            // original as a candidate and only widen the mask on repeated, local evidence.
+            if (samples.size >= 2) {
+                val rim = excluded.copyOf()
+                var added = 0
+                for (i in moving.indices) {
+                    if (excluded[i]) continue
+                    val x = i % WIDTH
+                    val adjacent = (x > 0 && moving[i-1]) || (x+1 < WIDTH && moving[i+1]) ||
+                        (i >= WIDTH && moving[i-WIDTH]) || (i+WIDTH < SIZE && moving[i+WIDTH])
+                    if (adjacent && samples.count { difference(sourceCells[i], it[i]) >= 12 } >= 2) {
+                        rim[i] = true
+                        added++
+                    }
+                }
+                if (added >= 6 && rim.count { it }*4 <= SIZE*3) candidates += MaskGrid.excluding(rim)
+            }
+        }
         for (limit in intArrayOf(9, 15, 25, 40)) {
             val shape = MaskGrid.excluding(BooleanArray(SIZE) { excluded[it] || distance[it] > limit })
             if (shape.usable) {

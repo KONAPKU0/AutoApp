@@ -244,6 +244,8 @@ internal fun FrameWorkbench(
             if (issue.isNotEmpty() && frame != null) Text(issue, color = MaterialTheme.colorScheme.error)
             if (frame != null) Text("双指缩放和平移，点画面标签可刷新。", style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (tool == FrameTool.TEST && frame != null && rule.activeImage.isNotBlank() && !analyzing)
+                MatchHeatButton(host,script,frame,rule,inspection,draft.listSearch?.area.takeUnless { result })
             if (analyzing) LinearProgressIndicator(Modifier.fillMaxWidth())
             inspection?.suggestedArea?.takeIf { tool == FrameTool.TEST && !fixedTool }?.let { area ->
                 TextButton({ apply(rule.copy(region = area, maskReport = null)) }) { Text("采用扩大的搜索范围") }

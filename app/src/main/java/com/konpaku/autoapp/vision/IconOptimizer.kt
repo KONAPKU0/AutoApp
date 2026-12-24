@@ -86,13 +86,13 @@ internal fun Vision.optimizeIcon(
                 val kind = if (samplesGrid.isEmpty()) "单帧" else "多帧对齐"
                 val profile = IconProfile(rule, scores, original, true, "$kind · $description", lead)
                 onCandidate?.invoke(profile)
-                val quality = scores.min() + scores.average().toFloat() * .05f
+                val quality = maskQuality(scores, lead)
                 if (quality > highest + .001f) {
                     highest = quality
                     best = profile
                 }
                 // Avoid additional expensive image transforms when the colour rule is definitive.
-                if (onCandidate == null && scores.min() > .991f) return best
+                if (onCandidate == null && scores.min() > .991f && lead >= .20f) return best
             }
         }
         return best

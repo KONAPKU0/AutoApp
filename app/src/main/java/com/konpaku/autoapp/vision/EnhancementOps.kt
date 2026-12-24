@@ -116,8 +116,11 @@ private fun correlationWeights(ref: Mat, mask: Mat, out: Mat) {
     }
 }
 
+/** Only the offline inspector requests the unmodified spatial response, before rival suppression. */
+internal typealias ResponseObserver = (Mat, Int, Int, Int) -> Unit
+
 private fun findPeak(area: Mat, ref: Mat, mask: Mat, scale: Int, weighted: Boolean = false,
-                     negativeProbe: Boolean = false): Label? {
+                     negativeProbe: Boolean = false, observer: ResponseObserver? = null): Label? {
     MatOfDouble().scoped { mean -> MatOfDouble().scoped { std ->
         Core.meanStdDev(ref,mean,std,mask)
         if (std.toArray().none { it >= 4.0 }) return null
@@ -166,6 +169,7 @@ private fun findPeak(area: Mat, ref: Mat, mask: Mat, scale: Int, weighted: Boole
         val y = peak.maxLoc.y.toInt()
         val dx = if (weighted) minOf(8 * scale, maxOf(1,ref.cols()/5)) else maxOf(1,ref.cols()/2)
         val dy = if (weighted) minOf(8 * scale, maxOf(1,ref.rows()/5)) else maxOf(1,ref.rows()/2)
+        observer?.invoke(scores, scale, dx, dy)
         scores.submat(maxOf(0,y-dy),minOf(scores.rows(),y+dy+1),
             maxOf(0,x-dx),minOf(scores.cols(),x+dx+1)).scoped { it.setTo(Scalar(-1.0)) }
         val second = Core.minMaxLoc(scores).maxVal
@@ -177,12 +181,13 @@ private fun findPeak(area: Mat, ref: Mat, mask: Mat, scale: Int, weighted: Boole
     }
 }
 
-internal fun enhancedMatch(area: Mat, ref: Mat, p: Enhancement, negativeProbe: Boolean = false): Label? = Mat().scoped { mask ->
+internal fun enhancedMatch(area: Mat, ref: Mat, p: Enhancement, negativeProbe: Boolean = false,
+                           observer: ResponseObserver? = null): Label? = Mat().scoped { mask ->
     createMask(p.mask,ref,mask)
     val count = if (mask.empty()) ref.total().toInt() else Core.countNonZero(mask)
     if (count < 16 || 5L*count < ref.total()) return null
     val best = (if (!p.filtersActive && !p.iconGray && !p.iconContrast && !p.edges)
-        findPeak(area,ref,mask,1,p.weighted,negativeProbe) else {
+        findPeak(area,ref,mask,1,p.weighted,negativeProbe,observer) else {
         // Scale both sides by the same factor. Keep originals for colour verification below.
         val scale = p.scaleFor(area)
         ref.clone().scoped { template ->
@@ -193,7 +198,7 @@ internal fun enhancedMatch(area: Mat, ref: Mat, p: Enhancement, negativeProbe: B
                 candidate.iconFilter(p)
                 Mat().scoped { scaledMask ->
                     if (!mask.empty()) Imgproc.resize(mask,scaledMask,template.size(),0.0,0.0,Imgproc.INTER_NEAREST)
-                    findPeak(candidate,template,scaledMask,scale,p.weighted,negativeProbe)
+                    findPeak(candidate,template,scaledMask,scale,p.weighted,negativeProbe,observer)
                 }
             }
         }

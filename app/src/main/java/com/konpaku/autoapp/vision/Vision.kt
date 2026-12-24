@@ -145,6 +145,28 @@ class Vision(context: Context) : AutoCloseable {
         } finally { if (tile !== bitmap) tile.recycle() }
     }
 
+    /** Correlation surface of the primary template at native size. No fallback or action. */
+    @Synchronized
+    internal fun templateHeatmap(bitmap: Bitmap, template: Bitmap, bounds: Rect, settings: Enhancement): Heatmap {
+        require(Rect(0,0,bitmap.width,bitmap.height).contains(bounds) &&
+            bounds.width() >= template.width && bounds.height() >= template.height) { "搜索范围无法放下模板" }
+        require(bounds.width().toLong() * bounds.height() <= 4_200_000) { "请先缩小搜索范围" }
+        val tile = Bitmap.createBitmap(bitmap,bounds.left,bounds.top,bounds.width(),bounds.height())
+        var heat: Heatmap? = null
+        try {
+            withImage(tile) { area ->
+                withImage(template) { ref ->
+                    enhancedMatch(area,ref,settings) { mat, scale, dx, dy ->
+                        val scores = FloatArray(mat.total().toInt())
+                        mat.get(0,0,scores)
+                        heat = Heatmap.fromScores(scores,mat.cols(),scale,dx,dy)
+                    }
+                }
+            }
+        } finally { if (tile !== bitmap) tile.recycle() }
+        return requireNotNull(heat) { "有效区域太小或缺少可区分的纹理，请调整蒙版或重框模板" }
+    }
+
     /** Used only to disprove an icon on the recorded destination. No coordinates escape. */
     @Synchronized
     internal fun disprovesIcon(
