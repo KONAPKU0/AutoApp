@@ -34,3 +34,5 @@ app/src/main/assets/*
 app/src/main/assets/visual/*
 !app/src/main/assets/visual/icon.bin
 !app/src/main/assets/visual/search.bin
+!app/src/main/assets/visual/mobile.onnx
+__pycache__/

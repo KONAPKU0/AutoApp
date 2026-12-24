@@ -26,7 +26,7 @@ internal class OfflineSimulation(
             try {
                 ensureActive()
                 val positions = script.simulationPositions()
-                val similar = script.neighbours(positions,store,if (vision.useEmbedding) vision.retrieval else null)
+                val similar = script.neighbours(positions,store,if (vision.useEmbedding) vision.retrieval else null,vision)
                 val audit = script.audit { runCatching { store.file(script,it).length() > 0L }.getOrDefault(false) }
                 val warnings = audit.issues.map {
                     (if (it.index >= 0) "第 ${it.index+1} 步 · " else "") + it.reason

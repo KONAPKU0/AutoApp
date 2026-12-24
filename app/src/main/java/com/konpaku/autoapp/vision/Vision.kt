@@ -35,6 +35,11 @@ class Vision(context: Context) : AutoCloseable {
         com.konpaku.autoapp.engine.DEFAULT_WAIT_SECONDS)
     internal val embedding by lazy { IconEmbedding.load(context.applicationContext) }
     internal val retrieval by lazy { IconEmbedding.retrieval(context.applicationContext) }
+    private val mobile = lazy { runCatching { MobileFeatures(assets) }.getOrNull() }
+    @Synchronized internal fun searchDescriptor(bitmap:Bitmap, small:FloatArray):SearchVector {
+        val features=if (closed || !useEmbedding) null else runCatching { mobile.value?.encode(bitmap) }.getOrNull()
+        return SearchVector(small,features)
+    }
     internal val useEmbedding get() = preferences.getBoolean("iconEmbedding",true)
     private var confidenceBuffer = FloatArray(0)
     private var maskBuffer = ByteArray(0)
@@ -369,6 +374,7 @@ class Vision(context: Context) : AutoCloseable {
         releaseWorkBuffers()
         if (detector.isInitialized()) detector.value.close()
         if (recognizer.isInitialized()) recognizer.value.close()
+        if (mobile.isInitialized()) mobile.value?.close()
     }
 
     companion object {

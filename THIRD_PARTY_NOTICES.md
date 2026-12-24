@@ -4,6 +4,10 @@ AutoApp adapts the virtual display, touch mapping, native capture, EGL preview a
 
 ## 当前版本的组件
 
+The optional offline retrieval path uses the [timm MobileNetV3 Small 100 LAMB](https://huggingface.co/timm/mobilenetv3_small_100.lamb_in1k) model by Ross Wightman and contributors ([Apache 2.0](app/src/main/assets/ocr/LICENSE-PaddleOCR)), from the [ONNX Community conversion](https://huggingface.co/onnx-community/mobilenetv3_small_100.lamb_in1k/tree/b1a19675d33130739e56503b5bfd6534a0f9e01d). AutoApp removed the classification head and retained the pooled feature tensor. The network contains no user training samples. The extraction and comparison procedure is in `tools/compare_icons.py`.
+
+离线相似模板检索使用上述 MobileNetV3 的特征网络。AutoApp 移除了分类头，只保留全局池化特征，使用同一份 Apache 2.0 许可。
+
 AutoApp 5.1 adapts the scheduled PIN wake sequence, polling, prompt waiting and dismissal callback from MAA-Meow's `remote/internal/WakeUnlockController.kt`, `Polling.kt` and `WakeKeyguardSupport.kt` under the same AGPL-3.0 license. AutoApp uses its own local credential store, one-shot schedule authorization and System UI recipient checks.
 
 AutoApp 5.1 复用了 MAA-Meow 的定时唤醒、锁屏回调及等待逻辑。适配部分包括本机凭据存储、一次性定时授权和系统界面接收方检查。许可同上。
