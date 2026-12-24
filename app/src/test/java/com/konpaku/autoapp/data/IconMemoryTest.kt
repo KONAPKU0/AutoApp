@@ -8,6 +8,12 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 class IconMemoryTest {
+    @Test fun keepsLatestAndContrastingSamplesRatherThanRecentDuplicates() {
+        fun choose(vararg values: Int) = representativeIcons(values.map { intArrayOf(it,it,it) })
+        assertEquals(listOf(0),choose(100,99,98))
+        assertEquals(listOf(0,3,2),choose(101,99,50,255))
+        assertEquals(listOf(0,2),choose(250,252,10,12))
+    }
     @get:Rule val tmp = TemporaryFolder()
     private val game = Game("example.icons", "Demo")
     private val mask = Enhancement(weighted = true, mask = MaskGrid.empty.rectangle(.05f, .05f, .2f, .1f).encode())

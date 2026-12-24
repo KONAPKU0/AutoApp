@@ -625,7 +625,10 @@ class Player(
         if (trace.size >= 160) trace.removeFirst()
         trace.addLast("${System.currentTimeMillis()}\t$round\t$index\t${step.kind}\t${step.name.lineSequence().first().take(60)}")
         onProgress(round, index, step.name)
-        waitWhileRunning(step.delayMs)
+        waitWhileRunning(step.delayMs) { remaining ->
+            onProgress(round,index,"${step.name} · 操作前等待，还剩 ${(remaining+999)/1000} 秒")
+        }
+        if (step.delayMs >= 5_000) onProgress(round,index,step.name)
         when (step.kind) {
             Kind.STOP -> throw Finished("脚本已结束")
             Kind.LOOP -> if (step.demonstratedWidth == 0) repeat(step.count) {
@@ -964,6 +967,7 @@ class Player(
         val calibration = if (collectIcon && step.imageGroup == null) IconCalibration(script, step, store, vision) else null
         var absent = false
         var sawTarget = false
+        val checks = ObservationProgress(SystemClock.uptimeMillis())
         while (SystemClock.uptimeMillis() < window.deadline) {
             checkRunning()
             absent = false
@@ -974,6 +978,7 @@ class Player(
                 checkRunning()
                 val loading = labels.loading()
                 window.observe(SystemClock.uptimeMillis(),loading)?.let(progress)
+                checks.observed(SystemClock.uptimeMillis(),loading,sawTarget,false)?.let(progress)
                 val matched by lazy(LazyThreadSafetyMode.NONE) {
                     if (repair == null) matcher.find(observation(step), bitmap, labels)
                     else repair.find(matcher, bitmap, labels, store, vision)
@@ -1009,7 +1014,9 @@ class Player(
                         }
                     }
                     val chosen = repair?.revised ?: repaired ?: step
-                    val imageHit = candidate?.positive == true && matcher.evidence?.text?.isEmpty() == true
+                    // Checking the result below resets matcher.evidence.
+                    val firstEvidence = matcher.evidence
+                    val imageHit = candidate?.positive == true && firstEvidence?.text?.isEmpty() == true
                     if (candidate != null) sawTarget = true
                     absent = !sawTarget && !loading
                     val hit = if (stableObservation?.observe(candidate?.positive, candidate?.page) == false) null else candidate
@@ -1050,15 +1057,24 @@ class Player(
                                 // A moving background is expected. Re-match the actual foreground, with
                                 // the original anchor and the same policy checks, in a new capture.
                                 val live = freshLabels
-                                val unchanged = !live.loading() && identifyPopup(live) == null &&
-                                    live.none { Safety.approval(it.text) } &&
-                                    matcher.find(chosen, fresh, live) == hit && matcher.evidence?.text?.isEmpty() == true &&
-                                    (result == null || !matcher.arrived(result, fresh, live, beforeTap = true))
-                                val safe = unchanged && safeIconPage(live, hit.x, hit.y) &&
-                                    safeIconPage(labels, hit.x, hit.y) &&
-                                    (repaired == null || calibration?.confirms(fresh, hit, repaired.enhance) == true)
-                                if (safe && collectIcon) sample = lastFrame
-                                unchanged && (repaired == null || safe) && (masked || matcher.sameTarget(bitmap, fresh, hit))
+                                val nextHit = if (!live.loading() && identifyPopup(live) == null &&
+                                    live.none { Safety.approval(it.text) }) matcher.find(chosen, fresh, live) else null
+                                val secondEvidence = matcher.evidence
+                                if (nextHit == null || secondEvidence?.text?.isEmpty() != true ||
+                                    (result != null && matcher.arrived(result, fresh, live, beforeTap = true))) false
+                                else if (nextHit != hit) {
+                                    // Only the recorded point in a small, unmodified image target.
+                                    // This frame never trains a mask or authorizes a second tap.
+                                    collectIcon && !masked && repaired == null &&
+                                        step.sameMovingIcon(hit,nextHit,firstEvidence,secondEvidence) &&
+                                        motionAllowed(labels,hit) && motionAllowed(live,hit) &&
+                                        matcher.samePage(bitmap,fresh,hit) && matcher.sameLabels(labels,live)
+                                } else {
+                                    val safe = safeIconPage(live, hit.x, hit.y) && safeIconPage(labels, hit.x, hit.y) &&
+                                        (repaired == null || calibration?.confirms(fresh, hit, repaired.enhance) == true)
+                                    if (safe && collectIcon) sample = lastFrame
+                                    (repaired == null || safe) && (masked || matcher.sameTarget(bitmap, fresh, hit))
+                                }
                             } else if (hit.approval || step.modeChange()) {
                                 val live = freshLabels
                                 !live.loading() && matcher.sameTarget(bitmap, fresh, hit) &&
@@ -1121,6 +1137,7 @@ class Player(
     ) {
         val watch = sent.watch
         val cadence = ObservationPace(window.typical)
+        val checks = ObservationProgress(SystemClock.uptimeMillis())
         var loadingUntil = 0L
         progress("等待点击结果")
         while (SystemClock.uptimeMillis() < window.deadline) {
@@ -1132,6 +1149,7 @@ class Player(
                 checkRunning()
                 val loading = labels.loading()
                 window.observe(SystemClock.uptimeMillis(),loading)?.let(progress)
+                checks.observed(SystemClock.uptimeMillis(),loading,false,true)?.let(progress)
                 val reached by lazy(LazyThreadSafetyMode.NONE) {
                     if (step.modeChange()) matcher.find(step,bitmap,labels)?.positive == false
                     else matcher.arrived(result, bitmap, labels)
@@ -1298,10 +1316,15 @@ class Player(
         }
     }
 
-    private suspend fun waitWhileRunning(ms: Long) {
+    private suspend fun waitWhileRunning(ms: Long, report: ((Long) -> Unit)? = null) {
         var left = ms
+        var nextReport = ms
         while (left > 0) {
             awaitRunning()
+            if (ms >= 5_000 && left <= nextReport) {
+                report?.invoke(left)
+                nextReport = left - 5_000
+            }
             val part = minOf(left, 60)
             delay(part)
             left -= part

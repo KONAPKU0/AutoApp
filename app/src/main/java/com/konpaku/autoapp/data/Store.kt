@@ -26,7 +26,7 @@ class Store(internal val root: File) {
     internal fun iconDirectory(script: Script) = File(dir(script.id), "icon-cache")
 
     internal fun writeIcon(script: Script, name: String, bytes: ByteArray) {
-        require(name.matches(Regex("[a-f0-9]{32}(-[01]\\.jpg|\\.json)")))
+        require(name.matches(Regex("[a-f0-9]{32}(-[0-2]\\.jpg|\\.json)")))
         write(File(iconDirectory(script), name), bytes)
     }
 

@@ -109,6 +109,49 @@ class IconPlaybackTest {
         } finally { listOf(source,a,b,end,icon,result).forEach { it.recycle() } }
     }
 
+    @Test fun sameIconAlternatingBetweenTwoHeightsGetsOneTapAndNoCalibration() = fixture(0) { demo, source ->
+        val icon = step.copy(region = Region(80,88,200,198))
+        val original = scene(Color.BLACK)
+        val shifted = scene(Color.BLACK)
+        try {
+            val canvas = Canvas(shifted)
+            canvas.drawRect(72f,90f,202f,198f,Paint().apply { color = Color.BLACK })
+            canvas.drawBitmap(original,Rect(96,110,184,178),Rect(96,113,184,181),null)
+            val device = Device(listOf(original.png(),shifted.png()),demo.destination)
+            val moving = source.copy(steps = listOf(icon))
+            val player = Player(device,vision,store,onPause = { error(it) },adaptIcons = true)
+            assertEquals("已完成 1 轮",player.play(moving))
+            assertEquals(listOf(icon.x to icon.y),device.touches)
+            assertTrue(store.iconSamples(moving,icon).isEmpty())
+        } finally { original.recycle(); shifted.recycle() }
+    }
+
+    @Test fun movingIconNeverAcceptsWeakAmbiguousDistantOrConsequentialMatches() {
+        val target = step.copy(region = Region(80,88,200,198))
+        val a = Hit(151,137)
+        val b = Hit(151,141)
+        val first = Label("",Rect(96,110,184,178),.97f,.5f)
+        val next = Label("",Rect(96,114,184,182),.98f,.5f)
+        assertTrue(target.sameMovingIcon(a,b,first,next))
+        assertFalse(target.sameMovingIcon(a,b,first,next.copy(score=.93f)))
+        assertFalse(target.sameMovingIcon(a,b,first.copy(secondScore=.96f),next))
+        assertFalse(target.sameMovingIcon(a,b,first,next.copy(secondScore=.94f)))
+        assertFalse(target.sameMovingIcon(a,b.copy(y=155),first,next))
+        assertFalse(target.sameMovingIcon(a,b.copy(approval=true),first,next))
+        assertFalse(target.sameMovingIcon(a,b.copy(positive=false),first,next))
+        assertFalse(target.copy(name="领取奖励").sameMovingIcon(a,b,first,next))
+        assertFalse(target.copy(name="確認").sameMovingIcon(a,b,first,next))
+        assertFalse(target.copy(text="任务",allowRetry=true).sameMovingIcon(a,b,first,next))
+        assertFalse(target.copy(lostJump=true).sameMovingIcon(a,b,first,next))
+        assertFalse(target.copy(outcome=null).sameMovingIcon(a,b,first,next))
+        assertFalse(target.copy(threshold=.99f).sameMovingIcon(a,b,first,next))
+        assertFalse(step.sameMovingIcon(a,b,first,next)) // Unrestricted search area.
+        assertFalse(motionAllowed(listOf(Label("消耗",Rect(77,124,90,154),.99f)),a))
+        assertFalse(motionAllowed(listOf(Label("確認購買",Rect(322,10,431,60),.99f)),a))
+        assertFalse(motionAllowed(listOf(Label("領取",Rect(135,124,166,154),.99f)),a))
+        assertTrue(motionAllowed(listOf(Label("消耗",Rect(322,10,431,60),.99f)),a))
+    }
+
     @Test fun historyFitsOneFrameAndChecksIndependentSuccessWithoutInput() = fixture(0) { device, actual ->
         store.rememberIcon(actual,step,device.frames.first(),null)
         assertNull(checkIconHistory(actual,step,store,vision)?.suggestion)

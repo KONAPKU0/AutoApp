@@ -212,7 +212,7 @@ class Vision(context: Context) : AutoCloseable {
 
     /** Search only where the full template fits in the requested region. */
     @Synchronized
-    fun match(bitmap: Bitmap, template: Bitmap, roi: Rect? = null): Label? {
+    fun match(bitmap: Bitmap, template: Bitmap, roi: Rect? = null, checkRivals: Boolean = false): Label? {
         val bounds = Rect(0, 0, bitmap.width, bitmap.height)
         if (roi != null && !bounds.intersect(roi)) return null
         val w = template.width
@@ -231,9 +231,23 @@ class Vision(context: Context) : AutoCloseable {
                 else Bitmap.createBitmap(bitmap,bounds.left,bounds.top,bounds.width(),bounds.height())
             try {
                 withImage(tile) { area ->
+                    var rival = -1f
                     val peak = Mat().scoped { result ->
                         Imgproc.matchTemplate(area, ref, result, Imgproc.TM_CCOEFF_NORMED)
-                        Core.minMaxLoc(result)
+                        val best = Core.minMaxLoc(result)
+                        // Only the local peak belongs to the same icon. Preserve the strongest
+                        // competing location for the two-frame motion check, before color penalties.
+                        if (checkRivals && best.maxVal.isFinite()) {
+                            val x = best.maxLoc.x.toInt()
+                            val y = best.maxLoc.y.toInt()
+                            val radius = minOf(8, minOf(w,h)/6)
+                            result.submat(maxOf(0,y-radius),minOf(result.rows(),y+radius+1),
+                                maxOf(0,x-radius),minOf(result.cols(),x+radius+1)).scoped {
+                                it.setTo(org.opencv.core.Scalar(-1.0))
+                            }
+                            rival = Core.minMaxLoc(result).maxVal.toFloat()
+                        }
+                        best
                     }
                     if (!peak.maxVal.isFinite()) return null
                     val x = peak.maxLoc.x.toInt()
@@ -244,7 +258,7 @@ class Vision(context: Context) : AutoCloseable {
                     }
                     val score = (peak.maxVal - colorError).toFloat().coerceIn(0f, 1f)
                     val rect = Rect(x,y,x+w,y+h).apply { offset(bounds.left,bounds.top) }
-                    Label("",rect,score)
+                    Label("",rect,score,rival)
                 }
             } finally {
                 if (tile !== bitmap) tile.recycle()

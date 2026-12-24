@@ -10,13 +10,13 @@ import kotlin.math.abs
 internal data class IconHistory(val message: String, val suggestion: Enhancement? = null)
 
 internal fun improvesHistory(old: List<Float>, fresh: List<Float>, negatives: List<Float>, threshold: Float): Boolean =
-    old.size == 3 && fresh.size == old.size && old.all { it.isFinite() } &&
+    old.size in 3..4 && fresh.size == old.size && old.all { it.isFinite() } &&
         fresh.all { it.isFinite() && it >= maxOf(.92f,threshold) } &&
         fresh.indices.all { fresh[it] >= old[it] - .01f } &&
         fresh.min() >= old.min() + .015f &&
         negatives.all { it.isFinite() && it < threshold - .04f }
 
-/** Fit on the older verified success only. The newest success is a holdout.
+/** Fit on older verified successes only. The newest success is a holdout.
  * Never use a failed tap as proof that the icon was absent. */
 internal fun checkIconHistory(script: Script, step: Step, store: Store, vision: Vision): IconHistory? {
     if (!step.canCollectIcon()) return null
@@ -35,19 +35,19 @@ internal fun checkIconHistory(script: Script, step: Step, store: Store, vision: 
             template.width != box.right-box.left || template.height != box.bottom-box.top) return reject()
         val original = vision.match(source,template,roi) ?: return reject()
         if (original.score < .96f || original.box.left != box.left || original.box.top != box.top) return reject()
-        val older = load(files.last().path)
+        val older = files.drop(1).map { load(it.path) }
         val newer = load(files.first().path)
-        if (!sameIconPage(source,older,box) || !sameIconPage(source,newer,box)) return reject()
-        val profile = vision.optimizeIcon(source,box,listOf(older),region,step.enhance,maxOf(.92f,step.threshold))
+        if (older.any { !sameIconPage(source,it,box) || it.sameAs(newer) } || !sameIconPage(source,newer,box)) return reject()
+        val profile = vision.optimizeIcon(source,box,older,region,step.enhance,maxOf(.92f,step.threshold))
             ?: return reject()
-        if (profile.scores.size != 2 || profile.settings == step.enhance || !profile.unique) return reject()
+        if (profile.scores.size != older.size+1 || profile.settings == step.enhance || !profile.unique) return reject()
         val mask = MaskGrid.decode(profile.settings.mask)
         val old = mutableListOf<Float>()
         val scores = mutableListOf<Float>()
         val hits = mutableListOf<Rect>()
         val matcher = FrameMatcher(script,store,vision)
         val trial = step.copy(enhance = profile.settings)
-        for (frame in listOf(source,older,newer)) {
+        for (frame in listOf(source) + older + newer) {
             val hit = matcher.find(trial,frame,emptyList())?.takeIf { it.positive } ?: return reject()
             val evidence = matcher.evidence ?: return reject()
             val dx = hit.x-step.x
@@ -63,14 +63,14 @@ internal fun checkIconHistory(script: Script, step: Step, store: Store, vision: 
                     abs(prior.box.top-evidence.box.top)>2)) return reject()
             old.add(prior?.score ?: 0f)
         }
-        if (!movingBackground(older,newer,hits[1],hits[2],mask)) return reject()
+        if (older.indices.none { movingBackground(older[it],newer,hits[it+1],hits.last(),mask) }) return reject()
         val negatives = step.imageGroup?.negative.orEmpty().map { file ->
             val negative = load(store.file(script,file).path)
             if (negative.width != template.width || negative.height != template.height) return reject()
             vision.matchEnhanced(negative,template,null,profile.settings,step.threshold)?.score ?: return reject()
         }
         if (!improvesHistory(old,scores,negatives,step.threshold)) return reject()
-        return IconHistory("原图和两次成功记录均命中，最新一次独立验证 · 反例 ${negatives.size} 张\n" +
+        return IconHistory("原图与 ${files.size} 张不同背景样本均命中，最新一次独立验证 · 反例 ${negatives.size} 张\n" +
             "最低匹配分 ${(old.min()*100).toInt()}% → ${(scores.min()*100).toInt()}% · 保存步骤后生效",profile.settings)
     } finally { loaded.forEach { it.recycle() } }
 }

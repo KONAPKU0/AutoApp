@@ -30,7 +30,7 @@ internal fun Store.iconSamples(script: Script, step: Step): List<File> {
     val dir = iconDirectory(script)
     if (step.image.isEmpty() || !dir.isDirectory) return emptyList()
     val key = iconKey(script, step)
-    return (0..1).map { File(dir, "$key-$it.jpg") }.filter { it.isFile && it.length() in 1..MAX_BYTES }
+    return (0..2).map { File(dir, "$key-$it.jpg") }.filter { it.isFile && it.length() in 1..MAX_BYTES }
         .sortedByDescending { it.lastModified() }
 }
 
@@ -43,13 +43,54 @@ internal fun Store.recalledIcon(script: Script, step: Step): Enhancement? {
         .getOrNull()?.takeIf { it.weighted && !it.autoMaskDisabled }
 }
 
-/** Only called after a stable postcondition. Rotate two observations, with a separate per-script cap. */
+/** Always keep the newest observation for validation. Cover distinct backgrounds in older slots. */
+internal fun representativeIcons(samples: List<IntArray>): List<Int> {
+    if (samples.isEmpty()) return emptyList()
+    val keep = mutableListOf(0)
+    fun distance(i:Int,j:Int):Int {
+        val a=samples[i]
+        val b=samples[j]
+        if (a.size != b.size || a.isEmpty()) return 0
+        return a.indices.sumOf { kotlin.math.abs(a[it]-b[it]) } / a.size
+    }
+    while (keep.size < 3) {
+        fun nearest(index:Int) = keep.minOf { distance(index,it) }
+        val best = samples.indices.maxByOrNull(::nearest) ?: break
+        if (nearest(best) < 5) break
+        keep += best
+    }
+    return keep
+}
+
+private fun signature(bytes: ByteArray, box: Region): IntArray? {
+    val bitmap = android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.size) ?: return null
+    return try {
+        if (box.left < 0 || box.top < 0 || box.right > bitmap.width || box.bottom > bitmap.height) return null
+        val grid = IntArray(12*12*3)
+        for (i in 0 until 144) {
+            val rgb = bitmap.getPixel(box.left + (box.right-box.left)*(i%12*2+1)/24,
+                box.top + (box.bottom-box.top)*(i/12*2+1)/24)
+            for (c in 0..2) grid[i*3+c] = (rgb ushr (8*c)) and 255
+        }
+        grid
+    } finally { bitmap.recycle() }
+}
+
 internal fun Store.rememberIcon(script: Script, step: Step, sample: ByteArray, learned: Enhancement?) {
     if (sample.isEmpty() || sample.size > MAX_BYTES || step.image.isBlank() || step.enhance.autoMaskDisabled) return
     val folder = iconDirectory(script)
     val key = iconKey(script, step)
-    val target = (0..1).map { "$key-$it.jpg" }.minBy { File(folder, it).lastModified() }
-    writeIcon(script, target, sample)
+    val existing = iconSamples(script,step)
+    val keep = runCatching {
+        val box = requireNotNull(step.templateBox)
+        val signatures = (listOf(sample) + existing.map { it.readBytes() }).map { requireNotNull(signature(it,box)) }
+        representativeIcons(signatures).drop(1).map { existing[it-1] }
+    }.getOrElse { existing.take(1) }
+    val target = (0..2).map { File(folder,"$key-$it.jpg") }.first { it !in keep }
+    writeIcon(script, target.name, sample)
+    val last = keep.maxOfOrNull { it.lastModified() } ?: 0L
+    if (target.lastModified() <= last) target.setLastModified(last+1)
+    existing.filter { it != target && it !in keep }.forEach { it.delete() }
     if (learned != null && learned.weighted && !learned.autoMaskDisabled) {
         writeIcon(script, "$key.json", codec.encodeToString(learned).toByteArray())
     }

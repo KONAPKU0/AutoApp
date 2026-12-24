@@ -200,7 +200,7 @@ internal class FrameMatcher(
 
     private fun matchImage(image: String, threshold: Float, bitmap: Bitmap, region: Rect?,
                            enhance: Enhancement = Enhancement(), group: ImageGroup? = null,
-                           labels: List<Label> = emptyList()): Rect? {
+                           labels: List<Label> = emptyList(), checkRivals: Boolean = false): Rect? {
         fun accepted(hit: Label, ref: Bitmap? = null): Boolean {
             if (hit.score < threshold) return false
             if (!vision.useEmbedding || !inspectModel && (group?.negative.isNullOrEmpty() && hit.score >= .94f))
@@ -220,7 +220,8 @@ internal class FrameMatcher(
         val template = loadImage(image)
         return try {
             val best = if (enhance.imageActive)
-                vision.matchEnhanced(bitmap, template, region, enhance, threshold) else vision.match(bitmap, template, region)
+                vision.matchEnhanced(bitmap, template, region, enhance, threshold)
+            else vision.match(bitmap, template, region, checkRivals)
             testedImage = best
             best?.takeIf { accepted(it,template) }?.also { evidence = it }?.box
         } finally {
@@ -261,7 +262,8 @@ internal class FrameMatcher(
         if (image.isBlank()) return null
         val box = matchImage(image, step.threshold, bitmap, region,
             if (image == step.image) step.enhance else Enhancement(),
-            if (image == step.image) step.imageGroup else null, labels) ?: return null
+            if (image == step.image) step.imageGroup else null, labels,
+            checkRivals = step.kind == Kind.TAP_IMAGE && image == step.image && step.localIcon()) ?: return null
         if (step.kind.isTap() && step.templateBox != null && image == step.image) return relativeHit(step, box)
         // A crop at the border is clamped, so its centre need not be the original press point.
         if (step.before.isNotBlank() && step.events.isNotEmpty() && step.image == image) {
