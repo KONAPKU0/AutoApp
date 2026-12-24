@@ -14,6 +14,8 @@ import com.konpaku.autoapp.engine.DebugPoint
 import com.konpaku.autoapp.engine.RepairSession
 import com.konpaku.autoapp.engine.TemplateCorrection
 import com.konpaku.autoapp.engine.InsertionPoint
+import com.konpaku.autoapp.engine.LiveNotice
+import com.konpaku.autoapp.engine.LiveNoticeLearning
 import com.konpaku.autoapp.engine.ProgressJournal
 import com.konpaku.autoapp.engine.VerifiedProgress
 import com.konpaku.autoapp.engine.prepare
@@ -608,7 +610,7 @@ class AutoApp : Application() {
         idle.dismiss()
         steps = 0
         paused = false
-        status = if (inserting) "补录中，回到原目标后结束" else "正在录制"
+        status = if (inserting) "补录后请回到原目标。示范关窗时只点一次关闭" else "正在录制"
         lateinit var current: Recorder
         current = Recorder(g,remote,store) { problem ->
             ui.launch {
@@ -669,7 +671,9 @@ class AutoApp : Application() {
         }
     }
 
-    internal fun finishSupplement(optional: Boolean, saveOnly: Boolean = false) {
+    internal fun finishSupplement(
+        optional: Boolean, saveOnly: Boolean = false, asNotice: ((LiveNotice) -> Unit)? = null,
+    ) {
         val point = supplement ?: return
         val r = recorder ?: return
         val p = player ?: return
@@ -690,6 +694,20 @@ class AutoApp : Application() {
             try {
                 withContext(input) { /* Wait for touch release. */ }
                 val raw = r.finish("现场补录 · ${source.name.take(40)}")
+                if (asNotice != null) {
+                    val draft = withContext(Dispatchers.IO) {
+                        try {
+                            // Read the original gesture even if an advisor supplied an OCR candidate.
+                            check(current() && raw.steps.size == 1) { "仅支持单次关闭示范" }
+                            LiveNoticeLearning(point,store,vision).inspect(store.raw(raw) ?: raw,remote)
+                        } finally {
+                            if (raw.id != source.id) store.delete(raw)
+                        }
+                    }
+                    check(current()) { "暂停位置已变化，未保存规则" }
+                    asNotice(draft)
+                    return@task
+                }
                 if (raw.steps.isEmpty()) {
                     status = "未录到操作，原任务仍暂停"
                     return@task
@@ -726,6 +744,32 @@ class AutoApp : Application() {
                 service?.update()
             }
             togglePause()
+        }
+    }
+
+    internal fun confirmNotice(demo: LiveNotice, onSaved: () -> Unit) {
+        val point = demo.point
+        val remote = link.device ?: return
+        val display = displayId
+        val p = player ?: return
+        fun current() = paused && !cancelBatch && !switching && p === player && point === p.insertionPoint &&
+            inProgress === point.script && display > 0 && displayId == display && remote === link.device
+        if (canInsert !== point || !current()) return
+        task("再次核对返回页面") {
+            savingDebugEdit = true
+            try {
+                cancelTouch()
+                withContext(input) { /* Wait for all manual touches to finish. */ }
+                withContext(Dispatchers.IO) {
+                    verifyNext(point.script,point.index,remote,store,vision,previous=demo.sample.action.outcome)
+                }
+                check(current()) { "暂停位置已变化，未保存规则" }
+                withContext(Dispatchers.IO) { demo.save(store) }
+                refresh()
+                onSaved()
+                status = "已记住公告 · 原任务仍暂停，点继续恢复执行"
+                notice = "已记住「${demo.sample.title}」，下次启动脚本生效。可在「主页与弹窗」停用或移除。"
+            } finally { savingDebugEdit = false }
         }
     }
 

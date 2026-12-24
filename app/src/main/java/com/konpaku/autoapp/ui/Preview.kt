@@ -6,6 +6,7 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -117,17 +118,31 @@ private fun PreviewControls(host: AutoApp, onRotate:(Boolean)->Unit) {
             }, keepRepair=keepEdit,onKeepRepair={keepEdit=it})
     }
     var finish by remember(host.inserting) { mutableStateOf(false) }
+    var demonstration by remember(host.player) { mutableStateOf<com.konpaku.autoapp.engine.LiveNotice?>(null) }
+    demonstration?.let { demo ->
+        if (paused && host.player?.insertionPoint === demo.point && host.inProgress === demo.point.script) {
+            LiveNoticeDialog(host,demo) { demonstration = null }
+        } else LaunchedEffect(demo) { demonstration = null }
+    }
     if (finish && host.inserting) {
         var optional by remember { mutableStateOf(true) }
         AlertDialog(
             onDismissRequest = { finish = false },
             title = { Text("把补录插入暂停步骤之前？") },
             text = {
-                Column {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
                     Text("请先回到原步骤的目标画面。合并后本轮不会重放刚才的操作，后续轮次会使用新步骤。核对失败时补录独立保存。")
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(optional, onCheckedChange = { optional = it })
                         Text("以后等 3 秒仍未出现首个目标，就跳过这段补录")
+                    }
+                    if (host.steps == 1) {
+                        HorizontalDivider()
+                        Text("只关闭了一次临时公告？可单独核对这次示范。不会插入原脚本，也不会自动继续。",style=MaterialTheme.typography.bodySmall)
+                        OutlinedButton(onClick = {
+                            finish = false
+                            host.finishSupplement(false,asNotice={ demonstration = it })
+                        }) { Text("识别为关窗示范") }
                     }
                 }
             },
@@ -189,7 +204,7 @@ private fun PreviewControls(host: AutoApp, onRotate:(Boolean)->Unit) {
                     Control(if(paused) "继续" else "暂停", { host.togglePause(); expanded = !paused })
                     if (insertion != null) {
                         Control("修复",{ liveEdit=insertion })
-                        if (!insertion.nested) Control("补录",{ host.recordMissing(insertion); expanded=false })
+                        if (!insertion.nested) Control("补录 / 关窗",{ host.recordMissing(insertion); expanded=false })
                     }
                     if (host.inserting) Control("结束补录",{ finish = true },true)
                     else Control(if(recording) "结束录制" else "停止",host::stopAction,true)

@@ -18,7 +18,7 @@ import com.konpaku.autoapp.vision.LineCache
 import kotlin.math.abs
 
 internal data class Hit(val x: Int, val y: Int, val positive: Boolean = true, val approval: Boolean = false,
-                        val page: Int? = null)
+                        val page: Int? = null, val manualArrival:Boolean=false)
 internal class ManualScreen(val maintenance: Boolean = false, update: Boolean = false) :
     IllegalStateException(when {
         maintenance -> "游戏维护中"

@@ -23,9 +23,13 @@ internal fun RunPathPanel(host:AutoApp, script:Script, record:TaskRecord?=null) 
         if (!show) return
     }
     val loaded by produceState<Pair<RunPath,String>?>(null,script,record,show) {
+        value=null
         value=withContext(Dispatchers.IO) {
             val path=host.store.runPath(script,record)
-            val number=record?.step ?: path.entries.lastOrNull { it.type=="ISSUE" }?.step
+            val incident=path.entries.lastOrNull { it.type=="ISSUE" }
+            val stamp=record?.startedAt ?: incident?.time ?: 0L
+            val unchanged=host.store.file(script,"script.json").lastModified() in 1L..stamp
+            val number=(record?.step ?: incident?.step)?.takeIf { unchanged }
             val diagnosis=number?.let { script.steps.getOrNull(it-1) }?.let {
                 path.diagnosis(Stability(host.store,script,0).track(it))
             }.orEmpty()

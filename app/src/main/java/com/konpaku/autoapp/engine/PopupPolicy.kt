@@ -83,6 +83,18 @@ internal fun popupWords(labels: List<Label>): List<Pair<String,Float>> {
     return words
 }
 
+private val decisionPrompt = Regex(
+    "选择|選擇|選択|是否|取消|同意|拒绝|拒絕|不同意|确认|確認|确定|確定|退出|更换|切换|切換|承認|はい|いいえ|キャンセル|" +
+        "choose|select|accept|agree|decline|cancel|confirm|^yes$|^no$|^ok$|^retry$|重试|重試|再試行"
+)
+
+internal fun passiveNotice(words: List<String>): Boolean {
+    fun risky(value: String) = consequential.containsMatchIn(value) || decisionPrompt.containsMatchIn(value) ||
+        networkIssue.containsMatchIn(value)
+    val lines = words.map(::normalized)
+    return lines.none(::risky) && !risky(lines.joinToString(""))
+}
+
 /** The selector only identifies a registered prompt. It never manufactures an action. */
 internal fun selectPopup(rules: List<PopupRule>, words: List<Pair<String,Float>>): PopupRule? {
     val text = words.map { it.first }
@@ -96,8 +108,8 @@ internal fun selectPopup(rules: List<PopupRule>, words: List<Pair<String,Float>>
     check(rule.kind != PopupKind.MANUAL) { "已按规则暂停 · ${rule.title}" }
     val title = words.singleOrNull { matchesText(it.first,rule.title) }
     check(title != null && title.second >= .86f) { "弹窗标题重复或识别不清，请手动处理" }
-    if (rule.learnedFrom.isNotEmpty()) check(text.none { consequential.containsMatchIn(normalized(it)) }) {
-        "公告可能包含奖励或兑换，请手动核对"
+    if (rule.learnedFrom.isNotEmpty()) check(passiveNotice(text)) {
+        "公告可能包含选择或奖励操作，请手动核对"
     }
     check(!network || rule.kind == PopupKind.NETWORK) { "网络错误只允许使用单独登记的重试规则" }
     check(!Safety.screenWarning(text) && text.none { Safety.approval(it) || Safety.blocked(it) }) {

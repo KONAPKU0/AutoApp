@@ -81,6 +81,47 @@ class PageLearningDeviceTest {
         } finally { first.recycle(); second.recycle() }
     }
 
+    @Test fun pausedDemonstrationRequiresIndependentReturnEvidenceAndExplicitSave() {
+        val home = frame()
+        val opened = frame(true)
+        val tap = Step("点击",Kind.TAP,390,60,before="before-0.jpg")
+        val target = Step("Tasks",Kind.TAP_TEXT,78,60,text="Tasks",before="tasks.jpg",region=Region(24,20,140,100))
+        val source = Script(game,"Paused",listOf(target))
+        val recorded = listOf(Label("Tasks",Rect(42,40,114,80),.99f))
+        val title = Label("公告",Rect(175,45,247,72),.99f)
+        val point = requireNotNull(InsertionPoint.at(source,target,0,1,false))
+        val learner = LiveNoticeLearning(point,store,app.vision)
+        try {
+            val bg = home.cropPng(full)
+            store.snapshot(source,target.before,bg)
+            store.save(source)
+            fun analyze(lines: List<Label>, after: List<Label> = recorded, press: Step = tap) =
+                learner.evaluate(press,opened,lines,home,recorded,home,after)
+            val lines = listOf(title)
+            assertTrue(runCatching { analyze(lines,emptyList()) }.isFailure)
+            assertTrue(runCatching { analyze(lines,press=tap.copy(x=330)) }.isFailure)
+            assertTrue(runCatching { analyze(lines+recorded) }.isFailure)
+            for (risk in listOf("選択","確認","购买","领取","Login")) {
+                assertTrue(risk,runCatching { analyze(lines+Label(risk,Rect(200,180,290,210),.99f)) }.isFailure)
+            }
+            val (sample,mark) = analyze(lines)
+            val demo = LiveNotice(point,sample,mark,opened.cropPng(full),bg,"temporary-recording")
+            assertTrue(mark.contains('×'))
+            assertTrue(store.assist(game).popups.isEmpty())
+            assertEquals(listOf(source),store.scripts())
+            val rule = demo.save(store)
+            assertEquals(rule,store.assist(game).forRoute(source.id).popups.single())
+            val helper = store.scripts().single { it.id == rule.scriptId }
+            rule.requireHelper(helper)
+            assertEquals(source,store.scripts().single { it.id == source.id })
+            val matcher = FrameMatcher(helper,store,app.vision)
+            assertEquals(Hit(390,60),matcher.find(helper.steps.single(),opened,lines))
+            assertNull(matcher.find(helper.steps.single(),opened,emptyList()))
+            assertTrue(runCatching { demo.save(store) }.isFailure)
+            assertEquals(2,store.scripts().size)
+        } finally { home.recycle(); opened.recycle() }
+    }
+
     @Test fun discoverOnlyWhenClosingAnActionableNoticeRestoresThePreviousPage() {
         val home = frame()
         val open = frame(true)

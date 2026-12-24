@@ -37,6 +37,10 @@ class OfflineSimulationDeviceTest {
         val hints = script.neighbours(positions,store,app.vision.retrieval)
         assertEquals(2,hints.size)
         assertTrue(hints.getValue(positions.first()).contains(positions.last().label(script)))
+        val repeated=script.copy(steps=List(5) { target } + second)
+        val addresses=repeated.simulationPositions()
+        val distinct=repeated.neighbours(addresses,store,app.vision.retrieval)
+        assertTrue(distinct.getValue(addresses.first()).contains(addresses.last().label(repeated)))
         assertTrue(script.neighbours(positions,store,null).isEmpty())
         assertFalse(store.file(script,"history.txt").exists())
     }

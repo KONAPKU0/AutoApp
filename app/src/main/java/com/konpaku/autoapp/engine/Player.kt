@@ -553,6 +553,11 @@ class Player(
     private fun guardPopupTap(labels: List<Label>, hit: Hit) {
         val rule = activePopup ?: return
         check(identifyPopup(labels) == rule && !labels.loading()) { "弹窗已变化，请人工核对" }
+        if (rule.learnedFrom.isNotEmpty()) {
+            val helper = requireNotNull(helpers[rule.scriptId])
+            check(noticeHeading(labels,helper.game)?.let { matchesText(it.text,rule.title) } == true &&
+                closeAreaClear(labels,hit.x,hit.y)) { "公告标题或关闭区域已变化，请手动核对" }
+        }
         val area = android.graphics.Rect(hit.x-48,hit.y-24,hit.x+48,hit.y+24)
         check(labels.none { android.graphics.Rect.intersects(area,it.box) && consequential.containsMatchIn(it.text) }) {
             "弹窗按钮涉及领取或兑换，请手动处理"
@@ -737,6 +742,8 @@ class Player(
                 }
                 if (!auxiliary) {
                     if (!hit.positive) {
+                        event("SKIP", if (hit.manualArrival)
+                            "已手动到达并核对，未再次点击" else "命中明确的跳过条件")
                         batchGuard.explicitCondition = true
                         journal?.invalidate()
                     }
@@ -853,7 +860,7 @@ class Player(
                         arrival.verifyLive(script, device, store, vision)
                         checkRunning()
                         progress("已核对手动到达的目标页")
-                        return Hit(0,0,positive=false)
+                        return Hit(0,0,positive=false,manualArrival=true)
                     }
                     val previous = sent
                     if (previous != null) {

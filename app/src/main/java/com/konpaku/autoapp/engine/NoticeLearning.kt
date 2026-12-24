@@ -19,7 +19,7 @@ private val noticeTitle = Regex(
 internal data class NoticeSample(val title: String, val action: Step, val crop: ByteArray)
 
 internal fun noticeHeading(lines: List<Label>, game: Game): Label? {
-    if (!safeLearningScreen(lines) || lines.any { consequential.containsMatchIn(normalized(it.text)) }) return null
+    if (!safeLearningScreen(lines) || !passiveNotice(lines.map { it.text })) return null
     return lines.singleOrNull { line ->
         val text = normalized(line.text)
         text.length in 2..40 && line.text.length <= 40 && '|' !in text && noticeTitle.containsMatchIn(text)
@@ -145,21 +145,37 @@ internal class NoticeLearning(private val script: Script, private val store: Sto
                 store.save(revised)
                 return@synchronized revised
             }
-            val owner = Script(game, "公告响应 · ${sample.title}", listOf(action))
-            val local = action.mapAssets { file ->
-                if (file == action.image) store.snapshot(owner,file,sample.crop)
-                else store.snapshot(owner,file,store.file(script,file).readBytes())
-                file
-            }
-            val helper = owner.copy(steps=listOf(local))
-            checkScript(helper,1,null)
-            val rule = PopupRule(sample.title,helper.id,stepsDigest=helper.popupDigest(),learnedFrom=script.id)
-            rule.requireHelper(helper)
-            val updated = cfg.copy(popups=cfg.popups + rule).also { it.validate() }
-            store.save(helper)
-            try { store.saveAssist(game,updated) }
-            catch (e: Exception) { store.delete(helper); throw e }
+            store.saveNotice(script,sample,script.id)
             script
         }
     }
+}
+
+/** A paused demonstration has its own recording ID. Its close tap is never inserted into the route. */
+internal fun Store.saveNotice(
+    script: Script, sample: NoticeSample, recordingId: String, frames: Map<String,ByteArray> = emptyMap(),
+) = synchronized(this) {
+    val cfg = assist(script.game)
+    check(scripts().singleOrNull { it.id == script.id } == script && cfg.returnId != script.id &&
+        cfg.popups.none { it.scriptId == script.id || matchesText(it.title,sample.title) }) {
+        "脚本已变化或已有同名规则，请在「主页与弹窗」核对"
+    }
+    val owner = Script(script.game, "公告响应 · ${sample.title}", listOf(sample.action))
+    checkScript(owner,1,null)
+    val rule = PopupRule(sample.title,owner.id,stepsDigest=owner.popupDigest(),learnedFrom=recordingId)
+    rule.requireHelper(owner)
+    val updated = cfg.copy(popups=cfg.popups + rule).also { it.validate() }
+    try {
+        sample.action.mapAssets { name ->
+            val data = if (name == sample.action.image) sample.crop else frames[name] ?: file(script,name).readBytes()
+            snapshot(owner,name,data)
+            name
+        }
+        save(owner)
+        saveAssist(script.game,updated)
+    } catch (e: Exception) {
+        runCatching { delete(owner) }
+        throw e
+    }
+    rule
 }

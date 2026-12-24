@@ -23,8 +23,18 @@ internal fun PopupEditor(
 ) {
     val old = cfg.popups.getOrNull(index)
     if (old != null && old.learnedFrom.isNotEmpty()) {
+        val action = scripts.find { it.id==old.scriptId }?.steps?.singleOrNull()
         AlertDialog(onDismissRequest = close, title = { Text("已记住「${old.title}」") },
-            text = { Text("仅在同游戏同规格的其他脚本中按标题、位置及关闭图案响应。每份脚本最多一次。移除规则后，响应脚本仍保留，可单独删除。") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                    Text("仅在同游戏同规格下按完整标题、位置及关闭图案响应。每份脚本最多一次。")
+                    if (action != null) {
+                        Text("关闭图案位置 · ${action.x}, ${action.y}")
+                        Text("返回标志 · " + action.outcome?.text.orEmpty().ifBlank { "图片模板" })
+                    }
+                    Text("可用列表开关停用。移除规则后，响应脚本仍保留，可单独删除。返回上一页后点「保存」生效。")
+                }
+            },
             confirmButton = { TextButton({ update(cfg.copy(popups = cfg.popups - old)) }) { Text("移除规则") } },
             dismissButton = { TextButton(close) { Text("返回") } })
         return

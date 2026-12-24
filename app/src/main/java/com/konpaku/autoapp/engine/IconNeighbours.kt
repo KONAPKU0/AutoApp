@@ -5,6 +5,7 @@ import com.konpaku.autoapp.data.*
 import com.konpaku.autoapp.vision.IconEmbedding
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlin.math.roundToInt
 
 /** Per-simulation index. Its scores are a review aid only. Never share vectors between games. */
 internal suspend fun Script.neighbours(positions:List<StepAddress>, store:Store,
@@ -40,9 +41,9 @@ internal suspend fun Script.neighbours(positions:List<StepAddress>, store:Store,
             if (score<.80f) null else name to score
         }.sortedByDescending { it.second }
         for (source in grouped.getValue(path)) {
-            val items=scores.asSequence().flatMap { (name,score) ->
-                grouped.getValue(name).asSequence().filter { it!=source }.map {
-                    it.label(this@neighbours)+" "+(score*100).toInt()+"%"
+            val items=scores.asSequence().mapNotNull { (name,score) ->
+                grouped.getValue(name).firstOrNull { it!=source }?.let {
+                    it.label(this@neighbours)+" "+(score*100).roundToInt()+"%"
                 }
             }.take(3).toList()
             if (items.isNotEmpty()) notes[source]="相似模板 · "+items.joinToString("、")+
