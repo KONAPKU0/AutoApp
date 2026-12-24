@@ -103,6 +103,8 @@ private fun FailureAnalysis(
     var error by remember { mutableStateOf("") }
     var offerRecording by remember { mutableStateOf(false) }
     val ready = !host.active && host.busy.isBlank() && !waiting
+    if (!report.sensitive && inspection.failure != null)
+        IncidentStrip(host,script,record,ready && !inspection.stale,close)
     if (inspection.stale) {
         Text("这次执行后脚本已修改。仅查看当时的现场，避免把建议用在其他步骤。", color = colors.error)
     }

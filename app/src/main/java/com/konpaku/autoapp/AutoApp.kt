@@ -74,6 +74,7 @@ class AutoApp : Application() {
     internal val homeScreen get() = if (simpleHome) "今日" else "游戏"
     var screen by mutableStateOf("游戏")
     var editing by mutableStateOf<Script?>(null)
+    internal var incidentEdit by mutableStateOf<Pair<Script,Int>?>(null)
     var busy by mutableStateOf("")
     var notice by mutableStateOf("")
     var status by mutableStateOf("")

@@ -71,6 +71,14 @@ fun Editor(host: AutoApp, script: Script) {
         dialog = "detail"
     }
     val pending = remember(script) { script.deferredReviews() }
+    LaunchedEffect(ready,script.id,host.incidentEdit) {
+        val request = host.incidentEdit ?: return@LaunchedEffect
+        if (ready) {
+            host.incidentEdit=null
+            if (request.first == script && request.second in script.steps.indices)
+                openAt(StepAddress(request.second),false)
+        }
+    }
     val selected = remember(batch) { batch?.toSet() }
     val queue = remember(pending, selected) { pending.filter { selected == null || it.index in selected } }
     val pendingIndices = remember(pending) { pending.mapTo(mutableSetOf()) { it.index } }

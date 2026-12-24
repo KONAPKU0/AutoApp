@@ -4,6 +4,10 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.SystemClock
 import com.konpaku.autoapp.data.Kind
+import com.konpaku.autoapp.data.IncidentPhase
+import com.konpaku.autoapp.data.IncidentTimeline
+import com.konpaku.autoapp.data.Region
+import com.konpaku.autoapp.ai.Suggestions
 import com.konpaku.autoapp.data.Outcome
 import com.konpaku.autoapp.data.Point
 import com.konpaku.autoapp.data.Script
@@ -182,6 +186,20 @@ class Player(
     }
     private fun observation(step: Step) = learned[step]?.let { step.copy(variants = it) } ?: step
     private var lastFrame: ByteArray? = null
+    private val timeline = IncidentTimeline()
+
+    private fun noteFrame(script:Script, labels:List<Label>, region:Region?, loading:Boolean, verifying:Boolean) {
+        if (auxiliary || !script.recovery.keepFailure || Suggestions.privateScreen(labels.map { it.text })) {
+            timeline.clear()
+            return
+        }
+        val phase=when {
+            loading -> IncidentPhase.LOADING
+            verifying -> IncidentPhase.VERIFY
+            else -> IncidentPhase.LOOKUP
+        }
+        timeline.observe(SystemClock.uptimeMillis(),currentStep,phase,region,lastFrame)
+    }
     private val lines = LineCache()
     private val trace = ArrayDeque<String>()
     private var budget: PlaybackBudget? = null
@@ -287,6 +305,7 @@ class Player(
                 assist = profile.forRoute(script.id)
                 batchGuard.reset()
                 trace.clear()
+                timeline.clear()
                 skippedByRule = false
                 skippedSteps = 0
                 matchedAnyTarget = false
@@ -355,6 +374,7 @@ class Player(
             inserted = null
             resumeBoundary = null
             revised.clear()
+            timeline.clear()
             lastFrame = null
             budget = null
             gate.end()
@@ -372,8 +392,13 @@ class Player(
         lastFailure = reason
         if (privateScreen) lastFrame = null
         failureImage = runCatching {
-            store.failure(script,currentStep,reason,lastFrame.takeIf { script.recovery.keepFailure })
+            val bytes=lastFrame.takeIf { script.recovery.keepFailure }
+            val strip=if (bytes == null || auxiliary) null else runCatching {
+                timeline.encode(SystemClock.uptimeMillis())
+            }.getOrNull()
+            store.failure(script,currentStep,reason,bytes,strip)
         }.getOrDefault("")
+        timeline.clear()
     }
 
     private suspend fun runScript(original: Script, initial: FrameMatcher, rounds: Int, flow: Boolean): Boolean {
@@ -978,6 +1003,7 @@ class Player(
                 checkRunning()
                 val loading = labels.loading()
                 window.observe(SystemClock.uptimeMillis(),loading)?.let(progress)
+                noteFrame(script,labels,step.region,loading,false)
                 checks.observed(SystemClock.uptimeMillis(),loading,sawTarget,false)?.let(progress)
                 val matched by lazy(LazyThreadSafetyMode.NONE) {
                     if (repair == null) matcher.find(observation(step), bitmap, labels)
@@ -1149,6 +1175,7 @@ class Player(
                 checkRunning()
                 val loading = labels.loading()
                 window.observe(SystemClock.uptimeMillis(),loading)?.let(progress)
+                noteFrame(script,labels,result.region,loading,true)
                 checks.observed(SystemClock.uptimeMillis(),loading,false,true)?.let(progress)
                 val reached by lazy(LazyThreadSafetyMode.NONE) {
                     if (step.modeChange()) matcher.find(step,bitmap,labels)?.positive == false
@@ -1263,6 +1290,7 @@ class Player(
                     first = false
                 }
                 check(device.touch(event.action, event.x, event.y, event.contact)) { "触控发送失败" }
+                if (!auxiliary && event.action == 0) timeline.sent(SystemClock.uptimeMillis(),currentStep,event.x,event.y)
             }
             complete = true
             return true

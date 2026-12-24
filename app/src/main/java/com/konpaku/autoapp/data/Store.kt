@@ -184,7 +184,8 @@ class Store(internal val root: File) {
         encode(file(profileAssets(game), "assist.json"), value)
     }
 
-    internal fun failure(script: Script, index: Int, detail: String, frame: ByteArray?): String {
+    @Synchronized
+    internal fun failure(script: Script, index: Int, detail: String, frame: ByteArray?, timeline:ByteArray?=null): String {
         val now = System.currentTimeMillis()
         val name = if (frame == null) "" else "failure-$now.jpg"
         if (frame != null) {
@@ -192,6 +193,11 @@ class Store(internal val root: File) {
             snapshot(script, "failure.jpg", frame)
             dir(script.id).listFiles().orEmpty().filter { it.name.matches(Regex("failure-[0-9]+[.]jpg")) }
                 .sortedByDescending { it.name }.drop(20).forEach { it.delete() }
+            runCatching {
+                val dest=file(script,"incidents").resolve("$name.bin")
+                if (timeline != null) write(dest,timeline) else dest.delete()
+                trimIncidents(script)
+            }
         } else file(script, "failure.jpg").delete()
         write(file(script, "failure-detail.txt"), "$now\t$index\t$name\t${detail.lineSequence().first().replace('\t',' ').take(200)}".toByteArray())
         return name

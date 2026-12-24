@@ -10,6 +10,9 @@ import android.view.Surface
 import androidx.test.platform.app.InstrumentationRegistry
 import com.konpaku.autoapp.AutoApp
 import com.konpaku.autoapp.data.Game
+import com.konpaku.autoapp.data.IncidentPhase
+import com.konpaku.autoapp.data.Reports
+import com.konpaku.autoapp.data.incidentFrames
 import com.konpaku.autoapp.data.Kind
 import com.konpaku.autoapp.data.Outcome
 import com.konpaku.autoapp.data.Region
@@ -323,6 +326,9 @@ class OutcomePlaybackTest {
             assertFalse(job.isCompleted)
             assertEquals(1, device.taps.size)
             assertTrue(store.file(claim, "failure.jpg").isFile)
+            val strip=store.incidentFrames(claim,requireNotNull(Reports.latest(store,claim)))
+            assertTrue(strip.any { it.mark.phase == IncidentPhase.VERIFY })
+            assertTrue(strip.any { it.mark.phase == IncidentPhase.DOWN && it.mark.x != null })
             showResult = true
             player.resume()
             assertEquals("已完成 1 轮", job.await())
