@@ -217,7 +217,9 @@ internal class LiveAdvisor(
         val reason = when {
             compact != null -> "识别到「$words」，可以仅匹配固定文字"
             settings.filtersActive && words.isNotEmpty() -> "局部增强读到「$words」"
-            image?.enhance?.mask?.isNotEmpty() == true -> "已提取图标前景，可使用自动蒙版"
+            image?.enhance?.weighted == true -> "已核对原触点、独立画面和相似图标，可采用建议区域"
+            uncertain && options.mask && request.earlier.isNotEmpty() && image==null ->
+                "多帧核对未通过，请重新框选图标或缩小查找范围"
             uncertain && options.captureHints && options.mask && request.earlier.size < 2 ->
                 "文字不清，同页样本不足。可录后补拍，或下次稍等再点。"
             uncertain -> "文字识别不清，可在录完后核对原图"
@@ -234,7 +236,7 @@ internal fun Vision.recordedIcon(
     game: Game, step: Step, frame: Bitmap, samples: List<Bitmap>, mask: Boolean,
     search: Region? = null, threshold: Float = .90f, requireProfile: Boolean = false,
 ): LiveChoice? {
-    val candidate = if (mask) bestIcon(frame, step.x, step.y, samples, threshold)
+    val candidate = if (mask) bestIcon(frame, step.x, step.y, samples, threshold,search)
         ?.takeIf { it.profile.unique } else null
     if (requireProfile && candidate == null) return null
     val box = candidate?.box ?: run {
@@ -255,9 +257,25 @@ internal fun Vision.recordedIcon(
         val result = matchEnhanced(frame, icon, bounds, settings) ?: return null
         if (!result.score.isFinite() || result.score < threshold || abs(result.box.left - box.left) > 3 ||
             abs(result.box.top - box.top) > 3) return null
+        if (mask && candidate==null) {
+            // The fixed fallback must not bypass a failed multi-frame check. Unfiltered
+            // matching with explicit runner-up detection is stricter than a self-match.
+            for (sample in listOf(frame)+samples.take(4)) {
+                if (sample.isRecycled || sample.width!=frame.width || sample.height!=frame.height) return null
+                val hit=match(sample,icon,bounds,checkRivals=true) ?: return null
+                val dx=hit.box.left-box.left
+                val dy=hit.box.top-box.top
+                if (!hit.score.isFinite() || !hit.secondScore.isFinite() || hit.score<maxOf(.90f,threshold) ||
+                    hit.score-hit.secondScore<=.055f || abs(dx)>6 || abs(dy)>6 ||
+                    !com.konpaku.autoapp.vision.preservedPress(frame,sample,step.x,step.y,dx,dy)) return null
+            }
+        }
         val out = ByteArrayOutputStream()
         if (!icon.compress(Bitmap.CompressFormat.PNG, 100, out)) return null
-        return LiveChoice(if (settings.mask.isBlank()) "改用图片" else "用遮罩图片",
+        val caption = if (candidate==null) "改用图片" else
+            (if (settings.mask.isBlank()) "加权图片" else "用遮罩图片")+
+                " · ${icon.width}×${icon.height} · ${candidate.profile.scores.size} 帧通过"
+        return LiveChoice(caption,
             area, settings, box = box, template = out.toByteArray())
     } finally { if (icon !== frame) icon.recycle() }
 }

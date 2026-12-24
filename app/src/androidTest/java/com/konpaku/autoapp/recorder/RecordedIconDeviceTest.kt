@@ -10,6 +10,7 @@ import com.konpaku.autoapp.ai.AssistOptions
 import com.konpaku.autoapp.data.*
 import com.konpaku.autoapp.engine.FrameMatcher
 import com.konpaku.autoapp.vision.Vision
+import com.konpaku.autoapp.vision.bestIcon
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.UUID
@@ -30,6 +31,36 @@ class RecordedIconDeviceTest {
     private val game = Game("demo.local", "Demo", 512, 288)
     private val tap = Step("按钮", x = 261, y = 142, before = "before-0.jpg", verifyResult = false)
     private val script = Script(game, "图标", listOf(tap))
+
+    @Test fun unseenRivalOrDisappearingTargetRejectsTheWholeChoice() {
+        fun render(color:Int):Bitmap {
+            val data=frame(color,100).jpeg
+            return requireNotNull(BitmapFactory.decodeByteArray(data,0,data.size,
+                BitmapFactory.Options().apply { inMutable=true }))
+        }
+        val source=render(Color.rgb(28,42,100))
+        val trained=render(Color.rgb(17,167,79))
+        val validation=render(Color.rgb(231,58,28))
+        val repeated=render(Color.rgb(231,58,28))
+        val blank=render(Color.rgb(231,58,28))
+        val area=Region(80,48,442,240)
+        try {
+            assertNull(vision.bestIcon(source,tap.x,tap.y,listOf(source,source),scope=area))
+            val valid=requireNotNull(vision.bestIcon(source,tap.x,tap.y,listOf(validation,trained),scope=area))
+            assertEquals(3,valid.profile.scores.size)
+            assertTrue(valid.profile.method.contains("独立验证"))
+            assertEquals(area,valid.search)
+            assertTrue(valid.profile.minLead>.055f)
+            val rival=Bitmap.createBitmap(validation,197,90,116,108)
+            try { Canvas(repeated).drawBitmap(rival,309f,90f,null) } finally { rival.recycle() }
+            Canvas(blank).drawRect(236f,124f,277f,165f,Paint().apply { color=Color.BLACK })
+            for (bad in listOf(repeated,blank)) {
+                val samples=listOf(bad,trained)
+                assertNull(vision.bestIcon(source,tap.x,tap.y,samples,scope=area))
+                assertNull(vision.recordedIcon(game,tap,source,samples,true,area))
+            }
+        } finally { listOf(source,trained,validation,repeated,blank).forEach { it.recycle() } }
+    }
 
     @After fun cleanup() {
         vision.close()
