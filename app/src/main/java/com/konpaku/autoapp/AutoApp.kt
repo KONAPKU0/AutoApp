@@ -209,7 +209,7 @@ class AutoApp : Application() {
         if (recorder == null) addRecordingAsLaunch = null
     }
     fun save(s: Script) { store.save(s); refresh(); editing = s }
-    fun saveEdit(s: Script,history: Int = 0, onSaved: (() -> Unit)? = null) {
+    fun saveEdit(s: Script,history: Int = 0, correction: Pair<Step,Step>? = null, onSaved: (() -> Unit)? = null) {
         if (active) return
         task("保存脚本") {
             val old = editing?.takeIf { it.id == s.id }
@@ -217,7 +217,11 @@ class AutoApp : Application() {
                 val expected = old?.let { if (history == -1) edits.undo(it) else edits.redo(it) }
                 check(expected == s) { "编辑历史已更新" }
             }
-            withContext(Dispatchers.IO) { store.save(s) }
+            withContext(Dispatchers.IO) {
+                store.save(s)
+                if (old!=null && history==0 && correction!=null && displayPrefs.getBoolean(REMEMBER_EDITS,true))
+                    runCatching { store.learnEdit(s,correction.first,correction.second) }
+            }
             if (old != null) edits.record(old,s,history)
             refresh()
             if (editing?.id == s.id) {

@@ -87,6 +87,7 @@ internal fun Settings(host:AutoApp,ask:()->Unit,portrait:Boolean,onPortrait:(Boo
         }
         Group("备份与素材") {
             BackupSettings(host)
+            CorrectionSettings(host)
         }
         Group("性能与电量") { PowerSettings(host) }
         Group("图片匹配") {

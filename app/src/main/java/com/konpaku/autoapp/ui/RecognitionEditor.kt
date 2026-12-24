@@ -108,6 +108,13 @@ internal fun RecognitionEditor(
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
             if (repair == null) {
                 val advice = remember(step) { host.assistant.adviceFor(step) }
+                CorrectionHints(host,script,step,
+                    editable=target==originalTarget && delay==step.delayMs.toString() && timeout==TimeoutDraft(step) && !saving) { proposed ->
+                    target=RecognitionRule.target(proposed)
+                    delay=proposed.delayMs.toString()
+                    timeout=TimeoutDraft(proposed)
+                    if (target!=originalTarget) retry=false
+                }
                 if (advice.isNotBlank()) Text("AI 提示 · $advice", style = MaterialTheme.typography.bodySmall)
                 ReidentifyButton(host, script, index, target, initiallyOpen = reidentify) {
                     target = it

@@ -39,6 +39,7 @@ class Store(internal val root: File) {
         return File(folder, name)
     }
 
+    internal fun writeCorrections(bytes: ByteArray) = write(File(root,"corrections-v1.json"),bytes)
     private fun write(destination: File, bytes: ByteArray) {
         val parent = destination.parentFile!!
         parent.mkdirs()

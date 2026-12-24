@@ -140,7 +140,7 @@ fun Editor(host: AutoApp, script: Script) {
     fun update(i: Int, step: Step) {
         val modified = script.steps.toMutableList().apply { this[i] = step }
         if (usedBy.isNotEmpty() && modified.none { it.enabled }) host.notice = "流程中的脚本至少启用一个步骤"
-        else host.saveEdit(script.replaceSibling(i, step))
+        else host.saveEdit(script.replaceSibling(i, step), correction=script.steps[i] to step)
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -437,7 +437,7 @@ fun Editor(host: AutoApp, script: Script) {
             val process: ((Step) -> Unit)? = if (!reviewing || simulating || current.reviewHint == null) null else { edited ->
                 val saved = address.replace(script, edited.copy(reviewHint = null))
                 dismiss()
-                host.saveEdit(saved) {
+                host.saveEdit(saved,correction=current to edited) {
                     if (follow != null && reviewing) openAt(follow, false)
                 }
             }
@@ -451,7 +451,7 @@ fun Editor(host: AutoApp, script: Script) {
                 EditAction(host, siblings, marker, slot, dismiss, remove, address.label(script),
                     dialog == "detail" && reidentify, process, follow != null) { updated ->
                     if (address.parent == null) update(row, updated)
-                    else host.saveEdit(address.replace(script, updated))
+                    else host.saveEdit(address.replace(script, updated), correction=current to updated)
                     dismiss()
                 }
             }
@@ -572,6 +572,7 @@ private fun EditAction(host: AutoApp, script: Script, originalMarker: Outcome?, 
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 StepImages(host, script, index, originalMarker) { _, _ -> }
+                if (step.kind == Kind.IF) CorrectionHints(host,script,step)
                 OutlinedTextField(name, { name = it.take(80) }, singleLine = true, label = { Text("步骤名称") })
                 NumberField("执行前延时 (ms)", delay) { delay = it }
                 if (step.kind == Kind.LOOP) {
