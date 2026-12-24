@@ -26,10 +26,26 @@ internal fun Step.canCollectIcon(): Boolean {
         group.negative.isNotEmpty() && copy(imageGroup = null).canCalibrateIcon()
 }
 
+private val attendanceIntro = Regex("^(累计|累計|连续|連續)登[录錄入陆陸](?=[0-9]{1,3}天)")
+
+/** An attendance caption elsewhere on an event banner is context, never a tap target.
+ * Retain any suffix (including payment, login or verification prompts) and check the
+ * unmodified page first. Does not change the filters for cloud requests or actions. */
+internal fun iconContext(raw:String):String {
+    val label=normalized(raw)
+    return when (label) {
+        "登录即领", "登錄即領", "登入即領" -> "活动奖励"
+        else -> attendanceIntro.replaceFirst(label,"累计出勤")
+    }
+}
+
 internal fun safeIconPage(labels: List<Label>, x: Int, y: Int): Boolean {
     val near = Rect(x - 56, y - 32, x + 56, y + 32)
-    return !Suggestions.privateScreen(labels.map { it.text }) &&
-        labels.none { isLoadingLabel(it.text) || Safety.approval(it.text) || Safety.blocked(it.text) ||
+    val words=labels.map { it.text }
+    if (Safety.screenWarning(words)) return false
+    val context=labels.map { if (Rect.intersects(near,it.box)) it.text else iconContext(it.text) }
+    return !Suggestions.privateScreen(context) && context.none(Safety::blocked) &&
+        labels.none { isLoadingLabel(it.text) || Safety.approval(it.text) ||
             (Rect.intersects(near, it.box) && consequential.containsMatchIn(normalized(it.text))) }
 }
 

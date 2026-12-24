@@ -81,7 +81,8 @@ internal fun Store.commitPublication(source: Script, changes: List<Pair<Script,S
 
 internal fun Store.undoPublication(source: Script, expectedTargets:List<PublishedTarget>? = null): Int = synchronized(this) {
     val saved = scripts().associateBy { it.id }
-    require((source.shared || expectedTargets!=null) && saved[source.id] == source)
+    val profile=source==profileAssets(source.game) && expectedTargets!=null && source.id !in saved
+    require(profile || (source.shared || expectedTargets!=null) && saved[source.id] == source)
     val batch = previousPublication(source,targets=expectedTargets!=null)
     require(expectedTargets==null || batch==expectedTargets) { "上次批量操作已改变，请重新核对" }
     require(batch.isNotEmpty()) { "没有可撤销的批量更新" }

@@ -44,6 +44,8 @@ internal fun VersionReviewCard(host: AutoApp) {
     var checks by remember(scripts) { mutableStateOf(emptyList<VersionReview>()) }
     var failed by remember(scripts) { mutableStateOf(false) }
     var opened by remember { mutableStateOf(false) }
+    var adapt by remember(host.game) { mutableStateOf(false) }
+    if (adapt) host.game?.let { LayoutDialog(host,it) { adapt=false } }
     var confirm by remember { mutableStateOf<VersionReview?>(null) }
     LaunchedEffect(scripts,refresh) {
         val next = mutableListOf<VersionReview>()
@@ -96,6 +98,11 @@ internal fun VersionReviewCard(host: AutoApp) {
                     Text("${report.game.name} · 当前版本号 ${report.memory.current} · 曾记录 ${report.memory.previous}",
                         style=MaterialTheme.typography.titleMedium)
                     TextButton({ confirm=report }) { Text("已查看，不再提示这些问题") }
+                    if (host.game?.pkg==report.game.pkg) {
+                        OutlinedButton({ adapt=true }) { Text("检测虚拟屏当前页的位移") }
+                    } else {
+                        Text("进入游戏后停在原页面，打开预览控制栏的「改版适配」，可同时核对多个脚本中的按钮位移。",style=MaterialTheme.typography.bodySmall)
+                    }
                 }
                 for ((script,issues) in report.scripts) {
                     item {

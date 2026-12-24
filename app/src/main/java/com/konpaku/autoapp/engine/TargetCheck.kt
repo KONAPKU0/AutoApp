@@ -7,7 +7,7 @@ import com.konpaku.autoapp.vision.Vision
 import kotlinx.coroutines.*
 import kotlin.math.abs
 
-private inline fun Store.readTargetFrame(script:Script,path:String,inspect:(Bitmap)->Unit) {
+internal inline fun Store.readTargetFrame(script:Script,path:String,inspect:(Bitmap)->Unit) {
     require(path.isNotBlank()) { "缺少录制画面" }
     val picture=file(script,path)
     val size=BitmapFactory.Options().apply { inJustDecodeBounds=true }

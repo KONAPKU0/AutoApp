@@ -43,12 +43,12 @@ internal fun Script.libraryButtons() = stepIndex().filter { row ->
 private fun Script.buttonKey(button:Step)=digest(id+"\n"+button.before)
 private fun Step.detector()=Step("",kind,x=x,y=y,text=text,image=image,region=region,
     threshold=threshold,fuzzy=fuzzy,templateBox=templateBox,textAnchor=textAnchor,
-    enhance=enhance,imageGroup=imageGroup)
+    enhance=enhance,imageGroup=imageGroup,layoutVersion=layoutVersion)
 
 private fun Store.ruleDigest(script:Script, button:Step)=digest(Json.encodeToString(
     button.detector().mapAssets { file(script,it).groupDigest() }))
 
-private fun Store.isAuxiliary(script:Script):Boolean {
+internal fun Store.isAuxiliary(script:Script):Boolean {
     val helper=assist(script.game)
     return script.shared || helper.returnId==script.id || helper.popups.any { it.scriptId==script.id }
 }
@@ -56,7 +56,7 @@ private fun Store.isAuxiliary(script:Script):Boolean {
 internal fun Step.withButton(button:Step):Step = copy(
     kind=button.kind,text=button.text,image=button.image,region=button.region,threshold=button.threshold,
     fuzzy=button.fuzzy,templateBox=button.templateBox,textAnchor=button.textAnchor,enhance=button.enhance,
-    imageGroup=button.imageGroup, manual=true,aiNote=null,
+    imageGroup=button.imageGroup, manual=true,aiNote=null,layoutVersion=button.layoutVersion,
     allowRetry=allowRetry && (!button.navigationTarget() || navigationTarget()))
 
 private data class Signature(val text:String,val image:String)

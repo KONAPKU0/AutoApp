@@ -21,6 +21,8 @@ import com.konpaku.autoapp.engine.VerifiedProgress
 import com.konpaku.autoapp.engine.prepare
 import com.konpaku.autoapp.engine.retarget
 import com.konpaku.autoapp.engine.verifyNext
+import com.konpaku.autoapp.engine.scanLayout
+import com.konpaku.autoapp.engine.requireSameProof
 import com.konpaku.autoapp.engine.startingAt
 import com.konpaku.autoapp.engine.learnState
 import com.konpaku.autoapp.recorder.Analyzer
@@ -362,6 +364,30 @@ class AutoApp : Application() {
             refresh()
             if (editing?.id == script.id) editing = updated
             notice = "已引用「${source.name}」，可在来源脚本批量更新"
+        }
+    }
+
+    internal fun refreshLayout(profile:Game, plan:LayoutRefresh?, selection:Set<Int>, undo:List<PublishedTarget>) {
+        if (active || preparingAlarm || configuringBatch || game!=profile || displayId<=0 || player!=null) return
+        task("核对改版适配") {
+            val previous=editing
+            val device=checkNotNull(link.device) { "请先进入游戏" }
+            val display=displayId
+            val count=withContext(Dispatchers.IO) {
+                if (plan==null) store.undoPublication(profileAssets(profile),undo)
+                else {
+                    check(plan.game==profile && installedVersion(profile.pkg)==plan.version) { "游戏版本已改变" }
+                    val confirmed=store.scanLayout(profile,plan.version,device,vision,selection.map { plan.changes[it] })
+                    plan.requireSameProof(confirmed,selection)
+                    check(game==profile && displayId==display && link.device===device &&
+                        device.valid(profile.pkg) && !active && player==null) { "游戏窗口已改变" }
+                    store.applyLayout(plan,selection,installedVersion(profile.pkg))
+                }
+            }
+            refresh()
+            if (previous!=null && previous==editing) editing=scripts.firstOrNull { it.id==previous.id }
+            notice=if (plan==null) "已恢复 $count 份脚本的适配前版本"
+                else "已适配 $count 份脚本的 ${selection.size} 处定位，仍需实测。可从改版适配撤销"
         }
     }
 

@@ -30,6 +30,55 @@ class OfflineSimulationDeviceTest {
         outcome=Outcome(image="finished.png",region=area,threshold=.97f))
     @After fun cleanup() { root.deleteRecursively() }
 
+    @Test fun widenedTextRegionRefusesAmbiguousOrPartialLabelsAtPlayback() {
+        val user=Step("普通入口",Kind.TAP_TEXT,x=70,y=70,text="Menu",region=Region(10,10,270,150),
+            layoutVersion=12,fuzzy=true)
+        val script=Script(game,"改版",listOf(user))
+        val matcher=FrameMatcher(script,store,app.vision)
+        val bitmap=Bitmap.createBitmap(game.width,game.height,Bitmap.Config.ARGB_8888)
+        try {
+            val a=Label("Menu",Rect(20,50,125,90),.98f)
+            val b=a.copy(box=Rect(150,50,240,90))
+            assertNotNull(matcher.find(user,bitmap,listOf(b)))
+            assertNull(matcher.find(user,bitmap,listOf(a,b)))
+            assertNull(matcher.find(user,bitmap,listOf(b.copy(text="Menu40"))))
+        } finally { bitmap.recycle() }
+    }
+
+    @Test fun layoutPatchRequiresStablePageAndAgreementAcrossBothFrames() {
+        val script=Script(game,"页面改版",listOf(target))
+        save(script,false)
+        save(script,true)
+        val matcher=FrameMatcher(script,store,app.vision,inspectModel=true)
+        val landmarks=listOf(Label("Inventory",Rect(260,20,380,50),.97f),
+            Label("Chapter",Rect(250,190,352,218),.98f))
+        val images=mutableListOf<Bitmap>()
+        fun image()=Bitmap.createBitmap(game.width,game.height,Bitmap.Config.ARGB_8888).also { images.add(it) }
+        try {
+            val old=image()
+            val finish=image()
+            store.readTargetFrame(script,target.before) { Canvas(old).drawBitmap(it,0f,0f,null) }
+            store.readTargetFrame(script,target.after) { Canvas(finish).drawBitmap(it,0f,0f,null) }
+            fun shifted(dx:Int):LayoutScreen {
+                val current=image()
+                Canvas(current).drawBitmap(old,dx.toFloat(),0f,null)
+                return LayoutScreen(current,landmarks)
+            }
+            val original=LayoutScreen(old,landmarks)
+            val after=LayoutScreen(finish,landmarks)
+            val first=shifted(32)
+            val another=shifted(32)
+            val proof=requireNotNull(matcher.proveLayout(game,target,100,original,first,another,after))
+            assertEquals(32,proof.dx)
+            assertEquals(0,proof.dy)
+            assertTrue(proof.region.right>area.right)
+            assertNull(matcher.proveLayout(game,target,100,original,first,shifted(41),after))
+            assertNull(matcher.proveLayout(game,target,100,original,first,another.copy(labels=landmarks.take(1)),after))
+            assertNull(matcher.proveLayout(game,target,100,original,first,another,original))
+            assertNull(matcher.proveLayout(game,target,100,original,first,original,after))
+        } finally { images.forEach { it.recycle() } }
+    }
+
     @Test fun targetLibraryRequiresBothSourceAndRecipientEvidenceBeforePublishing() = runBlocking {
         val source=Script(game,"来源",listOf(target))
         val good=Script(game,"正例",listOf(target.copy(timeoutMs=9400)))

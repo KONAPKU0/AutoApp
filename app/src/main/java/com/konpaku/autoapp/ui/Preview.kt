@@ -77,6 +77,8 @@ fun Preview(host:AutoApp, g:Game, onRotate:(Boolean)->Unit) {
 
 @Composable
 private fun PreviewControls(host: AutoApp, onRotate:(Boolean)->Unit) {
+    var adapt by remember(host.game) { mutableStateOf(false) }
+    if (adapt && !host.active) host.game?.let { LayoutDialog(host,it) { adapt=false } }
     var pages by remember { mutableStateOf(false) }
     if (pages && !host.active) host.game?.let { PageLibrary(host,it,null) { pages = false } }
     var review by remember(host.paused) { mutableStateOf(false) }
@@ -211,6 +213,7 @@ private fun PreviewControls(host: AutoApp, onRotate:(Boolean)->Unit) {
                 } else {
                     Control("设为主页",host::learnHome)
                     Control("页面库",{ pages = true })
+                    Control("改版适配",{ adapt=true })
                     Control("关闭游戏",host::closeGame)
                     Control("开始录制", {
                         if (host.needsRecordingGuide()) guide = true

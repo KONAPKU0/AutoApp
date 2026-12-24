@@ -142,6 +142,8 @@ data class Step(
     val pageRoutes: List<Int> = emptyList(),
     // An editor-only association. Playback always reads this step's private snapshot.
     val targetLink: TargetLink? = null,
+    // A wider region proved on this installation must continue to reject rival icons.
+    val layoutVersion: Long = 0,
     val completionGuard: CompletionGuard? = null,
 )
 

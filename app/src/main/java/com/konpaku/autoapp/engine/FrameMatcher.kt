@@ -208,9 +208,13 @@ internal class FrameMatcher(
     private fun matchImage(image: String, threshold: Float, bitmap: Bitmap, region: Rect?,
                            enhance: Enhancement = Enhancement(), group: ImageGroup? = null,
                            labels: List<Label> = emptyList(), checkRivals: Boolean = false,
-                           checkTapState: Boolean = false): Rect? {
+                           checkTapState: Boolean = false, requireSingle:Boolean=false): Rect? {
         fun accepted(hit: Label, ref: Bitmap? = null): Boolean {
             if (!hit.score.isFinite() || hit.score < threshold) return false
+            if (checkTapState && requireSingle && !hit.layoutUnique(threshold)) {
+                vetoed=true
+                return false
+            }
             if (checkTapState && enhance.weighted && !enhance.autoMaskDisabled && group?.extra.isNullOrEmpty()) {
                 val source = ref ?: loadImage(image)
                 val unchanged = try { sameIconState(source,bitmap,hit.box) }
@@ -258,6 +262,13 @@ internal class FrameMatcher(
                     (region == null || region.contains(label.box.centerX(), label.box.centerY()))
             }
             matchCount = found.size
+            if (step.layoutVersion>0 && step.kind==Kind.TAP_TEXT && text==step.text && found.isNotEmpty()) {
+                val only=found.singleOrNull()
+                if (only==null || only.score<.90f || !matchesText(only.text,text)) {
+                    vetoed=true
+                    return null
+                }
+            }
             val unique = found.singleOrNull() ?: found.singleOrNull { it.box.contains(step.x, step.y) }
             if (unique != null) {
                 evidence = unique
@@ -280,7 +291,8 @@ internal class FrameMatcher(
         val box = matchImage(image, step.threshold, bitmap, region,
             if (image == step.image) step.enhance else Enhancement(),
             if (image == step.image) step.imageGroup else null, labels,
-            checkRivals = step.kind == Kind.TAP_IMAGE && image == step.image && step.localIcon(),
+            checkRivals = step.kind == Kind.TAP_IMAGE && image == step.image && (step.localIcon() || step.layoutVersion>0),
+            requireSingle = step.layoutVersion>0,
             checkTapState = step.kind == Kind.TAP_IMAGE && image == step.image) ?: return null
         if (step.kind.isTap() && step.templateBox != null && image == step.image) return relativeHit(step, box)
         // A crop at the border is clamped, so its centre need not be the original press point.
