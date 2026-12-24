@@ -147,9 +147,10 @@ internal fun RecordingReview(host: AutoApp, script: Script, pending: List<Deferr
             if (batch) Text("已匹配 ${rows.count { it.status == ReviewStatus.MATCHED }} · 需核对 $flagged · 略过 ${rows.count { it.status == ReviewStatus.SKIPPED }}",
                 style = typography.labelLarge, color = colors.primary)
             Text(if (priority && plan == null) "先核对本地截图，再按影响排序。检查期间不会点击游戏。"
-                else if (priority && lead != null) "建议先看 · " + lead.at.label(script) + " · " + lead.reason.title
+                else if (priority && lead != null) lead.at.label(script) + " · " + lead.reason.title + "\n" + lead.reason.nextAction()
                 else if (priority) "暂无优先修复项。建议离线试跑，核对页面和分支。"
-                else if (deferred) "选用候选会立即保存。待办可逐项核对。"
+                else if (deferred && pending.isEmpty()) "待办已处理完。切到「优先修复」查看其余步骤。"
+                else if (deferred) "剩余 ${pending.size} 项。点候选直接保存，不合适可进入步骤看图修改。"
                 else if (batch) "按原步骤编号比对本地截图，不点击游戏、不改写规则。"
                 else "体检 · 复测通过 ${rows.count { !it.needsReview && it.repeat?.reliable == true }} · 待核对 ${rows.count { it.needsReview && it.status != ReviewStatus.PROBLEM }} · 需修正 ${rows.count { it.status == ReviewStatus.PROBLEM }}",
                 style = typography.bodySmall, color = colors.onSurfaceVariant)

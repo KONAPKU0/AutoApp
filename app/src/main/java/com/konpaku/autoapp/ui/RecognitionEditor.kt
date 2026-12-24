@@ -62,7 +62,20 @@ internal fun RecognitionEditor(
         frames = if (capture == null) step.frames else (step.frames + step.after)
             .filter(String::isNotBlank).distinct().takeLast(4))
     val clickValid = clicks?.let { runCatching { it.checkInput(verify && expected != null) }.isSuccess } ?: true
-    val canSave = !saving && valid && validRules && timeout.valid && clickValid && search?.error(script.game,draft) == null
+    val searchError = search?.error(script.game,draft)
+    val canSave = !saving && valid && validRules && timeout.valid && clickValid && searchError == null
+    val blocked = when {
+        name.isBlank() -> "请填写步骤名称"
+        !valid -> "请检查执行前等待时间"
+        !timeout.valid -> "请检查超时处理"
+        searchError != null -> searchError
+        target.error(false) != null -> target.error(false)
+        repair != null && target.mode == MatchMode.ORIGINAL -> "请改用图片或文字识别"
+        !validRules -> "请补全完成条件，或移除未设置的附加条件"
+        !clickValid -> if (clicks?.needsResult == true && (!verify || expected == null))
+            "当前点击策略需要完成条件" else "请检查点击次数与间隔"
+        else -> null
+    }
     fun save(advance: Boolean = false) {
         val modified = timeout.applyTo(draft).copy(name = name.trim(), delayMs = delay.toLong(),
             reviewHint = step.reviewHint.takeUnless { reviewed },
@@ -102,7 +115,9 @@ internal fun RecognitionEditor(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp)) {
             Text(if (hasNext) "保存并处理下一项" else "保存并完成此项")
         }
-        if (problem.isNotEmpty()) Text(problem, Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error)
+        if (blocked != null || problem.isNotEmpty()) Text(blocked ?: problem,
+            Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error)
         HorizontalDivider()
         Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -110,74 +125,162 @@ internal fun RecognitionEditor(
                 ToggleLine("同时保存到原脚本",keepRepair,onKeepRepair)
                 Text("仅修改未点击的目标。连续两帧试识别通过后，从本步继续本次任务。")
             } else if (repair != null) Text("仅替换当前识别目标。保存后将重新识别并继续执行。")
-            else OutlinedTextField(name, { name = it.take(80) }, singleLine = true,
+            else OutlinedTextField(name, { name = it.take(80) }, singleLine = true, isError = name.isBlank(),
                 label = { Text("步骤名称") }, modifier = Modifier.fillMaxWidth())
             if (step.reviewHint != null) Text(
                 if (reviewed) "保存识别修改后，将移除此步的待办提示。"
                 else "${step.reviewHint.source.label} · ${step.reviewHint.detail}",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
-            if (repair == null) {
-                val advice = remember(step) { host.assistant.adviceFor(step) }
-                CorrectionHints(host,script,step,
-                    editable=target==originalTarget && delay==step.delayMs.toString() && timeout==TimeoutDraft(step) && !saving) { proposed ->
-                    target=RecognitionRule.target(proposed)
-                    delay=proposed.delayMs.toString()
-                    timeout=TimeoutDraft(proposed)
-                    if (target!=originalTarget) retry=false
+            val missing = tap && verify && combined == null
+            var show by remember(step) { mutableStateOf<StepSection?>(when {
+                repair != null || reidentify || step.reviewHint != null || target.error(false) != null || searchError != null ->
+                    StepSection.RECOGNITION
+                missing -> StepSection.RESULT
+                step.lostJump -> StepSection.FAILURE
+                else -> null
+            }) }
+            var pickPoint by remember(step) { mutableStateOf(false) }
+            var autoCompare by remember(step) { mutableStateOf(reidentify) }
+            if (tap) {
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("点击哪里", style=MaterialTheme.typography.titleSmall)
+                        Text("录制位置  ${target.x}, ${target.y}" +
+                            if (target.mode == MatchMode.ORIGINAL) " · 固定坐标" else " · 随目标定位",
+                            style=MaterialTheme.typography.bodySmall)
+                    }
+                    OutlinedButton({ pickPoint=true }) { Text("看图调触点") }
                 }
-                if (advice.isNotBlank()) Text("AI 提示 · $advice", style = MaterialTheme.typography.bodySmall)
-                ReidentifyButton(host, script, index, target, initiallyOpen = reidentify) {
-                    target = it
-                    retry = false
+                if (pickPoint) FrameWorkbench(host,script,index,draft,target,false,
+                    FrameTool.POINT, if (repair == null) null else SampleSource("当前画面"), {},
+                    capture,null,{pickPoint=false}) {
+                    target=it
+                    retry=false
+                    pickPoint=false
                 }
             }
-            RulePanel(host, script, index, draft, target, result = false, enabled = true, capture = capture,
-                title = if (tap) "点击目标" else "等待目标", onChange = { target = it; retry = false })
+            val targetIssue = target.error(false) ?: searchError ?:
+                if (repair != null && target.mode == MatchMode.ORIGINAL) "请改用图片或文字识别" else null
+            SectionToggle(if (tap) StepSection.RECOGNITION.title else "等待什么",target.recognitionSummary() +
+                if (search != null) " · 滚动查找" else "",
+                show == StepSection.RECOGNITION,targetIssue) {
+                show = if (show == StepSection.RECOGNITION) null else StepSection.RECOGNITION
+            }
+            if (show == StepSection.RECOGNITION) {
+                if (repair == null) {
+                    val advice = remember(step) { host.assistant.adviceFor(step) }
+                    CorrectionHints(host,script,step,
+                        editable=target==originalTarget && delay==step.delayMs.toString() && timeout==TimeoutDraft(step) && !saving) { proposed ->
+                        target=RecognitionRule.target(proposed)
+                        delay=proposed.delayMs.toString()
+                        timeout=TimeoutDraft(proposed)
+                        if (target!=originalTarget) retry=false
+                    }
+                    if (advice.isNotBlank()) Text("AI 提示 · $advice", style = MaterialTheme.typography.bodySmall)
+                    if (autoCompare) SideEffect { autoCompare = false }
+                    ReidentifyButton(host, script, index, target, initiallyOpen = autoCompare) {
+                        target = it
+                        retry = false
+                    }
+                }
+                RulePanel(host, script, index, draft, target, result = false, enabled = true, capture = capture,
+                    title = if (tap) "点击目标" else "等待目标", onChange = { target = it; retry = false })
+                if (repair == null && tap && (target.mode != MatchMode.ORIGINAL || search != null)) {
+                    ListSearchPanel(host,script,index,draft,target) { search = it }
+                }
+            }
             if (repair != null) return@Column
             if (tap) {
-                RulePanel(host, script, index, draft.copy(outcome = primary.build()), result, result = true, enabled = verify, title = "完成条件",
-                    onEnable = { verify = it }, onChange = { result = it },
-                    capture = capture, onCapture = { newAfter = it }) {
-                    SenseChips(sense) { sense = it }
-                    val next = script.steps.getOrNull(index+1)
-                    if (next != null && next.enabled && next.kind in setOf(Kind.TAP_TEXT, Kind.TAP_IMAGE, Kind.WAIT_TEXT, Kind.WAIT_IMAGE)) {
-                        TextButton(onClick = {
-                            result = RecognitionRule.result(next.asMarker())
-                            sense = ResultSense.APPEARS
-                        }) { Text("用下一步目标 · " + next.name.take(18)) }
-                    }
-                    if (target.mode != MatchMode.ORIGINAL && target.error(false) == null)
-                        TextButton(onClick = { result = target.copy(region = search?.area ?: target.region); sense = ResultSense.DISAPPEARS }) { Text("用本步目标消失") }
-                    if (capture != null) Text("已选新完成画面，保存步骤后生效。", style = MaterialTheme.typography.bodySmall)
-                    if (verify && step.outcome == null && marker != null && result == initial)
-                        Text("沿用下一步的等待目标。关闭验证不会删除等待步骤。", style = MaterialTheme.typography.bodySmall)
+                val resultSummary = when {
+                    !verify -> "不检查结果"
+                    combined == null -> "未设置 · 可从操作后画面选择，或直接保存"
+                    secondary.isEmpty() -> "${sense.label} · ${result.recognitionSummary()}"
+                    else -> "${secondary.size+1} 个条件 · " + if (all) "全部满足" else "满足任意一项"
                 }
-                if (verify) {
-                    if (secondary.isNotEmpty()) ToggleLine("需要全部满足 · 关闭时任一满足即可",all) { all=it }
-                    secondary.forEachIndexed { n, item ->
-                        key(n, item.original) {
-                            RulePanel(host,script,index,draft.copy(outcome=item.build()),item.rule,true,true,
-                                "条件 ${n+2}", { secondary[n]=item.copy(rule=it) }, capture=capture) {
-                                SenseChips(item.sense) { secondary[n] = item.copy(sense=it) }
-                                TextButton(onClick={ secondary.removeAt(n) }) { Text("移除此条件") }
+                val resultIssue = when {
+                    !verify -> null
+                    !primary.valid -> "请检查完成条件的文字、图片或变化区域"
+                    secondary.any { !it.valid || it.build() == null } -> "请补全或移除空白的附加条件"
+                    secondary.isNotEmpty() && combined == null -> "请设置第一个完成条件"
+                    else -> null
+                }
+                SectionToggle(StepSection.RESULT.title,resultSummary,show == StepSection.RESULT,resultIssue) {
+                    show = if (show == StepSection.RESULT) null else StepSection.RESULT
+                }
+                if (show == StepSection.RESULT) {
+                    RulePanel(host, script, index, draft.copy(outcome = primary.build()), result, result = true, enabled = verify, title = "完成条件",
+                        onEnable = { verify = it }, onChange = { result = it },
+                        capture = capture, onCapture = { newAfter = it }) {
+                        SenseChips(sense) { sense = it }
+                        val next = script.steps.getOrNull(index+1)
+                        if (next != null && next.enabled && next.kind in setOf(Kind.TAP_TEXT, Kind.TAP_IMAGE, Kind.WAIT_TEXT, Kind.WAIT_IMAGE)) {
+                            TextButton(onClick = {
+                                result = RecognitionRule.result(next.asMarker())
+                                sense = ResultSense.APPEARS
+                            }) { Text("用下一步目标 · " + next.name.take(18)) }
+                        }
+                        if (target.mode != MatchMode.ORIGINAL && target.error(false) == null)
+                            TextButton(onClick = { result = target.copy(region=search?.area ?: target.region); sense = ResultSense.DISAPPEARS }) { Text("用本步目标消失") }
+                        if (capture != null) Text("已选新完成画面，保存步骤后生效。", style = MaterialTheme.typography.bodySmall)
+                        if (verify && step.outcome == null && marker != null && result == initial)
+                            Text("沿用下一步的等待目标。关闭验证不会删除等待步骤。", style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (verify) {
+                        if (secondary.isNotEmpty()) ToggleLine("需要全部满足 · 关闭时任一满足即可",all) { all=it }
+                        secondary.forEachIndexed { n, item ->
+                            key(n, item.original) {
+                                RulePanel(host,script,index,draft.copy(outcome=item.build()),item.rule,true,true,
+                                    "条件 ${n+2}", { secondary[n]=item.copy(rule=it) }, capture=capture) {
+                                    SenseChips(item.sense) { secondary[n] = item.copy(sense=it) }
+                                    TextButton(onClick={ secondary.removeAt(n) }) { Text("移除此条件") }
+                                }
                             }
                         }
+                        if (secondary.size < 3 && primary.build()!=null)
+                            TextButton(onClick={ secondary.add(ResultDraft(null)) }) { Text("＋ 添加完成条件") }
+                        if (!primary.valid || secondary.any { !it.valid }) Text("区域变化需要从操作前画面框选图片。")
                     }
-                    if (secondary.size < 3 && primary.build()!=null)
-                        TextButton(onClick={ secondary.add(ResultDraft(null)) }) { Text("＋ 添加完成条件") }
-                    if (!primary.valid || secondary.any { !it.valid }) Text("区域变化需要从操作前画面框选图片。")
                 }
             }
-            if (tap && (target.mode != MatchMode.ORIGINAL || search != null)) {
-                ListSearchPanel(host,script,index,draft,target) { search = it }
+            val failureIssue = when {
+                !timeout.valid -> "请检查识别时限、跳转位置和跳过步数"
+                !clickValid -> if (clicks?.needsResult == true && (!verify || expected == null))
+                    "点击策略需要完成条件，请在上方设置" else "请检查点击次数与间隔"
+                else -> null
             }
-            Text("执行设置", style = MaterialTheme.typography.titleMedium)
-            NumberField("执行前延时 (ms)", delay) { delay = it }
-            if (!valid) Text("名称不能为空，延时不得超过一小时。", color = MaterialTheme.colorScheme.error)
-            TimeoutControls(timeout, script.recovery.mode, script.steps, index) { timeout = it }
-            if (mode) Text("连续两帧确认战斗模式。已是自动会跳过切换。")
-            if (tap) ClickOptions(clicks ?: ClickPlan(),verify && expected != null) { clicks=it; retry=false }
-            if (canRetry && clicks == null) ToggleLine("原页面无响应时最多重试 2 次", retry) { retry = it }
+            val failureText = buildList {
+                if (timeout.valid) add(timeout.applyTo(draft).timeoutSummary(script.steps,index))
+                if (tap && clicks != null) clicks?.let { plan ->
+                    add(plan.mode.title + when (plan.mode) {
+                        ClickMode.ONCE -> ""
+                        ClickMode.COUNT -> " · ${plan.count} 次"
+                        else -> " · 最多 ${plan.count} 次"
+                    })
+                    if (verify && expected != null) add("结果超时${plan.timeout.title}")
+                } else if (canRetry && retry) add("最多重试 2 次")
+            }.joinToString(" · ")
+            SectionToggle(StepSection.FAILURE.title,failureText,show == StepSection.FAILURE,failureIssue) {
+                show = if (show == StepSection.FAILURE) null else StepSection.FAILURE
+            }
+            if (show == StepSection.FAILURE) {
+                TimeoutControls(timeout, script.recovery.mode, script.steps, index) { timeout = it }
+                if (mode) Text("连续两帧确认战斗模式。已是自动会跳过切换。")
+                if (tap) ClickOptions(clicks ?: ClickPlan(),verify && expected != null) { clicks=it; retry=false }
+                if (canRetry && clicks == null) ToggleLine("原页面无响应时最多重试 2 次", retry) { retry = it }
+            }
+            val invalidDelay = (delay.toLongOrNull() ?: -1L) !in 0L..3_600_000L
+            SectionToggle(StepSection.DELAY.title,if (delay == "0") "立即执行" else "$delay 毫秒",
+                show == StepSection.DELAY,if (invalidDelay) "请输入 0 至 3600000 毫秒" else null) {
+                show = if (show == StepSection.DELAY) null else StepSection.DELAY
+            }
+            if (show == StepSection.DELAY) {
+                NumberField("执行前延时 (ms)", delay) { delay = it }
+                Row(Modifier.horizontalScroll(rememberScrollState())) {
+                    listOf(0,300,500,1000,2000).forEach { ms ->
+                        TextButton({delay=ms.toString()}) { Text(if(ms==0) "立即" else "$ms ms") }
+                    }
+                }
+            }
             if (onDelete != null) TextButton(onClick = onDelete, enabled = !saving) { Text("删除步骤", color = MaterialTheme.colorScheme.error) }
         }
     }
@@ -210,6 +313,8 @@ internal fun RulePanel(
 ) {
     val tap = script.steps[index].kind.isTap()
     var generateMask by remember(rule.image) { mutableStateOf(false) }
+    var advanced by remember { mutableStateOf(false) }
+    LaunchedEffect(generateMask) { if (generateMask) advanced=true }
     var tool by remember { mutableStateOf<FrameTool?>(null) }
     var previous by remember(host.player?.debugging) {
         mutableStateOf<SampleSource?>(if (host.player?.debugging == true) SampleSource("补拍虚拟屏") else null)
@@ -225,7 +330,7 @@ internal fun RulePanel(
                 if (onEnable != null) Switch(checked = enabled, onCheckedChange = onEnable)
             }
             if (!enabled) {
-                Text("关闭后只点击一次，不核对点击结果。")
+                Text("不核对点击结果。点击次数由「失败怎么办」中的点击策略决定。")
                 return@Column
             }
             note()
@@ -273,16 +378,10 @@ internal fun RulePanel(
                     }
                     TextButton(onClick = { tool = FrameTool.TEMPLATE }) { Text("框选模板") }
                 }
-                Threshold("图片相似度", rule.threshold) { onChange(rule.copy(threshold = it)) }
-                if (rule.activeImage.isNotBlank()) TemplateMaskPanel(host, script, index, rule, result,
-                    capture, generateMask, { generateMask = it }, onChange)
-                if (!branch && !result && rule.mode == MatchMode.IMAGE && rule.activeImage.isNotBlank())
-                    GroupControls(host,script,rule,onChange) { tool = it }
             }
-            if (empty && ruleError == null) Text("尚无完成标志，只点击一次。可从操作后画面选字或框选图片。",
+            if (empty && ruleError == null) Text("尚无完成标志。可从操作后画面选字或框选图片。",
                 style = MaterialTheme.typography.bodySmall)
             if (ruleError != null) Text(ruleError, color = MaterialTheme.colorScheme.error)
-            EnhanceRuleButton(host, script, index, rule, result, previous, onChange)
             if (rule.mode != MatchMode.ORIGINAL) {
                 val r = rule.region
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -297,6 +396,22 @@ internal fun RulePanel(
                     modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 6.dp)) { Text("切换画面") }
                 Button(onClick = { tool = FrameTool.TEST }, enabled = ruleError == null && !empty,
                     modifier = Modifier.weight(1.3f), contentPadding = PaddingValues(horizontal = 6.dp)) { Text("只识别不点击") }
+            }
+            if (rule.mode != MatchMode.ORIGINAL) {
+                val features = rule.advancedSummary()
+                SectionToggle("高级设置", features.ifBlank {
+                    if (rule.mode.pixels) "相似度、蒙版与图像增强" else "图像增强"
+                }, advanced || generateMask) { advanced = !advanced }
+                if (advanced || generateMask) {
+                    if (rule.mode.pixels) {
+                        Threshold("图片相似度", rule.threshold) { onChange(rule.copy(threshold = it)) }
+                        if (rule.activeImage.isNotBlank()) TemplateMaskPanel(host, script, index, rule, result,
+                            capture, generateMask, { generateMask = it }, onChange)
+                        if (!branch && !result && rule.mode == MatchMode.IMAGE && rule.activeImage.isNotBlank())
+                            GroupControls(host,script,rule,onChange) { tool = it }
+                    }
+                    EnhanceRuleButton(host, script, index, rule, result, previous, onChange)
+                }
             }
         }
     }

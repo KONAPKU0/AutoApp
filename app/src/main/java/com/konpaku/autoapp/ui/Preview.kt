@@ -108,6 +108,9 @@ private fun PreviewControls(host: AutoApp, onRotate:(Boolean)->Unit) {
     val paused = host.paused
     val recording = host.recorder != null
     var flagged by remember(host.recorder,host.steps) { mutableStateOf("") }
+    val pending = host.pendingTap
+    var deciding by remember(pending) { mutableStateOf(false) }
+    if (pending != null && deciding) PendingTapDialog(host,pending) { deciding = false }
     val receipt = host.canReviseReceipt
     var checking by remember(paused) { mutableStateOf<com.konpaku.autoapp.engine.ReceiptPoint?>(null) }
     checking?.let { point ->
@@ -218,6 +221,7 @@ private fun PreviewControls(host: AutoApp, onRotate:(Boolean)->Unit) {
                         })
                     }
                     Control(if(paused) "继续" else "暂停", { host.togglePause(); expanded = !paused })
+                    if (pending != null) Control("手动处理",{ deciding = true })
                     if (receipt != null) Control("修改完成条件",{ checking = receipt })
                     if (insertion != null) {
                         Control("修复",{ liveEdit=insertion })

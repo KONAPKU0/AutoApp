@@ -37,7 +37,7 @@ class InsertionPointTest {
         assertNull(InsertionPoint.at(original,step.copy(),1,2,false))
         assertNull(InsertionPoint.at(original,step,0,2,false))
         for (other in listOf(step.copy(kind=Kind.IF),step.copy(enabled=false),
-            step.copy(text="领取"),step.copy(text="OK"),step.copy(text="Loading"),step.copy(name="购买"))) {
+            step.copy(text="Loading"),step.copy(lostJump=true))) {
             assertNull(InsertionPoint.at(original.copy(steps=listOf(other)),other,0,1,false))
         }
     }
@@ -77,13 +77,22 @@ class InsertionPointTest {
         assertEquals(listOf(prior,step),original.steps)
     }
 
+    @Test fun explicitEditsAllowScriptWordsButAutomaticBookmarksStillExcludeThem() {
+        for (other in listOf(step.copy(text="领取"),step.copy(text="OK"),step.copy(name="购买"))) {
+            assertNotNull(InsertionPoint.at(original.copy(steps=listOf(other)),other,0,1,false))
+            assertFalse(other.safeDestination())
+        }
+        val edited=tap.copy(text="Confirm",outcome=Outcome("购买"))
+        assertEquals(edited.outcome,point.plan(clip.copy(steps=listOf(edited)),false).steps.single().outcome)
+    }
+
     @Test fun unsafeOrUnprovenCaptureNeverBuildsAnInsertion() {
         listOf(clip.copy(game=game.copy(pkg="example.other")),clip.copy(steps=emptyList()),
             clip.copy(steps=listOf(tap,tap)),clip.copy(steps=listOf(tap.copy(kind=Kind.TAP))),
-            clip.copy(steps=listOf(tap.copy(text="Confirm"))),
+            clip.copy(steps=listOf(tap.copy(text="Loading"))),
             clip.copy(steps=listOf(tap.copy(verifyResult=false))),
             clip.copy(steps=listOf(tap.copy(otherwiseText="Else"))),
-            clip.copy(steps=listOf(tap.copy(outcome=Outcome("购买"))))
+            clip.copy(steps=listOf(tap.copy(outcome=Outcome("Loading"))))
         ).forEach { assertTrue(runCatching { point.plan(it,true) }.isFailure) }
     }
 

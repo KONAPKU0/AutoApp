@@ -16,8 +16,9 @@ class PausedTargetTest {
         assertEquals("任务列表",edit.steps.single().text)
         assertNull(InsertionPoint.at(script,tap,0,2,true))
     }
-    @Test fun rejectsChangedResultsAndRiskyTargets() {
-        for (edit in listOf(tap.copy(text="购买"),tap.copy(outcome=null),tap.copy(kind=Kind.SWIPE),
-            tap.copy(text="确认"),tap.copy(timeoutMs=1))) assertTrue(runCatching { point.retarget(edit) }.isFailure)
+    @Test fun rejectsChangedResultsAndUnstableTargets() {
+        for (text in listOf("购买","确认")) assertEquals(text,point.retarget(tap.copy(text=text)).steps.single().text)
+        for (edit in listOf(tap.copy(text="Loading"),tap.copy(outcome=null),tap.copy(kind=Kind.SWIPE),
+            tap.copy(timeoutMs=1))) assertTrue(runCatching { point.retarget(edit) }.isFailure)
     }
 }

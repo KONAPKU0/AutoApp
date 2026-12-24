@@ -18,18 +18,18 @@ internal class InsertionPoint private constructor(
 
     suspend fun verifyEdit(update:Script, device:IGameDevice, store:Store, vision:Vision) {
         require(update == retarget(address.step(update))) { "目标或步骤已改变" }
-        verifyNext(address.block(update),address.index,device,store,vision,reference=scene)
+        verifyNext(address.block(update),address.index,device,store,vision,reference=scene,manual=true)
     }
 
     companion object {
         fun at(script: Script, step: Step, index: Int, round: Int, dispatched: Boolean): InsertionPoint? {
-            if (dispatched || script.steps.getOrNull(index) !== step || !step.safeDestination()) return null
+            if (dispatched || script.steps.getOrNull(index) !== step || !step.manualDestination()) return null
             return InsertionPoint(script,index,round)
         }
 
         /** Only ordinary, uniquely located IF/LOOP children can be changed in place. */
         fun child(script:Script,step:Step,index:Int,round:Int,dispatched:Boolean,scene:ByteArray?):InsertionPoint? {
-            if (dispatched || scene==null || scene.isEmpty() || !step.safeDestination() ||
+            if (dispatched || scene==null || scene.isEmpty() || !step.manualDestination() ||
                 step.sharedGroup!=null || step.kind.isTap() && (!step.verifyResult || step.outcome==null)) return null
             val address=script.stepIndex().singleOrNull { it.at.step(script) === step }?.at ?: return null
             if (address.parent==null || address.root!=index) return null
@@ -48,14 +48,14 @@ internal class InsertionPoint private constructor(
     fun plan(capture: Script, optional: Boolean): Script {
         require(capture.game == script.game && capture.steps.size in 1..999)
         val items = capture.steps.mapIndexed { i, part ->
-            require(part.safeDestination() && part.kind.isTap() && part.before.isNotBlank() &&
+            require(part.manualDestination() && part.kind.isTap() && part.before.isNotBlank() &&
                 part.reviewHint == null && part.enabled && part.verifyResult &&
                 part.otherwiseText.isEmpty() && part.otherwiseImage.isEmpty()) {
                 "第 ${i+1} 个补录操作需单独检查，请结束回放后在编辑器处理"
             }
             val marker = part.outcome ?: if (i == capture.steps.lastIndex) target.asMarker() else null
             require(marker != null && marker.text.split('|').none {
-                isLoadingLabel(it) || Safety.blocked(it) || Safety.approval(it)
+                isLoadingLabel(it)
             }) { "补录第 ${i+1} 步缺少可靠结果，请核对独立录制" }
             val skip = optional && i == 0
             part.copy(outcome = marker, allowRetry = false, onTimeout = when {
@@ -69,15 +69,18 @@ internal class InsertionPoint private constructor(
     }
 }
 
-internal fun Step.safeDestination() = enabled && kind in setOf(Kind.TAP_TEXT,Kind.TAP_IMAGE,Kind.WAIT_TEXT,Kind.WAIT_IMAGE) &&
-    !lostJump && !Safety.blockedDescription(name) && !Safety.approval(name) &&
+private fun Step.manualDestination() = enabled && kind in setOf(Kind.TAP_TEXT,Kind.TAP_IMAGE,Kind.WAIT_TEXT,Kind.WAIT_IMAGE) &&
+    !lostJump && text.split('|').none { isLoadingLabel(it) }
+
+// Automatic checkpoint recovery and notice learning keep their stricter rules.
+internal fun Step.safeDestination() = manualDestination() && !Safety.blockedDescription(name) && !Safety.approval(name) &&
     text.split('|').none { Safety.approval(it) || isLoadingLabel(it) || Safety.blocked(it) } &&
     !consequential.containsMatchIn(normalized(name + text))
 
 /** Reuse the debugger's strict edit contract. Neither an action nor an unverified
  * screen transition may be introduced by the live editor. */
 internal fun InsertionPoint.retarget(replacement: Step): Script {
-    require(target.safeDestination() && replacement.safeDestination()) { "该操作需停止后编辑" }
+    require(target.manualDestination() && replacement.manualDestination()) { "该操作需停止后编辑" }
     val slot=address.index
     val next=block.steps.getOrNull(slot+1)
     require(!target.kind.isTap() || target.verifyResult &&
@@ -105,7 +108,7 @@ internal suspend fun InsertionPoint.prepare(
     validateInsertion(selected,script,inferred,store,vision)
     val slot = address.index
     verifyNext(block,slot,remote,store,vision,selected.steps.last().outcome,
-        previousSource = if (inferred) script else capture)
+        previousSource = if (inferred) script else capture, manual=true)
     // Splice into a temporary empty block only to import the referenced assets.
     // Timeout destinations are remapped once, by mergeInserted on the actual branch.
     val imported = store.splice(block.copy(steps=emptyList()),0,0,capture)
@@ -115,7 +118,7 @@ internal suspend fun InsertionPoint.prepare(
 
 /** Recorded taps must match their own screenshots. Verify that their result was not already present. */
 private fun validateInsertion(script: Script, parent: Script, inferredLast: Boolean, store: Store, vision: Vision) {
-    val matcher = FrameMatcher(script,store,vision)
+    val matcher = FrameMatcher(script,store,vision,scripted=true)
     for (i in script.steps.indices) {
         val step = script.steps[i]
         val image = checkNotNull(BitmapFactory.decodeFile(store.file(script,step.before).path)) { "找不到补录的来源图" }
@@ -125,8 +128,8 @@ private fun validateInsertion(script: Script, parent: Script, inferredLast: Bool
                 "第 ${i} 步的结果未在下一步画面中出现"
             }
             val hit = matcher.find(step,image,labels)
-            val results = if (inferredLast && i == script.steps.lastIndex) FrameMatcher(parent,store,vision) else matcher
-            check(hit != null && matcher.matchCount <= 1 && hit.positive && !hit.approval && safeIconPage(labels,hit.x,hit.y) &&
+            val results = if (inferredLast && i == script.steps.lastIndex) FrameMatcher(parent,store,vision,scripted=true) else matcher
+            check(hit != null && matcher.matchCount <= 1 && hit.positive &&
                 kotlin.math.abs(hit.x-step.x) <= 32 && kotlin.math.abs(hit.y-step.y) <= 32 &&
                 !results.arrived(requireNotNull(step.outcome),image,labels,beforeTap=true)) {
                 "补录识别不唯一或结果提前出现，未改动原脚本"
@@ -141,12 +144,12 @@ internal class ScenePending(reason: String) : IllegalStateException(reason)
 /** Read only the currently attached display, never inject, handle a popup, or speculate about a skip. */
 internal suspend fun verifyNext(
     script: Script, index: Int, device: IGameDevice, store: Store, vision: Vision, previous: Outcome? = null,
-    previousSource: Script = script, reference:ByteArray? = null,
+    previousSource: Script = script, reference:ByteArray? = null, manual: Boolean = false,
 ) {
     val target = script.steps[index]
-    check(target.safeDestination()) { "目标需要人工确认" }
-    val matcher = FrameMatcher(script,store,vision)
-    val previousMatcher = if (previousSource === script) matcher else FrameMatcher(previousSource,store,vision)
+    check(if (manual) target.manualDestination() else target.safeDestination()) { "目标需要人工确认" }
+    val matcher = FrameMatcher(script,store,vision,scripted=manual)
+    val previousMatcher = if (previousSource === script) matcher else FrameMatcher(previousSource,store,vision,scripted=manual)
     val rules = store.assist(script.game).popups
     var prior: Hit? = null
     repeat(2) { i ->
@@ -158,7 +161,7 @@ internal suspend fun verifyNext(
         try {
             check(frame.width == script.game.width && frame.height == script.game.height) { "画面规格已变化" }
             val labels = matcher.read(frame)
-            check(!Suggestions.privateScreen(labels.map { it.text }) &&
+            if (!manual) check(!Suggestions.privateScreen(labels.map { it.text }) &&
                 labels.none { Safety.approval(it.text) || Safety.blocked(it.text) } &&
                 selectPopup(rules, popupWords(labels)) == null) { "现场需手动核对" }
             if (labels.any { isLoadingLabel(it.text) }) throw ScenePending("游戏仍在加载")
@@ -169,7 +172,7 @@ internal suspend fun verifyNext(
                 if (!previousMatcher.arrived(previous,frame,labels)) throw ScenePending("未匹配上一个已确认标志")
             }
             val hit = matcher.find(target,frame,labels) ?: throw ScenePending("未找到第 ${index+1} 步目标")
-            check(matcher.matchCount <= 1 && hit.positive && !hit.approval && safeIconPage(labels,hit.x,hit.y) &&
+            check(matcher.matchCount <= 1 && hit.positive && (manual || !hit.approval && safeIconPage(labels,hit.x,hit.y)) &&
                 (prior == null || hit == prior)) { "尚未回到第 ${index + 1} 步的目标画面" }
             if (reference!=null) {
                 val paused=checkNotNull(BitmapFactory.decodeByteArray(reference,0,reference.size)) { "无法核对暂停现场" }

@@ -95,6 +95,18 @@ class AutoApp : Application() {
     private var supplement by mutableStateOf<InsertionPoint?>(null)
     internal val inserting get() = supplement != null
     internal val recordingPoint get() = supplement
+    internal val pendingTap get() = player?.tapPrompt?.takeIf { paused && !switching && busy.isBlank() &&
+        !cancelBatch && !savingDebugEdit && recorder == null && it.script === inProgress && displayId > 0 }
+
+    internal fun decidePendingTap(point:com.konpaku.autoapp.engine.TapPrompt,
+                                  choice:com.konpaku.autoapp.engine.TapDecision, display:Int) {
+        if (display != displayId || pendingTap !== point || player?.decideTap(point,choice) != true) {
+            notice = "暂停位置或虚拟屏已变化，请重新核对"
+            return
+        }
+        togglePause()
+    }
+
     internal val canReviseReceipt get() = player?.receiptPoint?.takeIf { paused && !switching && busy.isBlank() &&
         recorder == null && it.script === inProgress && repairs.baseline(it.script) == it.script }
     internal val canInsert get() = player?.insertionPoint?.takeIf { paused && !switching && busy.isBlank() &&
@@ -767,7 +779,7 @@ class AutoApp : Application() {
                     // The player is still suspended in its original lookup. Nothing has to
                     // be inserted or replayed for a one-off demonstration.
                     withContext(Dispatchers.IO) {
-                        verifyNext(point.block,point.address.index,remote,store,vision)
+                        verifyNext(point.block,point.address.index,remote,store,vision,manual=true)
                         check(store.scripts().singleOrNull { it.id == source.id } == source && current()) {
                             "原脚本或暂停位置已改变"
                         }

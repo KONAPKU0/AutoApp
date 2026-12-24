@@ -6,6 +6,25 @@ AutoApp records and replays Android game routines on a virtual display. Record s
 
 **Android 10+ · ARM64 · Requires [Shizuku](https://shizuku.rikka.app/) · Simplified Chinese interface**
 
+## 8.0 · Build steps from screenshots and try a section
+
+Start with the target, choose how to find it, then define what should change. Use recorded frames for offline checks. **Live trials, debugging and recording send real input.** Repeated taps can submit an action more than once.
+
+| Version | What to try |
+| --- | --- |
+| 7.1 | Combine up to four result checks using any or all. Choose appearance, disappearance, or a change in a rectangular area. Sample the original frame for the latter two. If a disabled button keeps its shape, use a color change in its interior. |
+| 7.2 | Choose one tap, retry on an unchanged page, keep locating and tapping until the result appears, or send a fixed number at the original hit point. Set a minimum interval and total count including the first tap. Result timeouts have their own policy and pause by default. |
+| 7.3 | Build both sides of an ordinary branch from screenshots. Each side can use its own text, image, search area, color filter and threshold. Try both on the same frame to check for overlap. |
+| 7.4 | Select a scrollable region, direction and swipe limit. Tap a matching item, a relative offset, or a text button on the same row. When scrolling stops moving the list, lookup continues without additional swipes until timeout. |
+| 7.5 | Read a number, compare it, or set a bounded loop count. For 187/240, select the current value and divide by 10 to obtain 18. Variables last for one script round. Unreadable numbers are not treated as zero. |
+| 7.6 | Record missing actions at eligible paused targets inside ordinary branches and loops. The demonstration counts for the current pass. After a tap, correct its result without replaying the tap. You can also confirm the result, skip, or explicitly retry an unchanged text or image target once. Edit shared groups and special generated structures in the editor. |
+| 7.7 | Select consecutive top-level steps to replay offline or run live. Compare two frames to suggest a starting step. Pause at the end or start recording after a verified finish. Section trials tap once per step, pause on timeouts and do not update daily progress. |
+| 7.8 | Enable icon calibration and automatic optimization in image matching settings. AutoApp compares masks across distinct successful examples. The original rule runs first. Inspect or revoke locally validated candidates. |
+| 7.9 | Unresolved results hold the affected game while other games can proceed in order. Optional catch-up windows start at the original scheduled time and expire by local midnight. |
+| 8.0 | Expand the relevant target, recognition, outcome, timeout or delay settings as needed. Existing rules stay with the step. |
+
+Use 8.0 for scripts with these options. Earlier builds may ignore unfamiliar fields. All of these features work locally without a cloud model.
+
 ## 7.0 · Which routines still need your help?
 
 Open **托管 → 执行报告 → 长期验收** (Queue → Run reports → Trends) and choose 7 or 30 days. Each cell represents one game day, using that game's time zone and reset hour. Choose **逐日查看记录** to inspect individual attempts. The report highlights the script and step interrupted on the most days. Open the latest incident at that step to investigate.
@@ -202,7 +221,7 @@ Each lookup can inherit the script policy, pause, skip the current step, skip it
 
 **跳转至指定步骤** selects an enabled step later in the same block. The editor shows the destination and adjusts jumps and skip counts when you insert or reorder steps or apply review suggestions. If the target is removed, disabled, moved ahead of the source or moved outside the block, the timeout action changes to pause with a warning. Select a new destination or confirm the pause.
 
-Automatic skips apply only to missing targets. Loading and uncertain results after a tap still require attention. Single-step tests and debugging pause for inspection. A wait with its own policy runs independently of the preceding tap. Set an explicit result marker on that tap if necessary. A skipped script cannot satisfy a dependency.
+Automatic skips apply only to missing targets. Loading and uncertain results after a tap still require attention. A separate outcome timeout policy is available under tap settings. Single-step tests and debugging pause for inspection. A wait with its own policy runs independently of the preceding tap. Set an explicit result marker on that tap if necessary. A skipped script cannot satisfy a dependency.
 
 ## Upgrading from 1.4 to 2.x
 

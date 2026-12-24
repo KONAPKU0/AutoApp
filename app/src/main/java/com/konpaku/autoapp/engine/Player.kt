@@ -116,11 +116,26 @@ class Player(
     private class ReceiptEdit(val point: ReceiptPoint, val result: Outcome, val update: Script?)
     @Volatile private var receipt: ReceiptPoint? = null
     @Volatile private var receiptEdit: ReceiptEdit? = null
+    @Volatile private var prompt: TapPrompt? = null
+    @Volatile private var decision: Pair<TapPrompt,TapDecision>? = null
+    internal val tapPrompt get() = prompt?.takeIf { gate.state == State.PAUSED && !debugging }
+
+    @Synchronized internal fun decideTap(point:TapPrompt, action:TapDecision): Boolean {
+        if (tapPrompt !== point || !point.allows(action) || decision != null || receiptEdit != null || reached != null)
+            return false
+        decision = point to action
+        prompt = null
+        receipt = null
+        pausedPoint = null
+        return true
+    }
+
     internal val receiptPoint get() = receipt?.takeIf { gate.state == State.PAUSED && !debugging }
 
     internal fun reviseReceipt(point: ReceiptPoint, result: Outcome, saved: Script?) {
         check(receiptPoint === point && !trialRun && !auxiliary &&
             (saved == null || saved == point.withMarker(result))) { "暂停位置或结果已改变" }
+        prompt = null
         receiptEdit = ReceiptEdit(point,result,saved)
         receipt = null
         pausedPoint = null
@@ -303,6 +318,8 @@ class Player(
         return try { runOnWorker(queue,trial,onSegment) }
         finally {
             debug = null
+            prompt = null
+            decision = null
             occupied.set(false)
         }
     }
@@ -426,7 +443,7 @@ class Player(
                 }
             }
             val status = when {
-                skipped > 0 -> "已完成 ${queue.size-failed-blocked-skipped} 项 · 超时跳过 $skipped 项" +
+                skipped > 0 -> "已完成 ${queue.size-failed-blocked-skipped} 项 · 跳过 $skipped 项" +
                     (if (failed > 0) " · 失败跳过 $failed 项" else "") +
                     (if (blocked > 0) " · 前置未通过 $blocked 项" else "")
                 blocked > 0 -> "已完成 ${queue.size-failed-blocked} 项 · 失败跳过 $failed 项 · 前置未通过 $blocked 项"
@@ -458,7 +475,7 @@ class Player(
         }
     }
 
-    private fun skipSummary(count: Int) = if (count > 0) " · 超时跳过 $count 步" else ""
+    private fun skipSummary(count: Int) = if (count > 0) " · 跳过 $count 步" else ""
 
     private fun saveFailure(script: Script, reason: String, privateScreen: Boolean) {
         if (!trialRun && !auxiliary) {
@@ -825,7 +842,7 @@ class Player(
                     matchedAnyTarget = true
                     confirmed = !hit.positive || step.kind == Kind.WAIT_TEXT ||
                         step.kind == Kind.WAIT_IMAGE || (step.verifyResult && step.resultMarker(next) != null)
-                    if (!trialRun && script.steps.getOrNull(index - 1) === step && hit.positive &&
+                    if (!trialRun && !batchGuard.manualInput && script.steps.getOrNull(index - 1) === step && hit.positive &&
                         confirmed && !unverifiedAction && !hit.approval) {
                         runCatching { journal?.save(scheduledVersion(script),round,totalRounds,index,queued) }
                     }
@@ -850,8 +867,8 @@ class Player(
         var interrupted = false
     }
 
-    /** Keep the pending action outside the pause/resume loop. Once dispatched, a timeout, manual
-     * pause or device error can only return to observation, never to the initial tap. */
+    /** A normal resume never replays a dispatched tap. A separately confirmed extra
+     * tap is bound to this lookup and must re-match the original target. */
     private suspend fun perform(
         script: Script, matcher: FrameMatcher, step: Step, next: Step?, inject: Boolean, progress: (String) -> Unit,
     ): Hit {
@@ -1017,11 +1034,103 @@ class Player(
             recovering = null
         }
 
+        private val manualRetry = ManualRetry()
+
+        private fun preparePrompt() {
+            if (attempted && sent != null && result != null && step.kind.isTap() && shifted == null &&
+                !debugging && !trialRun && !auxiliary && recovering == null && decision == null && receiptEdit == null) {
+                prompt = TapPrompt(scheduledVersion(script),step,manualRetry.available(step))
+            }
+        }
+
+        private suspend fun tapOnce(target:Target, marker:Outcome) {
+            check(manualRetry.available(step))
+            fun sample(image:Bitmap) {
+                check(image.width == script.game.width && image.height == script.game.height) { "屏幕规格已变化" }
+                val labels = matcher.read(image)
+                check(!labels.loading()) { "页面仍在加载" }
+                check(!matcher.arrived(marker,image,labels,beforeTap=true)) { "已发现结果，请继续核实" }
+                val hit = matcher.find(step,image,labels)
+                check(matchingRetry(target.hit,hit,matcher.matchCount)) { "原目标不再唯一或位置已变化" }
+            }
+            checkRunning()
+            verify(script)
+            val first = capture(script.game.pkg)
+            try {
+                sample(first)
+                delay(250)
+                checkRunning()
+                verify(script)
+                val fresh = capture(script.game.pkg)
+                try {
+                    sample(fresh)
+                    check(matcher.sameTarget(first,fresh,target.hit)) { "目标仍在变化" }
+                    checkRunning()
+                    gesture(script,step,target.hit) {
+                        verify(script)
+                        manualRetry.take(step)
+                        target.clicks++
+                    }
+                    target.clickedAt = SystemClock.uptimeMillis()
+                    target.watch.defer(target.clickedAt)
+                } finally { fresh.recycle() }
+            } finally { first.recycle() }
+        }
+
         private suspend fun lookupLoop(): Hit {
             while (true) {
+                if (gate.state == State.PAUSING) preparePrompt()
                 awaitRunning(sent)
+                prompt = null
                 insertion = null
                 receipt = null
+                val choice = decision
+                if (choice != null) {
+                    decision = null
+                    val (point,action) = choice
+                    val target = checkNotNull(sent)
+                    check(point.script === scheduledVersion(script) && point.step === step && attempted && point.allows(action))
+                    if (!runCatching { device.valid(script.game.pkg) }.getOrDefault(false)) {
+                        lastFailure = "虚拟屏已断开，本次手动选择已取消"
+                        preparePrompt()
+                        if (gate.acknowledged(State.RUNNING)) onPause(lastFailure)
+                        continue
+                    }
+                    manualTouch()
+                    journal?.invalidate()
+                    target.interrupted = true
+                    target.watch.suspendRetries()
+                    target.iconSample = null
+                    trial = null
+                    pausedPoint = null
+                    event("MANUAL","人工协助 · ${action.label}")
+                    progress("人工协助 · ${action.label}")
+                    when (action) {
+                        TapDecision.ACCEPT -> {
+                            lastFailure = ""
+                            failureImage = ""
+                            return target.hit
+                        }
+                        TapDecision.STEP, TapDecision.SCRIPT -> {
+                            unverifiedAction = true
+                            missingReceipt = true
+                            if (action == TapDecision.SCRIPT) throw SkipScript("人工跳过本脚本",false)
+                            throw SkipSteps(0,true)
+                        }
+                        TapDecision.RETRY -> try {
+                            tapOnce(target,receiptOverride ?: requireNotNull(result))
+                        } catch (e: CancellationException) { throw e }
+                        catch (e: Finished) { throw e }
+                        catch (_: Interrupted) { continue }
+                        catch (e: Exception) {
+                            release()
+                            lastFailure = "手动重试未确认 · ${e.message ?: "请核对现场"}"
+                            preparePrompt()
+                            if (gate.acknowledged(State.RUNNING)) onPause(lastFailure)
+                            continue
+                        }
+                    }
+                }
                 receiptEdit?.let { edit ->
                     receiptEdit = null
                     val dispatched = checkNotNull(sent)
@@ -1341,6 +1450,7 @@ class Player(
                         if (!routeError && !trialRun && e !is ManualScreen && currentStep > 0 && recovering == null &&
                             (!attempted || sent != null))
                             pausedPoint = script.livePoint(currentStep-1,step,sent != null)
+                        if (!routeError && e is Miss) preparePrompt()
                         if (!routeError && e is Miss && !debugging && !trialRun && !auxiliary && attempted &&
                             sent != null && shifted == null && recovering == null && result != null) {
                             val source = scheduledVersion(script)
