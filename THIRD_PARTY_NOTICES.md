@@ -4,6 +4,10 @@ AutoApp adapts the virtual display, touch mapping, native capture, EGL preview a
 
 ## 当前版本的组件
 
+AutoApp 5.1 adapts the scheduled PIN wake sequence, polling, prompt waiting and dismissal callback from MAA-Meow's `remote/internal/WakeUnlockController.kt`, `Polling.kt` and `WakeKeyguardSupport.kt` under the same AGPL-3.0 license. AutoApp uses its own local credential store, one-shot schedule authorization and System UI recipient checks.
+
+AutoApp 5.1 复用了 MAA-Meow 的定时唤醒、锁屏回调及等待逻辑。适配部分包括本机凭据存储、一次性定时授权和系统界面接收方检查。许可同上。
+
 AutoApp 从 [Aliothmoon/MAA-Meow](https://github.com/Aliothmoon/MAA-Meow) 适配了虚拟屏、触控规划、指针映射、原生采集、EGL 预览及相关测试。修改包括拆分独立的 Shizuku 用户服务、替换跨进程画面传递方式、去除 MaaCore 工作进程依赖并限制触控目标。上游授权采用 [GNU AGPL-3.0](LICENSE)。
 
 主要依赖与版本见 [app/build.gradle](app/build.gradle)。下表列出直接使用的主要组件，第三方组件保留各自的版权和许可证。

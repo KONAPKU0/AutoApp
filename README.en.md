@@ -6,6 +6,14 @@ AutoApp records and replays Android game routines on a virtual display. Record s
 
 **Android 10+ · ARM64 · Requires [Shizuku](https://shizuku.rikka.app/) · Simplified Chinese interface**
 
+## 5.1 · Scheduled wake and PIN unlock
+
+Save an automatic schedule in **托管 → 定时设置**, then select **设置 PIN** on the schedule card. This optional feature is off by default. It requires a compatible lock screen, Shizuku, and a 4–16 digit device PIN for the primary user. Unlock manually once after reboot. Manual runs, reminders, test notifications and empty queues do not request unlocking.
+
+AutoApp encrypts the PIN locally using Android Keystore and excludes it from script exports. The local Shizuku wake service needs the PIN during unlock. An unattended unlocked phone is accessible to others. Normal system locking applies after the task. An unconfirmed PIN attempt suspends further attempts until you reconfigure it. Turning off the schedule retains the PIN. Select **关闭并删除** to remove it.
+
+Try a wait-only script with one scheduled run before leaving the phone unattended. Avoid overlapping automation apps. If the system input recipient cannot be verified, the run stops.
+
 ## 5.0 · Recording and background recovery
 
 | Version | How to use it |

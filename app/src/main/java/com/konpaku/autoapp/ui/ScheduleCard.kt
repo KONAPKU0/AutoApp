@@ -70,6 +70,8 @@ internal fun ScheduleCard(host:AutoApp, ready:Boolean, selected:Int, now:Instant
             }
             if (scheduler.latest.isNotBlank()) Text(scheduler.latest,
                 style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            HorizontalDivider(Modifier.padding(top=8.dp))
+            ScheduledPinSection(host,ready,rule.mode==ScheduleMode.AUTO)
         }
     }
     if (!editing) return
@@ -118,6 +120,8 @@ internal fun ScheduleCard(host:AutoApp, ready:Boolean, selected:Int, now:Instant
                 else Text("请至少选择一天",color=MaterialTheme.colorScheme.error)
                 if (mode==ScheduleMode.AUTO) {
                     Text("到点按托管页的勾选和顺序继续未完成任务。当前已选 $selected 个流程，日期按各游戏刷新时间判断。",
+                        style=MaterialTheme.typography.bodySmall)
+                    Text("如需在锁屏时自动输入数字 PIN，请保存后在「定时托管」卡片单独设置。测试提醒不会触发解锁。",
                         style=MaterialTheme.typography.bodySmall)
                     if (selected==0) Text("请先在托管页勾选流程",color=MaterialTheme.colorScheme.error)
                     Text("请保持 Shizuku 可用。已有虚拟屏、正在执行、迟到超过 10 分钟或需要核实时不自动启动。游戏可能联网，遇到验证会暂停。",

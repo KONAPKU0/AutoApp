@@ -37,6 +37,7 @@ class AutoApp : Application() {
     internal val edits = EditStack()
     val ledger by lazy { DailyLedger(File(store.root,"ledger")) }
     internal val scheduler by lazy { BatchScheduler(this) }
+    internal val scheduledPin by lazy { ScheduledPinStore(this) }
     internal var checkingDevice = false
     internal var configuringBatch = false
     internal var preparingAlarm = false
@@ -907,6 +908,14 @@ class AutoApp : Application() {
                 }
                 check(!alarmCancelled && service === caller && scheduler.stillValid(grant)) { "定时任务已取消或过期" }
                 check(link.access == DeviceLink.Access.READY) { "请检查 Shizuku 运行状态和授权后手动启动" }
+                if (scheduledPin.state.value != PinState.OFF) {
+                    status = "正在核对定时解锁条件"
+                    caller.update()
+                    unlockForSchedule {
+                        !alarmCancelled && preparingAlarm && service === caller &&
+                            link.access == DeviceLink.Access.READY && scheduler.stillValid(grant)
+                    }
+                }
                 launchQueue(runs.first().queue,null,runs,true,null,grant)
             } finally { preparingAlarm = false }
         }
