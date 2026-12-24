@@ -122,6 +122,31 @@ class BatchScheduleTest {
         assertTrue(reopened.scheduledQueue(plans,scripts).isEmpty())
     }
 
+    @Test fun reviewHoldsOnlyThatGameAndPreservesItsRecord() {
+        val ledger = DailyLedger(temp.root) { monday }
+        val scripts = listOf("a","b","c").map { Script(Game("demo.$it",it),it,listOf(Step("等待",Kind.WAIT_TEXT,text="主页"))) }
+        val plans = scripts.map { FlowPlan(it.game,it.name,parts=listOf(FlowPart(it.id))) }
+        ledger.configure(plans.map { it.id },plans.map { it.id }.toSet())
+        ledger.mark(ledger.scheduledQueue(plans,scripts).first(),0,TaskState.RUNNING)
+        val reopened = DailyLedger(temp.root) { monday }
+        val runs = reopened.scheduledQueue(plans,scripts)
+        assertEquals(listOf("b","c"),runs.map { it.plan.name })
+        reopened.validate(runs,plans,scripts,true)
+        assertEquals(TaskState.REVIEW,reopened.snapshot.value.records.single().state)
+    }
+
+    @Test fun busyWindowUsesOriginalDeadlineAndOneLiveId() {
+        assertNull(t.whenIdle(monday,shanghai))
+        val active=t.copy(rule=daily.copy(catchUpMinutes=30))
+        val next=active.whenIdle(monday,shanghai)!!
+        assertEquals(t.due,next.due)
+        assertEquals(t.due+60000,next.alarmAt)
+        assertEquals(AlarmDecision.IGNORE,next.decision(active.id,monday.plusSeconds(90),shanghai,true))
+        assertEquals(AlarmDecision.RUN,next.decision(next.id,monday.plusSeconds(1700),shanghai,true))
+        assertNull(next.whenIdle(monday.plusSeconds(1790),shanghai))
+        assertEquals(AlarmDecision.MISSED,next.decision(next.id,monday.plusSeconds(1801),shanghai,true))
+    }
+
     @Test fun laterGamesMustNotStartAfterTheirServerDayRollsOver() {
         var clock = before
         val ledger = DailyLedger(temp.root) { clock }

@@ -114,7 +114,10 @@ class DailyLedgerTest {
         assertEquals(TaskState.REVIEW, review.state)
         assertEquals(4, review.step)
         assertEquals(TaskState.REVIEW, restored.snapshot.value.history.single { it.partId == review.partId }.state)
-        for (mode in BatchMode.values()) {
+        val independent = restored.planBatch(flows, scripts, BatchMode.REMAINING)
+        assertEquals(listOf(mainland), independent.map { it.plan })
+        assertEquals(review,restored.snapshot.value.records.single())
+        for (mode in listOf(BatchMode.ALL,BatchMode.FAILED)) {
             assertThrows(IllegalStateException::class.java) { restored.planBatch(flows, scripts, mode) }
         }
         assertThrows(IllegalStateException::class.java) { restored.forPlan(plan, scripts) }

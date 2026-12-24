@@ -128,7 +128,15 @@ data class LedgerSnapshot(
         val byId = scripts.associateBy { it.id }
         val runId = UUID.randomUUID().toString()
         val skipped = mutableListOf<TaskRecord>()
-        val runs = plans.mapNotNull { plan ->
+        // One unresolved game must never block an independent game in the serial queue.
+        val blockedGames = if (mode != BatchMode.REMAINING) emptySet() else plans.filter { plan ->
+            val day = setting(plan.game).dateAt(instant)
+            val parts = plan.todaysParts(day)
+            parts.isNotEmpty() && ((plan.launchId.isNotBlank() && record(plan,day,null)?.state==TaskState.REVIEW) ||
+                parts.any { record(plan,day,it)?.state == TaskState.REVIEW })
+        }.map { it.game.pkg }.toSet()
+        val independent = plans.filterNot { it.game.pkg in blockedGames }
+        val runs = independent.ifEmpty { plans }.mapNotNull { plan ->
             val calendar = setting(plan.game)
             val date = calendar.dateAt(instant)
             val parts = plan.todaysParts(date)

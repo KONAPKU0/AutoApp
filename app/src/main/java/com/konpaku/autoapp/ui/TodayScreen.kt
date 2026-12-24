@@ -60,6 +60,7 @@ internal fun TodayScreen(host: AutoApp, check: (TaskRecord) -> Unit) {
     }
     val primary = when {
         host.active -> if (host.game == null) "执行中" else "查看游戏画面"
+        board.canContinueOthers -> "执行其他游戏"
         board.checks.isNotEmpty() -> "核实任务结果"
         board.total > 0 && board.remaining == 0 -> "查看执行报告"
         board.remaining > 0 -> "执行剩余日常"
@@ -72,6 +73,7 @@ internal fun TodayScreen(host: AutoApp, check: (TaskRecord) -> Unit) {
     val action: () -> Unit = {
         when {
             host.active -> { if (host.game != null) host.screen = "预览" }
+            board.canContinueOthers -> run()
             board.checks.isNotEmpty() -> check(board.checks.first())
             board.total > 0 && board.remaining == 0 -> host.screen = "执行报告"
             board.remaining > 0 -> run()
@@ -172,6 +174,7 @@ private fun TodayHeader(board: TodayBoard, primary: String, enabled: Boolean, ac
                     val info = when {
                         board.selected == 0 -> "选择流程后，可在这里一键执行。"
                         board.total == 0 -> "已按各游戏的重置时间和执行日期筛选。"
+                        board.canContinueOthers -> "待核实的游戏将保留，其余游戏按顺序运行。"
                         board.checks.isNotEmpty() -> "确认上次结果后才能继续。"
                         board.failures > 0 -> "${board.failures} 项异常，展开游戏查看原因"
                         board.remaining == 0 -> "${board.games.size} 款游戏 · 已验证 ${board.verified} 项"

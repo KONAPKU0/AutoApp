@@ -36,13 +36,16 @@ internal data class TodayBoard(
     val verified = games.sumOf { it.done }
     val remaining = total - verified
     val checks = rows.mapNotNull { it.record?.takeIf { r -> r.state == TaskState.REVIEW } }
+    private val held = rows.filter { it.state == TaskState.REVIEW }.map { it.plan.game.pkg }.toSet()
+    private val runnable = rows.filter { it.part != null && it.state != TaskState.VERIFIED && it.plan.game.pkg !in held }
+    val canContinueOthers = held.isNotEmpty() && runnable.isNotEmpty()
     val failures = rows.count { it.state == TaskState.FAILED }
     val running = rows.firstOrNull { it.state == TaskState.RUNNING }
 
     /** A reset while the app is open must not authorize a newly due task, even in the same plan. */
     fun matches(runs: List<BatchRun>): Boolean {
-        if (checks.isNotEmpty() || running != null || remaining == 0) return false
-        val expected = rows.filter { it.part != null && it.state != TaskState.VERIFIED }
+        if (running != null || runnable.isEmpty()) return false
+        val expected = runnable
         val actual = runs.flatMap { run -> run.items.filter { it.part != null }.map { run to it } }
         return expected.size == actual.size && expected.indices.all { i ->
             val row = expected[i]

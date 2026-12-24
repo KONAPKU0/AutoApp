@@ -99,8 +99,8 @@ internal class BatchScheduler(private val host: AutoApp) {
     private fun arm(t: AlarmTicket) {
         if (t.id.isEmpty()) return
         val intent = requireNotNull(operation(t.id, PendingIntent.FLAG_UPDATE_CURRENT))
-        if (t.exact && exactAllowed) alarm.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,t.due,intent)
-        else if (!t.exact) alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,t.due,intent)
+        if (t.exact && exactAllowed) alarm.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,t.alarmAt,intent)
+        else if (!t.exact) alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,t.alarmAt,intent)
         else error("精确闹钟未授权，请重新设置")
     }
 
@@ -143,10 +143,10 @@ internal class BatchScheduler(private val host: AutoApp) {
         val now = Instant.now()
         val exact = old.rule.mode == ScheduleMode.AUTO && exactAllowed
         if (!force && old.zoneId == zone.id && old.exact == exact && old.id.isNotBlank()) {
-            if (old.due > now.toEpochMilli()) {
+            if (old.alarmAt > now.toEpochMilli()) {
                 // Re-arm even after a force-stop cleared the platform alarm.
                 if (runCatching { arm(old) }.isSuccess) { issue = ""; return }
-            } else if (now.toEpochMilli() - old.due < 600_000L &&
+            } else if (now.toEpochMilli() - old.alarmAt < maxOf(600_000L,old.rule.catchUpMinutes*60_000L) &&
                 operation(old.id,PendingIntent.FLAG_NO_CREATE) != null) return
         }
         replace(old.plan(old.rule,now,zone,exactAllowed))
@@ -159,6 +159,14 @@ internal class BatchScheduler(private val host: AutoApp) {
         val decision = current.decision(token,now,zone,exactAllowed)
         if (decision == AlarmDecision.IGNORE) return
         if (decision == AlarmDecision.REPLAN) { restore(force = true); return }
+        if (decision == AlarmDecision.RUN && readyForAuto && pending == null && !host.availableForSchedule) {
+            current.whenIdle(now,zone)?.let { retry ->
+                if (replace(retry)) {
+                    if (current.retryAt == 0L) report("定时托管等待空闲","按设置在计划后 ${current.rule.catchUpMinutes} 分钟内补跑")
+                } else report("补跑登记失败", issue)
+                return
+            }
+        }
         val day = Instant.ofEpochMilli(current.due).atZone(zone).toLocalDate().toString()
         if (!replace(current.plan(current.rule,now,zone,exactAllowed,day))) {
             report("定时托管未启动",issue)

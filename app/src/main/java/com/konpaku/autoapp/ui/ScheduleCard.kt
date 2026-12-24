@@ -78,12 +78,13 @@ internal fun ScheduleCard(host:AutoApp, ready:Boolean, selected:Int, now:Instant
     var mode by remember { mutableStateOf(rule.mode) }
     var hour by remember { mutableIntStateOf(rule.hour) }
     var minute by remember { mutableIntStateOf(rule.minute) }
+    var catchUp by remember { mutableIntStateOf(rule.catchUpMinutes) }
     var days by remember { mutableStateOf(rule.days) }
     var error by remember { mutableStateOf("") }
     fun settings(intent:Intent) {
         runCatching { owner.startActivity(intent) }.onFailure { error="请从手机系统设置中打开相应权限" }
     }
-    val candidate = days.takeIf { it.isNotEmpty() }?.let { BatchSchedule(mode,hour,minute,it) }
+    val candidate = days.takeIf { it.isNotEmpty() }?.let { BatchSchedule(mode,hour,minute,it,catchUp) }
     val canSave = mode == ScheduleMode.OFF || (candidate != null && alerts &&
         (mode != ScheduleMode.AUTO || (exact && autoAlerts && selected > 0)))
     AlertDialog(onDismissRequest={editing=false},title={Text("定时托管")},text={
@@ -124,7 +125,13 @@ internal fun ScheduleCard(host:AutoApp, ready:Boolean, selected:Int, now:Instant
                     Text("如需在锁屏时自动输入数字 PIN，请保存后在「定时托管」卡片单独设置。测试提醒不会触发解锁。",
                         style=MaterialTheme.typography.bodySmall)
                     if (selected==0) Text("请先在托管页勾选流程",color=MaterialTheme.colorScheme.error)
-                    Text("请保持 Shizuku 可用。已有虚拟屏、正在执行、迟到超过 10 分钟或需要核实时不自动启动。游戏可能联网，遇到验证会暂停。",
+                    Text("到点忙碌时，空闲后补跑")
+                    Row(horizontalArrangement=Arrangement.spacedBy(4.dp)) {
+                        listOf(0,30,60,120).forEach { m ->
+                            FilterChip(catchUp==m,{catchUp=m},{Text(if (m==0) "关闭" else "${m}分")})
+                        }
+                    }
+                    Text("按原定时间计算，跨自然日失效。仅在尚未启动时补跑，重查游戏日和剩余任务。请保持 Shizuku 可用。",
                         style=MaterialTheme.typography.bodySmall)
                     if (!exact && Build.VERSION.SDK_INT >= 31) {
                         Text("自动运行需要闹钟权限，也可选择仅提醒。")

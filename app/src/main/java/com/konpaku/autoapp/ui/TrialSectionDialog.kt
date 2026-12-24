@@ -39,7 +39,7 @@ private suspend fun suggestedStarts(host: AutoApp, script: Script, display: Int)
                         }
                         val result = if (step.verifyResult) step.resultMarker(script.steps.getOrNull(i+1)) else null
                         if (result != null && matcher.arrived(result,frame,words,beforeTap=true)) null
-                        else StartHint(i,hit.x,hit.y,hit.positive,hit.page,type)
+                        else StartHint(i,hit.x,hit.y,hit.positive,hit.page,type,hit.reading?.raw)
                     } catch (e: CancellationException) { throw e }
                     catch (_: Exception) { null } // Missing assets and ambiguous targets cannot nominate a start.
                 }

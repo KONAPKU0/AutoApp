@@ -16,8 +16,10 @@ internal data class BatchSchedule(
     val hour: Int = 8,
     val minute: Int = 0,
     val days: Set<Int> = (1..7).toSet(),
+    val catchUpMinutes: Int = 0,
 ) {
     init {
+        require(catchUpMinutes in 0..240)
         require(hour in 0..23 && minute in 0..59)
         require(days.isNotEmpty() && days.all { it in 1..7 })
     }
@@ -47,6 +49,7 @@ internal data class AlarmTicket(
     val zoneId: String = "",
     val exact: Boolean = false,
     val consumedDay: String = "",
+    val retryAt: Long = 0L,
 ) {
     fun plan(schedule: BatchSchedule, now: Instant, zone: ZoneId, canExact: Boolean,
              consumed: String = if (schedule == rule) consumedDay else ""): AlarmTicket {
@@ -55,15 +58,27 @@ internal data class AlarmTicket(
             canExact && schedule.mode == ScheduleMode.AUTO, consumed)
     }
 
+    val alarmAt: Long get() = maxOf(due, retryAt)
+
+    /** The ID changes for each re-arm. The slot deadline remains relative to the original due time. */
+    fun whenIdle(now: Instant, zone: ZoneId): AlarmTicket? {
+        if (rule.catchUpMinutes <= 0 || !exact || decision(id, now, zone, true) != AlarmDecision.RUN) return null
+        val retry = now.plusSeconds(60)
+        if (retry.toEpochMilli() > due + rule.catchUpMinutes * 60_000L ||
+            retry.atZone(zone).toLocalDate() != Instant.ofEpochMilli(due).atZone(zone).toLocalDate()) return null
+        return copy(id=UUID.randomUUID().toString(),retryAt=retry.toEpochMilli())
+    }
+
     fun decision(received: String?, now: Instant, zone: ZoneId, canExact: Boolean): AlarmDecision {
         if (rule.mode == ScheduleMode.OFF || id.isBlank() || id != received || due <= 0) return AlarmDecision.IGNORE
         val whenDue = Instant.ofEpochMilli(due)
         val date = whenDue.atZone(zone).toLocalDate()
+        if (retryAt > 0 && now.toEpochMilli() < retryAt) return AlarmDecision.IGNORE
         if (zone.id != zoneId || now < whenDue || date.toString() == consumedDay ||
             rule.next(whenDue.minusMillis(1), zone) != whenDue) return AlarmDecision.REPLAN
         if (now.atZone(zone).toLocalDate() != date) return AlarmDecision.MISSED
         if (rule.mode != ScheduleMode.AUTO || !exact || !canExact) return AlarmDecision.REMIND
-        return if (now > whenDue.plusSeconds(600)) AlarmDecision.MISSED else AlarmDecision.RUN
+        return if (now > whenDue.plusSeconds(if (rule.catchUpMinutes == 0) 600 else rule.catchUpMinutes * 60L)) AlarmDecision.MISSED else AlarmDecision.RUN
     }
 }
 

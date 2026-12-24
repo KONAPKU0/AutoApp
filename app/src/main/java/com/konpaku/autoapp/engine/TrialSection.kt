@@ -27,13 +27,13 @@ internal data class TrialSection(val first: Int, val last: Int, val append: Bool
 /** A coordinate alone cannot identify the player's position. */
 internal fun Step.possibleStart() = enabled && kind in setOf(Kind.TAP_TEXT,Kind.TAP_IMAGE,Kind.WAIT_TEXT,Kind.WAIT_IMAGE,Kind.IF)
 
-internal data class StartHint(val index: Int, val x: Int, val y: Int, val side: Boolean, val page: Int?, val label: String)
+internal data class StartHint(val index: Int, val x: Int, val y: Int, val side: Boolean, val page: Int?, val label: String, val reading: Int? = null)
 
 internal fun stableStarts(first: List<StartHint>, fresh: List<StartHint>): List<StartHint> {
     val prior = first.associateBy { it.index }
     return fresh.filter { candidate ->
         val initial = prior[candidate.index]
-        initial != null && initial.page == candidate.page && initial.side == candidate.side &&
+        initial != null && initial.reading == candidate.reading && initial.page == candidate.page && initial.side == candidate.side &&
             kotlin.math.abs(initial.x - candidate.x) <= 6 && kotlin.math.abs(initial.y - candidate.y) <= 6
     }
 }
