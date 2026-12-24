@@ -29,6 +29,7 @@ internal fun SimulationDialog(host: AutoApp, script: Script, close: () -> Unit, 
     var message by remember(script,cycle) { mutableStateOf("读取本地素材…") }
     var issuesOnly by rememberSaveable(script.id) { mutableStateOf(false) }
     var paths by rememberSaveable(script.id) { mutableStateOf(false) }
+    var scenes by rememberSaveable(script.id) { mutableStateOf(false) }
     var scenario by rememberSaveable(script.id) { mutableStateOf(PathScenario.RECORDED) }
     val ready = !host.active && host.busy.isBlank()
     LaunchedEffect(script,cycle) {
@@ -76,11 +77,38 @@ internal fun SimulationDialog(host: AutoApp, script: Script, close: () -> Unit, 
         } else {
             val shown = if (issuesOnly) current.rows.filter { it.attention } else current.rows
             Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal=16.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                FilterChip(!paths && !issuesOnly,{ paths=false; issuesOnly=false },{ Text("全部 ${current.rows.size}") })
-                FilterChip(!paths && issuesOnly,{ paths=false; issuesOnly=true },{ Text("需核对 ${current.failures+current.checks}") })
-                FilterChip(paths,{ paths=true },{ Text("路径推演") })
+                FilterChip(!scenes && !paths && !issuesOnly,{ scenes=false; paths=false; issuesOnly=false },{ Text("全部 ${current.rows.size}") })
+                FilterChip(!scenes && !paths && issuesOnly,{ scenes=false; paths=false; issuesOnly=true },{ Text("需核对 ${current.failures+current.checks}") })
+                FilterChip(paths && !scenes,{ scenes=false; paths=true },{ Text("路径推演") })
+                FilterChip(scenes,{ scenes=true },{ Text("页面关系") })
             }
-            if (paths) {
+            if (scenes) {
+                val graph = remember(current) { SceneGraph(current.rows) }
+                LazyColumn(Modifier.weight(1f).fillMaxWidth(),contentPadding=PaddingValues(16.dp),
+                    verticalArrangement=Arrangement.spacedBy(10.dp)) {
+                    item {
+                        Text("识别出 ${graph.pages.size} 个页面 · ${graph.edges.size} 项有画面依据",style=type.titleMedium)
+                        Text("按录制画面的文字和布局归组。至少需要两个不同位置的标志。页面相似不能证明操作成功，不改变点击位置。",style=type.bodySmall)
+                    }
+                    items(graph.edges) { edge ->
+                        val row=edge.row
+                        val step=row.address.step(script)
+                        OutlinedCard(Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(5.dp)) {
+                                Text(row.address.label(script)+" · "+step.name,style=type.titleSmall)
+                                Text(graph.label(edge.from)+"  →  "+graph.label(edge.to),color=colors.primary)
+                                if (step.kind.isTap()) {
+                                    val around=row.origin?.neighbours(step.x*1000/script.game.width,step.y*1000/script.game.height).orEmpty()
+                                    if (around.isNotEmpty()) Text("点击附近 · "+around.joinToString("、"),style=type.bodySmall)
+                                }
+                                if (edge.from!=null && edge.from==edge.to && row.attention)
+                                    Text("前后页面相似，请检查局部状态变化或加载过渡。",color=colors.error)
+                                TextButton({ edit(row.address,false) },enabled=ready) { Text("查看这一步") }
+                            }
+                        }
+                    }
+                }
+            } else if (paths) {
                 val path = remember(current,scenario) { script.simulatePath(current,scenario,host.vision.adaptiveWaitSeconds) }
                 Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal=16.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                     PathScenario.entries.forEach { option ->

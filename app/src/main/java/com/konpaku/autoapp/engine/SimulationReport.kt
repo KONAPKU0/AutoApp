@@ -35,6 +35,8 @@ internal data class SimulationRow(
     val witnesses: List<TestedFrame> = emptyList(),
     val notes: List<String> = emptyList(),
     val unstable: Boolean = false,
+    val origin: Scene? = null,
+    val destination: Scene? = null,
 ) {
     // A failure screenshot can be from either side of a dispatch. Never score it as a positive test.
     val tested = witnesses.count { !it.incident && it.probe.status in setOf(SimulationStatus.MATCH,SimulationStatus.FAILED) }

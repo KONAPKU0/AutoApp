@@ -75,11 +75,16 @@ internal class OfflineSimulation(
         }
         val beforeBytes = load(before)
         val original = beforeBytes?.let { seen += fingerprint(it); decode(it) }
+        var from:Scene? = null
+        var to:Scene? = null
         try {
             val target = when {
                 before.isBlank() -> review("缺少目标画面，请补拍")
                 original == null -> failed("目标画面损坏、过大或分辨率不符")
-                else -> probe(original) { lines -> checkTarget(step,marker,original,lines) }
+                else -> probe(original) { lines ->
+                    from = script.game.scene(lines)
+                    checkTarget(step,marker,original,lines)
+                }
             }
             val finish = when {
                 !step.kind.isTap() || target.status == SimulationStatus.SKIP -> null
@@ -91,7 +96,10 @@ internal class OfflineSimulation(
                     val image = data?.let { seen += fingerprint(it); decode(it) }
                     if (image == null) failed("结果画面损坏、过大或分辨率不符")
                     else try {
-                        val result = probe(image) { lines -> checkResult(step,marker,image,lines) }
+                        val result = probe(image) { lines ->
+                            to = script.game.scene(lines)
+                            checkResult(step,marker,image,lines)
+                        }
                         result.copy(detail = after.second + " · " + result.detail)
                     } finally { image.recycle() }
                 }
@@ -145,7 +153,13 @@ internal class OfflineSimulation(
             }
             if (step.before.isBlank() && before.isNotBlank()) notes += "借用上一步的结果截图"
             if (step.kind == Kind.IF) notes += "两侧子步骤分别检查，不据此推断实际执行路径"
-            return SimulationRow(address,target,finish,witnesses,notes,track.unstable || step.lostJump)
+            if (step.kind.isTap() && to==null && after!=null && finish?.status==SimulationStatus.CHECK && marker==null) {
+                load(after.first)?.let(::decode)?.let { image ->
+                    try { probe(image) { lines -> to=script.game.scene(lines); finish } }
+                    finally { image.recycle() }
+                }
+            }
+            return SimulationRow(address,target,finish,witnesses,notes,track.unstable || step.lostJump,from,to)
         } finally { original?.recycle() }
     }
 
