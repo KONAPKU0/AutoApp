@@ -16,33 +16,43 @@ internal data class IconSimilarity(val positive: Float, val negative: Float?) {
 
 /** Tiny metric network trained by tools/train_icon.py. Weights are immutable, buffers are local.
  * Encode a known crop once and reuse its vector. Only an already located region needs encoding. */
-internal class IconEmbedding private constructor(private val weights: FloatArray) {
+internal class IconEmbedding private constructor(private val weights: FloatArray,
+                                                  private val hiddenSize:Int, private val outputSize:Int) {
+    private val firstBias = INPUT * hiddenSize
+    private val second = firstBias + hiddenSize
+    private val secondBias = second + hiddenSize * outputSize
     companion object {
         private const val INPUT = 6 * 6 * 7
         private const val HIDDEN = 96
         const val DIM = 48
-        private const val FIRST_BIAS = INPUT * HIDDEN
-        private const val SECOND = FIRST_BIAS + HIDDEN
-        private const val SECOND_BIAS = SECOND + HIDDEN * DIM
-        private const val COUNT = SECOND_BIAS + DIM
+        private const val SEARCH_DIM = 96
+
+        fun retrieval(context: Context): IconEmbedding? = runCatching {
+            context.assets.open("visual/search.bin").use { decode(it.readBytes(),true) }
+        }.getOrNull()
 
         fun load(context: Context): IconEmbedding? = runCatching {
             context.assets.open("visual/icon.bin").use { decode(it.readBytes()) }
         }.getOrNull()
 
-        internal fun decode(bytes: ByteArray): IconEmbedding? {
-            if (bytes.size != 16 + 4 * COUNT) return null
+        internal fun decode(bytes: ByteArray, search:Boolean = false): IconEmbedding? {
+            val h = if(search) 256 else HIDDEN
+            val d = if(search) SEARCH_DIM else DIM
+            val count = (INPUT + 1) * h + (h + 1) * d
+            if (bytes.size != 16 + 4 * count) return null
             val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-            if (buf.int != 0x314e4349 || buf.int != INPUT || buf.int != HIDDEN || buf.int != DIM) return null
-            val data = FloatArray(COUNT)
+            val magic = if(search) 0x324e4349 else 0x314e4349
+            if (buf.int != magic || buf.int != INPUT || buf.int != h || buf.int != d) return null
+            val data = FloatArray(count)
             buf.asFloatBuffer().get(data)
             if (data.any { !it.isFinite() || abs(it) > 10f } || data.all { it == 0f }) return null
-            return IconEmbedding(data)
+            return IconEmbedding(data,h,d)
         }
 
         fun compare(candidate: FloatArray, positives: List<FloatArray>,
                     negatives: List<FloatArray> = emptyList()): IconSimilarity? {
-            fun unit(v: FloatArray) = v.size == DIM && dot(v,v) in .999f..1.001f
+            if (candidate.size!=DIM && candidate.size!=SEARCH_DIM) return null
+            fun unit(v: FloatArray) = v.size == candidate.size && dot(v,v) in .999f..1.001f
             if (positives.isEmpty() || !unit(candidate) || !positives.all(::unit) || !negatives.all(::unit)) return null
             fun best(group: List<FloatArray>) = group.maxOfOrNull { dot(candidate,it).coerceIn(-1f,1f) }
             return IconSimilarity(best(positives) ?: return null, best(negatives))
@@ -119,10 +129,10 @@ internal class IconEmbedding private constructor(private val weights: FloatArray
         if (strong < 12) return null
         for (i in pool.indices) pool[i] =
             if (i%7 < 3) pool[i]/3187.5f - 1f else sqrt(pool[i]/500f)
-        val hidden = FloatArray(HIDDEN) { i ->
-            maxOf(0f, dot(pool,weights,i*INPUT) + weights[FIRST_BIAS+i])
+        val hidden = FloatArray(hiddenSize) { i ->
+            maxOf(0f, dot(pool,weights,i*INPUT) + weights[firstBias+i])
         }
-        val out = FloatArray(DIM) { i -> dot(hidden,weights,SECOND+i*HIDDEN) + weights[SECOND_BIAS+i] }
+        val out = FloatArray(outputSize) { i -> dot(hidden,weights,second+i*hiddenSize) + weights[secondBias+i] }
         val length = sqrt(dot(out,out))
         if (!length.isFinite() || length < 1e-6f) return null
         for (i in out.indices) out[i] /= length

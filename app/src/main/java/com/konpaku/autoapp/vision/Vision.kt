@@ -34,6 +34,7 @@ class Vision(context: Context) : AutoCloseable {
     internal val adaptiveWaitSeconds get() = preferences.getInt(com.konpaku.autoapp.engine.WAIT_SECONDS,
         com.konpaku.autoapp.engine.DEFAULT_WAIT_SECONDS)
     internal val embedding by lazy { IconEmbedding.load(context.applicationContext) }
+    internal val retrieval by lazy { IconEmbedding.retrieval(context.applicationContext) }
     internal val useEmbedding get() = preferences.getBoolean("iconEmbedding",true)
     private var confidenceBuffer = FloatArray(0)
     private var maskBuffer = ByteArray(0)

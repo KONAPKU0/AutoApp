@@ -15,7 +15,7 @@ import kotlinx.coroutines.*
 internal class OfflineSimulation(
     private val script: Script,
     private val store: Store,
-    vision: Vision,
+    private val vision: Vision,
     private val records: List<TaskRecord> = emptyList(),
 ) {
     private val cache = LineCache()
@@ -26,6 +26,7 @@ internal class OfflineSimulation(
             try {
                 ensureActive()
                 val positions = script.simulationPositions()
+                val similar = script.neighbours(positions,store,if (vision.useEmbedding) vision.retrieval else null)
                 val audit = script.audit { runCatching { store.file(script,it).length() > 0L }.getOrDefault(false) }
                 val warnings = audit.issues.map {
                     (if (it.index >= 0) "第 ${it.index+1} 步 · " else "") + it.reason
@@ -40,8 +41,9 @@ internal class OfflineSimulation(
                     } catch (e: CancellationException) { throw e }
                     catch (_: Exception) { SimulationRow(address,failed("素材或配置无法读取，请补拍或检查历史版本")) }
                     ensureActive()
-                    rows += row
-                    progress(rows.size,positions.size,row)
+                    val enriched = similar[address]?.let { row.copy(notes=row.notes+it) } ?: row
+                    rows += enriched
+                    progress(rows.size,positions.size,enriched)
                 }
                 ensureActive()
                 SimulationReport(rows,warnings,runCatching { store.assist(script.game).ready }.getOrDefault(false))

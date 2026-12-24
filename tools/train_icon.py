@@ -92,7 +92,7 @@ def batch(rng, bg):
         layer = bg[rng.integers(len(bg))]
         dx,dy = map(int, rng.integers(-2,3,2))
         opacity = sprite[:,:,3,None].astype(np.float32) / 255
-        brightness = float(rng.uniform(.93,1.04))
+        brightness = float(rng.uniform(*BRIGHTNESS))
         composed = np.minimum(255,sprite[:,:,:3]*brightness + layer*(1-opacity))
         composed = np.roll(composed,(dy,dx),axis=(0,1))
         samples.append(cv2.resize(composed.astype(np.uint8),(32,32),interpolation=cv2.INTER_AREA))
@@ -149,7 +149,7 @@ def train(steps):
     start = time.perf_counter()
     for step in range(1,steps+1):
         loss, grads = gradients(batch(rng,bg),weights)
-        lr = .0015 * (1-.9 * (step-1)/steps)
+        lr = RATE * (1-.9 * (step-1)/steps)
         for i, grad in enumerate(grads):
             m[i] = .9*m[i] + .1*grad
             v[i] = .999*v[i] + .001*grad**2
@@ -181,17 +181,32 @@ def evaluate(weights, seed=211):
     return sims
 
 
+BRIGHTNESS = (.93,1.04)
+RATE = .0015
+
+
 def main():
+    global OUTPUT, DIMS, HEADER, BRIGHTNESS, RATE
     cli = argparse.ArgumentParser()
     cli.add_argument("--evaluate",action="store_true")
-    cli.add_argument("--steps", type=int, default=1200)
+    cli.add_argument("--steps", type=int)
+    cli.add_argument("--search", action="store_true", help="96D retrieval weights instead of the 48D veto network")
     cli.add_argument("--seed", type=int, default=211, help="generated evaluation set seed")
     args = cli.parse_args()
+    if args.search:
+        OUTPUT = OUTPUT.with_name("search.bin")
+        DIMS = (252, 256, 96)
+        HEADER = struct.pack("<4s3I", b"ICN2", *DIMS)
+        RATE = .0012
+    args.steps = args.steps or (4200 if args.search else 1200)
     if not args.evaluate:
+        if args.search:
+            BRIGHTNESS = (.90,1.07)
         weights = train(args.steps)
         OUTPUT.parent.mkdir(exist_ok=True,parents=True)
         # Inference reads each neuron's inputs contiguously.
         OUTPUT.write_bytes(HEADER + b"".join(w.T.astype("<f4").tobytes() for w in weights))
+    BRIGHTNESS = (.93,1.04)  # Identical evaluation distribution for either network
     data = OUTPUT.read_bytes()
     assert data[:len(HEADER)] == HEADER
     raw = np.frombuffer(data,dtype="<f4",offset=len(HEADER))

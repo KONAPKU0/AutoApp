@@ -67,7 +67,7 @@ Recording review can suggest remembering a notice dismissal for this game, makin
 
 Local vision is on by default. Test an image step to compare its crop with positive and negative samples. Playback checks only candidates scoring below 94% or with explicit negatives. Reference vectors are cached. The model can veto a match but cannot initiate a tap. Regular image checks remain active if the model is disabled or unavailable.
 
-The bundled 113 KiB network was trained on procedural shapes only. It runs offline. Run `python tools/train_icon.py --evaluate` with NumPy and OpenCV for the synthetic benchmark. These results do not predict accuracy in a specific game.
+Two offline networks (about 463 KiB combined) were trained on procedural shapes. The 48D network checks known negative examples. Simulation uses the 96D network to find similar icons among up to 256 distinct templates per script. Similarity never authorizes a tap. Run `python tools/train_icon.py --evaluate` with NumPy and OpenCV, then add `--search` to compare retrieval. Synthetic results do not predict accuracy in a specific game.
 
 ## 2.9 · Image matching and exclusions
 

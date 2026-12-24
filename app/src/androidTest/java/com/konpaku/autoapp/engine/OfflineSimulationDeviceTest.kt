@@ -28,6 +28,19 @@ class OfflineSimulationDeviceTest {
         outcome=Outcome(image="finished.png",region=area,threshold=.97f))
     @After fun cleanup() { root.deleteRecursively() }
 
+    @Test fun localRetrievalIdentifiesSimilarButtonsWithoutAuthorizingAnAction() = runBlocking {
+        val second = target.copy(name="另一个按钮",image="another.png")
+        val script = Script(game,"图标检索",listOf(target,second))
+        save(script,false)
+        store.snapshot(script,second.image,store.file(script,target.image).readBytes())
+        val positions = script.simulationPositions()
+        val hints = script.neighbours(positions,store,app.vision.retrieval)
+        assertEquals(2,hints.size)
+        assertTrue(hints.getValue(positions.first()).contains(positions.last().label(script)))
+        assertTrue(script.neighbours(positions,store,null).isEmpty())
+        assertFalse(store.file(script,"history.txt").exists())
+    }
+
     @Test fun pageCropsAreNotIndependentScreenshots() = runBlocking {
         val markers = listOf("First","Second").map {
             SavedPage(it,"page-$it.png","Tasks",crop,WordAnchor("Menu",120,0))

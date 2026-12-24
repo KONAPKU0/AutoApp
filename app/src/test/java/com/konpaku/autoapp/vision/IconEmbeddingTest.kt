@@ -28,6 +28,15 @@ class IconEmbeddingTest {
         assertArrayEquals(floatArrayOf(.0932675f,.1619596f,-.06769664f,.1669171f,
             -.03925213f,.1834808f,.09569098f,.0796556f),vector.copyOf(8),.0001f)
         assertEquals(1f, IconEmbedding.compare(vector,listOf(vector))!!.positive,.0001f)
+        val path = "src/main/assets/visual/search.bin"
+        val search = listOf(File(path),File("app/$path")).first { it.isFile }.readBytes()
+        assertNull(IconEmbedding.decode(search))
+        assertNull(IconEmbedding.decode(bytes,true))
+        val query = IconEmbedding.decode(search,true)!!.encodePixels(pixels,64,64)!!
+        assertArrayEquals(floatArrayOf(.0177773f,-.01333214f,.01572588f,.0772864f,
+            -.21914153f,-.03198217f,.1206357f,.13353194f),query.copyOf(8),.0001f)
+        assertNull(IconEmbedding.compare(query,listOf(vector)))
+        assertEquals(1f,IconEmbedding.compare(query,listOf(query))!!.positive,.0001f)
         assertNull(model.encodePixels(IntArray(64*64),64,64))
     }
 
