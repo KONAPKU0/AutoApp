@@ -45,6 +45,7 @@ class AutoApp : Application() {
     internal val availableForSchedule get() = !active && !checkingDevice && !configuringBatch &&
         !preparingAlarm && game == null && busy.isBlank() && draftFlow == null && screen != "编辑"
     private var cancelBatch = false
+    private var manualStop = false
     internal val idle = IdleSession()
     internal val displayPrefs by lazy { getSharedPreferences("display", MODE_PRIVATE) }
     val link by lazy { DeviceLink(this) { ui.launch { disconnected() } } }
@@ -850,6 +851,30 @@ class AutoApp : Application() {
         startQueue(runs.first().queue,null,runs,true)
     }
 
+    internal suspend fun previewRecovery(): QueueRecovery = withContext(Dispatchers.IO) {
+        ledger.recoverQueue(store.flows(),store.scripts(),{ installedVersion(it) },journal()::read)
+    }
+
+    internal fun continueQueue(recovery: QueueRecovery) {
+        if (active || busy.isNotBlank() || configuringBatch || preparingAlarm || recovery.blocked) return
+        task("核对中断的托管队列") {
+            val runs = recovery.runs
+            val first = runs.first().items.first().script
+            val expected = recovery.boundary?.let { point ->
+                val display = displayId
+                val remote = checkNotNull(link.device) { "请先在预览中定位游戏画面" }
+                check(game == first.game && display > 0) { "请先在预览中定位游戏画面" }
+                cancelTouch()
+                withContext(input) { /* drain the last manual input before reading the display */ }
+                withContext(Dispatchers.IO) { point.verify(first,remote,store,vision) }
+                check(displayId == display && remote === link.device && game == first.game) { "游戏画面已关闭" }
+                display
+            }
+            launchQueue(runs.first().queue,null,runs,true,null,null,
+                expectedDisplay=expected,resume=recovery.boundary,recovery=recovery)
+        }
+    }
+
     internal fun startScheduled(token: String?, caller: RunService, startId: Int) {
         val grant = scheduler.claim(token)
         if (grant == null || !availableForSchedule) {
@@ -903,21 +928,25 @@ class AutoApp : Application() {
     private suspend fun launchQueue(single: List<Pair<Script, Int>>, trial: Int?, runs: List<BatchRun>,
                                     managed: Boolean, source: Script?, alarm: AlarmTicket?, expectedDisplay: Int? = null,
                                     append: EditCapture? = null, debug: DebugRequest? = null,
-                                    resume: VerifiedProgress? = null) {
-            if (runs.isNotEmpty()) ledger.validate(runs, flows, scripts, managed)
+                                    resume: VerifiedProgress? = null, recovery: QueueRecovery? = null) {
+            if (runs.isNotEmpty() && !managed) ledger.validate(runs, flows, scripts, false)
             val all = if (runs.isEmpty()) single else runs.flatMap { it.queue }
             for ((s, n) in all) com.konpaku.autoapp.engine.checkScript(s,n,trial)
             if (link.access != DeviceLink.Access.READY) {
                 if (alarm == null) link.request()
                 error("请在授权后再试")
             }
-            if (runs.isNotEmpty()) withContext(Dispatchers.IO) { ledger.beginBatch(runs) }
+            if (runs.isNotEmpty()) withContext(Dispatchers.IO) {
+                if (managed) ledger.beginManaged(runs,store.flows(),store.scripts(),{ installedVersion(it) },recovery,journal()::read)
+                else ledger.beginBatch(runs)
+            }
             if (alarm == null) beginService()
             else if (alarmCancelled || service == null || !scheduler.stillValid(alarm)) {
                 withContext(Dispatchers.IO) { ledger.closePending(runs,"定时任务已取消或过期") }
                 error("定时任务已取消或过期")
             }
             cancelBatch = false
+            manualStop = false
             paused = false
             repairs = RepairSession(source)
             inProgress = single.first().first
@@ -941,6 +970,12 @@ class AutoApp : Application() {
                         if (cancelBatch) break
                         val run = runs.getOrNull(n)
                         if (managed && run != null && run.mode == BatchMode.REMAINING) ledger.checkScheduledDay(run)
+                        if (recovery != null && run != null) {
+                            val saved = recovery.ticket.plans.single { it.id == run.plan.id }
+                            check(installedVersion(run.plan.game.pkg) == saved.gameVersion) {
+                                "游戏版本已改变，未启动后续流程"
+                            }
+                        }
                         val queue = run?.queue ?: single
                         val s = queue.first().first
                         if (s.game.pkg in skippedGames) {
@@ -951,13 +986,14 @@ class AutoApp : Application() {
                             continue
                         }
                         val prefix = if (managed) "${n+1}/$count · " else ""
-                        val tracker = run?.let { BatchProgress(ledger,it) }
+                        val resumed = recovery?.pending?.takeIf { n == 0 }
+                        val tracker = run?.let { BatchProgress(ledger,it,resumed) }
                         runningFlow = run?.plan
                         inProgress = s
                         status = prefix+"启动 "+s.game.name
                         service?.update()
                         try {
-                            if (expectedDisplay == null) prepare(s.game, showPreview = !managed)
+                            if (expectedDisplay == null || n != 0) prepare(s.game, showPreview = !managed)
                             else {
                                 check(displayId == expectedDisplay && game == s.game) { "已核对的虚拟屏已关闭" }
                                 screen = "预览"
@@ -966,6 +1002,7 @@ class AutoApp : Application() {
                             withContext(input) { /* Drain manual touches before scripted input. */ }
                         } catch (e: Exception) {
                             if (e is CancellationException) throw e
+                            if (resumed != null) throw e
                             if (run != null && !cancelBatch) withContext(Dispatchers.IO) {
                                 ledger.mark(run,0,TaskState.FAILED,"启动失败 · "+e.message.orEmpty())
                             }
@@ -979,7 +1016,8 @@ class AutoApp : Application() {
                             continue
                         }
                         if (cancelBatch) break
-                        val result = runGame(queue,trial,tracker,prefix,managed,alarm != null,debug,resume)
+                        val result = runGame(queue,trial,tracker,prefix,managed,alarm != null,debug,
+                            resume?.takeIf { n == 0 },resumed)
                         if (run == null) {
                             status = result
                             if (append != null && !cancelBatch && result.startsWith("已完成 1 轮") && game == append.script.game) {
@@ -1040,7 +1078,10 @@ class AutoApp : Application() {
                     }
                     if (runs.isNotEmpty()) {
                         val written = withContext(NonCancellable + Dispatchers.IO) {
-                            runCatching { ledger.closePending(runs,"队列已结束，此项未开始") }.isSuccess
+                            runCatching {
+                                ledger.closePending(runs,"队列已结束，此项未开始",
+                                    retainQueue = managed && !manualStop && (cancelBatch || status.startsWith("已停止")))
+                            }.isSuccess
                         }
                         if (!written) status = "执行报告保存失败，请核对本次结果"
                     }
@@ -1179,7 +1220,7 @@ class AutoApp : Application() {
     private var endpointVerified = false
     private suspend fun runGame(
         queue: List<Pair<Script,Int>>, trial: Int?, tracker: BatchProgress?, prefix: String, managed: Boolean,
-        scheduled: Boolean, debug: DebugRequest?, resume: VerifiedProgress?
+        scheduled: Boolean, debug: DebugRequest?, resume: VerifiedProgress?, resumed: TaskRecord? = null
     ): String {
         var rounds = queue.first().second
         var position = prefix
@@ -1204,14 +1245,19 @@ class AutoApp : Application() {
         } }, relaunch = { restart(it) }, skipMaintenance = managed && run?.skipGameOnError == true,
             shouldRun = { i ->
                 if (managed && run != null && run.mode == BatchMode.REMAINING) ledger.checkScheduledDay(run)
-                tracker?.mayBegin(i) != false
+                val eligible = tracker?.mayBegin(i) != false
+                check(eligible || resumed == null || i != 0) { "中断项的前置任务未完成，已阻止续跑" }
+                eligible
             },
             onResult = { i,ok,reason,step,image,acted ->
-                tracker?.end(i,ok,reason,step,image,acted,p.skippedByRule,p.batchGuard.assisted,
+                tracker?.end(i,ok,reason,step,image,acted || (resumed != null && i == 0),p.skippedByRule,p.batchGuard.assisted,
                     p.batchGuard.explicitCondition,p.optionalSteps)
             })
         p.batchGuard.managed = managed
         p.autoRepair = displayPrefs.getBoolean(com.konpaku.autoapp.engine.AUTO_REPAIR,false)
+        if (managed && run != null) {
+            p.batchGuard.currentGameDay = { ledger.dateFor(run.plan.game) == run.date }
+        }
         p.batchGuard.allowHomeMiss = managed && run?.deferFromHome == true
         queue.forEach { (script,_) ->
             val saved = repairs.baseline(script)
@@ -1219,7 +1265,10 @@ class AutoApp : Application() {
         }
         val plans = flows.toList()
         p.trackProgress({ ledger.dateFor(it).toString() }, resume) { script, point ->
-            val record = checkNotNull(point.queueRecord(script, ledger.snapshot.value, plans)) {
+            val record = checkNotNull(if (resumed == null) point.queueRecord(script, ledger.snapshot.value, plans)
+                else resumed.takeIf {
+                    run != null && resume == point && ledger.snapshot.value.record(run.plan,run.date,run.items.first().part) == it
+                }) {
                 "该托管任务已核实或流程已改变，请检查当前进度"
             }
             // Use the same single-use token as the report's recovery action.
@@ -1244,7 +1293,8 @@ class AutoApp : Application() {
             endpointVerified = p.endpointVerified
             player=null
             if (tracker != null) withContext(NonCancellable+Dispatchers.IO) {
-                val safe = !p.acted && !p.batchGuard.manualInput && !p.batchGuard.attemptedInput &&
+                val safe = !(resumed != null && tracker.current == 0) &&
+                    !p.acted && !p.batchGuard.manualInput && !p.batchGuard.attemptedInput &&
                     !cancelBatch && p.lastFailure.isNotBlank()
                 tracker.interrupted(p.lastFailure.ifBlank { result },p.failureImage,safe,p.batchGuard.deferred)
             }
@@ -1252,6 +1302,7 @@ class AutoApp : Application() {
     }
 
     fun stopAction() {
+        manualStop = true
         if (preparingAlarm && !active) { alarmCancelled = true; return }
         idle.dismiss()
         if (recorder != null) {

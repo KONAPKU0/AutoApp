@@ -37,6 +37,7 @@ class RecoveryPlaybackTest {
     private val screen = object : IGameDevice.Stub() {
         var bytes = home
         var taps = 0
+        var downs = 0
         var landing = home
         override fun start(pkg: String, width: Int, height: Int, dpi: Int): Int = error("Unexpected launch")
         override fun stop() = Unit
@@ -45,6 +46,7 @@ class RecoveryPlaybackTest {
         override fun valid(pkg: String) = pkg == game.pkg
         override fun frame(): ByteArray = bytes
         override fun touch(action: Int, x: Int, y: Int, contact: Int): Boolean {
+            if (action == 0) downs++
             if (action == 1) { taps++; bytes = landing }
             return true
         }
@@ -71,6 +73,54 @@ class RecoveryPlaybackTest {
     }
 
     @After fun cleanup() { folder.deleteRecursively() }
+
+    @Test fun refreshWhileLookingForTargetRejectsDownAndNeverStartsNextScript() = runBlocking {
+        withTimeout(25_000) {
+            val first = Script(game,"目标",listOf(Step("打开",Kind.TAP_TEXT,text="REWARDS",timeoutMs=6_000)))
+            val started = mutableListOf<Int>()
+            var dayValid = true
+            var checked = 0
+            val player = Player(screen,app.vision,store,onPause={ error(it) },
+                onProgress={ _,_,_ -> dayValid=false })
+            player.batchGuard.managed = true
+            player.batchGuard.currentGameDay = { checked++; dayValid }
+            val result = player.playQueue(listOf(first to 1,next to 1)) { i,_,_ -> started += i }
+            assertTrue(result,result.contains("跨刷新时间"))
+            assertEquals(1,checked)
+            assertEquals(listOf(0),started)
+            assertEquals(0,screen.downs)
+            assertEquals(0,screen.taps)
+        }
+    }
+
+    @Test fun recoveredBoundaryAppliesOnlyToFirstTaskAndKeepsLaterRounds() = runBlocking {
+        withTimeout(25_000) {
+            val first = Script(game,"中断",listOf(
+                Step("入口",Kind.WAIT_TEXT,text="HOME",timeoutMs=6_000),
+                Step("列表",Kind.WAIT_TEXT,text="REWARDS",timeoutMs=6_000)))
+            store.save(first)
+            store.save(next)
+            val day = "2026-09-11"
+            val journal = ProgressJournal(store) { day }
+            journal.save(first,2,2,1,true)
+            val boundary = requireNotNull(journal.read(first))
+            val progress = mutableListOf<Pair<Int,Int>>()
+            val completed = mutableListOf<Int>()
+            val player = Player(screen,app.vision,store,onPause={ error(it) },
+                onProgress={ round,step,_ -> progress += round to step },
+                onResult={ i,ok,_,_,_,_ -> check(ok); completed += i })
+            player.batchGuard.managed = true
+            var claimed = 0
+            player.trackProgress({ day },boundary) { _, point -> check(point==boundary); claimed++ }
+            val result = player.playQueue(listOf(first to 2,next to 2)) { _,_,_ -> }
+            assertTrue(result,result.startsWith("已完成"))
+            assertEquals(1,claimed)
+            assertEquals(listOf(0,1),completed)
+            assertEquals(listOf(2 to 2,1 to 1,2 to 1),progress.distinct())
+            assertNull(journal.read(first))
+            assertEquals(0,screen.taps)
+        }
+    }
 
     @Test fun deferOnlyAtDoubleCheckedHomeAndNeverEnterTheNextSegment() = runBlocking {
         withTimeout(25_000) {

@@ -101,6 +101,7 @@ data class LedgerSnapshot(
     val settings: Map<String, GameDay> = emptyMap(),
     val records: List<TaskRecord> = emptyList(),
     val history: List<TaskRecord> = emptyList(),
+    val checkpoint: QueueCheckpoint? = null,
 ) {
     fun setting(game: Game) = settings[game.pkg] ?: GameDay()
 
@@ -189,8 +190,8 @@ class DailyLedger(private val root: File, private val clock: () -> Instant = { I
                 val now = clock().toEpochMilli()
                 fun recover(r: TaskRecord) = if (r.state != TaskState.RUNNING) r else r.copy(
                     state = TaskState.REVIEW, reason = "上次执行意外中断，请核对游戏内结果", updatedAt = now)
-                // The process cannot resume a stale batch. Only its report is closed. A position
-                // that never ran is still eligible for the next manual run.
+                // Close the report, never restart automatically. The separate checkpoint
+                // remembers which positions were actually pending for an explicit recovery.
                 val restored = stored.copy(records = stored.records.map(::recover), history = stored.history.map {
                     if (it.state == TaskState.PENDING) it.copy(state=TaskState.SKIPPED,
                         reason="上次执行中断，尚未运行", updatedAt=now) else recover(it)
@@ -301,7 +302,40 @@ class DailyLedger(private val root: File, private val clock: () -> Instant = { I
     private fun updatedHistory(old: List<TaskRecord>, record: TaskRecord) =
         (old.filterNot { it.runId == record.runId && it.sameTask(record) } + record).takeLast(500)
 
-    @Synchronized fun beginBatch(runs: List<BatchRun>) {
+    @Synchronized internal fun recoverQueue(
+        flows: List<FlowPlan>, scripts: List<Script>, version: (String) -> Long,
+        read: (Script) -> com.konpaku.autoapp.engine.VerifiedProgress?,
+    ): QueueRecovery {
+        checkReadable()
+        return data.value.reconstruct(flows,scripts,clock(),version,read)
+    }
+
+    @Synchronized internal fun forgetQueue(expected: QueueCheckpoint) {
+        check(data.value.checkpoint == expected) { "托管断点已改变" }
+        commit(data.value.copy(checkpoint = null))
+    }
+
+    /** Re-check the entire preview and rotate its token in the same durable commit. */
+    @Synchronized internal fun beginManaged(
+        runs: List<BatchRun>, flows: List<FlowPlan>, scripts: List<Script>,
+        version: (String) -> Long, resume: QueueRecovery?,
+        read: (Script) -> com.konpaku.autoapp.engine.VerifiedProgress?,
+    ) {
+        checkReadable()
+        if (resume == null) validate(runs,flows,scripts,true)
+        else {
+            check(!resume.blocked && resume.runs == runs &&
+                data.value.reconstruct(flows,scripts,clock(),version,read,runs.first().runId) == resume) {
+                "断点或执行记录已改变，请重新预览"
+            }
+        }
+        beginBatch(runs,data.value.freezeQueue(runs,scripts,version))
+    }
+
+    @Synchronized fun beginBatch(runs: List<BatchRun>) =
+        beginBatch(runs,data.value.checkpoint?.afterManualFlow(runs))
+
+    private fun beginBatch(runs: List<BatchRun>, checkpoint: QueueCheckpoint?) {
         checkReadable()
         val now = clock().toEpochMilli()
         var history = data.value.history
@@ -316,11 +350,11 @@ class DailyLedger(private val root: File, private val clock: () -> Instant = { I
                 history = updatedHistory(history, scheduled)
             }
         }
-        commit(data.value.copy(history = history))
+        commit(data.value.copy(history = history, checkpoint = checkpoint))
     }
 
     /** Close only the report entries. Untouched tasks stay available for a subsequent run. */
-    @Synchronized fun closePending(runs: List<BatchRun>, reason: String) {
+    @Synchronized fun closePending(runs: List<BatchRun>, reason: String, retainQueue: Boolean = false) {
         if (runs.isEmpty()) return
         val keys = runs.map { it.runId to it.plan.id }.toSet()
         val old = data.value
@@ -330,12 +364,16 @@ class DailyLedger(private val root: File, private val clock: () -> Instant = { I
                 item.copy(state = TaskState.SKIPPED, reason = reason, startedAt = now, updatedAt = now)
             else item
         }
-        if (history != old.history) commit(old.copy(history = history))
+        val checkpoint = if (retainQueue) old.checkpoint else
+            runs.fold(old.checkpoint) { q, run -> q?.retire(run.runId,run.plan.id) }
+        if (history != old.history || checkpoint != old.checkpoint)
+            commit(old.copy(history = history,checkpoint = checkpoint))
     }
 
     @Synchronized fun mark(
         run: BatchRun, index: Int, state: TaskState, reason: String = "", step: Int = 0, failureImage: String = "",
         lookupOnly: Boolean = false, detail: TaskDetail = TaskDetail.UNKNOWN, optionalSteps: Int = 0,
+        resumed: TaskRecord? = null,
     ) {
         checkReadable()
         val now = clock().toEpochMilli()
@@ -343,7 +381,10 @@ class DailyLedger(private val root: File, private val clock: () -> Instant = { I
         val old = data.value
         val prior = old.records.lastOrNull { it.sameTask(record) }
         if (state == TaskState.RUNNING) {
-            check(prior?.forRequestedRounds(record.rounds)?.state != TaskState.REVIEW) { "该任务上次的结果未确认" }
+            if (resumed != null) {
+                check(index == 0 && prior != null && prior == resumed && prior.state == TaskState.REVIEW && !prior.isLaunch &&
+                    prior.rounds == record.rounds && old.checkpoint?.runId == run.runId) { "托管断点已改变" }
+            } else check(prior?.forRequestedRounds(record.rounds)?.state != TaskState.REVIEW) { "该任务上次的结果未确认" }
             check(prior?.state != TaskState.RUNNING || prior.runId == run.runId) { "该任务正在运行" }
         }
         val current = prior?.takeIf { it.runId == run.runId }
@@ -357,7 +398,10 @@ class DailyLedger(private val root: File, private val clock: () -> Instant = { I
         // Keep this and recent game days intact even for unusually long batches. The report
         // history has a size limit, but dropping a verified task here could cause a duplicate.
         val cutoff = run.date.minusDays(14).toString()
+        val preparationFailed = state == TaskState.FAILED && current?.state != TaskState.RUNNING
         val records = when {
+            preparationFailed && old.record(run.plan,run.date,run.items[index].part)?.state in
+                setOf(TaskState.VERIFIED,TaskState.REVIEW) -> old.records
             state == TaskState.SKIPPED && current?.state == TaskState.RUNNING ->
                 // The player may prove it only looked for an optional target. An interrupted
                 // attempt with unknown dispatch state still requires manual review.
@@ -372,7 +416,12 @@ class DailyLedger(private val root: File, private val clock: () -> Instant = { I
                     startedAt = now, updatedAt = now, reason = "本周期已验证", failureImage = "", step = 0))
             }
         }
-        commit(old.copy(records = records, history = updatedHistory(history, event)))
+        // A launch failure reported before RUNNING is a preparation failure. No
+        // script was started. Keep the head unless the caller skips this game.
+        val retire = state == TaskState.VERIFIED || (state == TaskState.FAILED && !preparationFailed) ||
+            (state == TaskState.SKIPPED && (current?.state != TaskState.RUNNING || lookupOnly))
+        val checkpoint = if (retire) old.checkpoint?.retire(run.runId,record.planId,record.partId) else old.checkpoint
+        commit(old.copy(records = records, history = updatedHistory(history, event),checkpoint = checkpoint))
     }
 
     @Synchronized fun updateStep(run: BatchRun, index: Int, step: Int, reason: String = "") {
@@ -397,6 +446,7 @@ class DailyLedger(private val root: File, private val clock: () -> Instant = { I
             updatedAt = clock().toEpochMilli(), failureImage = "",
         )
         // Preserve the original interrupted attempt in history and its optional diagnosis.
-        commit(old.copy(records = old.records.map { if (it == stored) resolution else it }))
+        val checkpoint = if (done) old.checkpoint?.retire(record.runId,record.planId,record.partId) else old.checkpoint
+        commit(old.copy(records = old.records.map { if (it == stored) resolution else it },checkpoint = checkpoint))
     }
 }

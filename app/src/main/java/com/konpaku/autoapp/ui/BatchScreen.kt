@@ -125,6 +125,9 @@ fun BatchScreen(host: AutoApp, initialCheck: TaskRecord? = null, onReport: (() -
                     }
                 }
             }
+            snapshot.checkpoint?.takeUnless { host.active }?.let { ticket ->
+                item { QueueRecoveryCard(host,ticket,ready) { review = it } }
+            }
             item { ScheduleCard(host, ready, selected.size, time) }
             if (ordered.isNotEmpty()) item {
                 Row(verticalAlignment = Alignment.CenterVertically) {

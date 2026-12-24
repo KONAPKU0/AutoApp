@@ -84,6 +84,9 @@ internal fun TodayScreen(host: AutoApp, check: (TaskRecord) -> Unit) {
         item {
             TodayHeader(board,primary,ready || host.active && host.game != null,action)
         }
+        ledger.checkpoint?.takeUnless { host.active }?.let { ticket ->
+            item { QueueRecoveryCard(host,ticket,ready,check) }
+        }
         item {
             Row(Modifier.widthIn(max=680.dp).fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly) {
                 TextButton({ host.screen = "流程" }) { Text("编排流程") }

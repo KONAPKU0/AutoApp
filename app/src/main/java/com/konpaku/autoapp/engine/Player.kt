@@ -298,14 +298,16 @@ class Player(
         try {
             val bookmark = resumeBoundary
             if (bookmark == null) journal?.invalidate() else {
-                val script = queue.single().first
-                check(!trialRun && onSegment == null && queue.single().second == bookmark.rounds)
+                val script = queue.first().first
+                check(!trialRun && queue.first().second == bookmark.rounds &&
+                    (if (onSegment == null) queue.size == 1 else bookmark.fromQueue && batchGuard.managed))
                 bookmark.verify(script,device,store,vision)
                 checkRunning()
                 if (bookmark.fromQueue) checkNotNull(claimQueuePoint)(script,bookmark)
                 checkNotNull(journal).consume(script,bookmark)
             }
             queue.forEachIndexed { index, (scheduled, rounds) ->
+                if (index > 0) resumeBoundary = null
                 val script = revised[scheduled.id] ?: scheduled
                 budget = null
                 awaitRunning()
@@ -323,7 +325,9 @@ class Player(
                 lastFrame = null
                 lastFailure = ""
                 failureImage = ""
-                acted = false
+                // A resumed prefix may already have dispatched input. Never treat a
+                // subsequent lookup failure as proof that the whole slot was untouched.
+                acted = index == 0 && bookmark != null && onSegment != null
                 risky = false
                 confirmed = false
                 unverifiedAction = false
@@ -1348,6 +1352,10 @@ class Player(
                         complete = true
                         return false
                     }
+                    // Check once at the point of dispatch. Never split a gesture
+                    // that is already in flight when the game's day changes.
+                    if (batchGuard.currentGameDay?.invoke() == false)
+                        throw Finished("已停止 · 游戏已跨刷新时间，请核对新的未完成任务")
                     debug?.dispatch()
                     dispatch()
                     first = false

@@ -1,7 +1,7 @@
 package com.konpaku.autoapp.data
 
 /** Runs on the playback thread. Commit RUNNING before dispatch so a crash cannot replay a claim. */
-internal class BatchProgress(val ledger: DailyLedger, val run: BatchRun) {
+internal class BatchProgress(val ledger: DailyLedger, val run: BatchRun, private val resumed: TaskRecord? = null) {
     var current = -1
         private set
     private var open = false
@@ -50,7 +50,7 @@ internal class BatchProgress(val ledger: DailyLedger, val run: BatchRun) {
     val entries = mutableListOf<String>()
     fun begin(index: Int, script: Script, rounds: Int) {
         check(!open && run.items[index].script == script)
-        ledger.mark(run,index,TaskState.RUNNING)
+        ledger.mark(run,index,TaskState.RUNNING,resumed = resumed?.takeIf { index == 0 })
         current = index
         open = true
         entries.add("${System.currentTimeMillis()}\t${index+1}\t${script.id}\t$rounds\t${script.name}")

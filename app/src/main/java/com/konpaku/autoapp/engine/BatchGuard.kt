@@ -5,6 +5,8 @@ import com.konpaku.autoapp.data.*
 /** The only automatic handoff is a pure lookup of a missing entry on a positively identified home. */
 internal class BatchGuard {
     var managed = false
+    // Set once per queue, not per step. Recheck after long waits and pauses.
+    var currentGameDay: (() -> Boolean)? = null
     var allowHomeMiss = false
     var deferred = false
     var explicitCondition = false
