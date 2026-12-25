@@ -56,12 +56,12 @@ fun BatchScreen(host: AutoApp, initialCheck: TaskRecord? = null, onReport: (() -
     val gamesToAdd = host.games.filter { game -> ordered.none { it.game.pkg == game.pkg } }
     val today = ordered.filter { it.id in selected }.flatMap { plan ->
         val day = dates.getValue(plan.id)
-        plan.todaysParts(day).map { snapshot.record(plan, day, it)?.state ?: TaskState.PENDING }
+        plan.todaysParts(day).map { snapshot.record(plan, day, it,scripts[it.scriptId])?.state ?: TaskState.PENDING }
     }
     val finished = today.count { it == TaskState.VERIFIED }
     val startup = ordered.filter { it.id in selected && it.launchId.isNotEmpty() &&
         it.todaysParts(dates.getValue(it.id)).isNotEmpty() }
-        .mapNotNull { snapshot.record(it, dates.getValue(it.id), null)?.state }
+        .mapNotNull { snapshot.record(it, dates.getValue(it.id), null,scripts[it.launchId])?.state }
     val errors = (today + startup).count { it == TaskState.FAILED }
     val uncertain = (today + startup).count { it == TaskState.REVIEW }
 
@@ -89,11 +89,11 @@ fun BatchScreen(host: AutoApp, initialCheck: TaskRecord? = null, onReport: (() -
             when {
                 runs.isEmpty() -> host.notice = when (mode) {
                     BatchMode.FAILED -> "没有可重试的失败任务"
-                    BatchMode.REMAINING -> "已选流程今天没有未完成的任务"
+                    BatchMode.REMAINING -> "当前没有可执行的剩余任务，请查看完成、暂缓和前置状态"
                     BatchMode.ALL -> "已选流程今天没有要执行的任务"
                 }
                 mode == BatchMode.ALL && runs.any { run -> run.items.any { item ->
-                    item.part != null && snapshot.record(run.plan, run.date, item.part)?.state == TaskState.VERIFIED
+                    item.part != null && snapshot.record(run.plan,run.date,item.part,item.script)?.state == TaskState.VERIFIED
                 } } -> rerun = runs
                 else -> host.runBatch(runs)
             }
@@ -150,7 +150,7 @@ fun BatchScreen(host: AutoApp, initialCheck: TaskRecord? = null, onReport: (() -
                 val date = dates.getValue(plan.id)
                 val parts = plan.todaysParts(date)
                 val day = snapshot.setting(plan.game)
-                val issue = plan.problem(host.scripts)
+                val issue = plan.problem(host.scripts,date)
                 fun move(to: Int) {
                     if (to !in ids.indices) return
                     val reordered = ids.toMutableList().apply { add(to, removeAt(index)) }
@@ -184,11 +184,16 @@ fun BatchScreen(host: AutoApp, initialCheck: TaskRecord? = null, onReport: (() -
                         }
                         HorizontalDivider()
                         if (issue != null) Text(issue, Modifier.padding(6.dp), color = colors.error)
+                        plan.parts.filter { it.eligible(date) && it.requiresId.isNotEmpty() && it !in parts }.forEach { row ->
+                            val parent = plan.parts.find { it.id==row.requiresId }
+                            Text("「${scripts[row.scriptId]?.name ?: "任务"}」暂不执行 · 前置「${scripts[parent?.scriptId]?.name ?: "任务"}」今天未安排",
+                                Modifier.padding(6.dp),style=MaterialTheme.typography.bodySmall)
+                        }
                         if (parts.isEmpty()) {
                             Text("今天没有启用的任务", Modifier.padding(8.dp), color = colors.onSurfaceVariant)
                         } else {
                             if (plan.launchId.isNotEmpty()) {
-                                val startup = snapshot.record(plan, date, null)
+                                val startup = snapshot.record(plan,date,null,scripts[plan.launchId])
                                 BatchTaskLine("启动 · " + (scripts[plan.launchId]?.name ?: "缺少脚本"),
                                     startup, ready) { review = it }
                             }
@@ -197,12 +202,14 @@ fun BatchScreen(host: AutoApp, initialCheck: TaskRecord? = null, onReport: (() -
                                 val dependency = plan.parts.firstOrNull { it.id == part.requiresId }
                                 val title = buildString {
                                     append(name)
+                                    scripts[part.scriptId]?.argumentSummary(part.arguments)?.takeIf { it.isNotBlank() }
+                                        ?.let { append(" · $it") }
                                     if (part.weeklyReset != 0) append(" · " + resetLabel(part.weeklyReset))
                                     if (part.repeatCount > 1) append(" × ${part.repeatCount}")
                                     if (dependency != null) append(" · 需「${scripts[dependency.scriptId]?.name ?: "前置任务"}」已验证")
                                 }
                                 BatchTaskLine(title,
-                                    snapshot.record(plan, date, part), ready) { review = it }
+                                    snapshot.record(plan,date,part,scripts[part.scriptId]),ready) { review = it }
                             }
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
@@ -247,7 +254,7 @@ fun BatchScreen(host: AutoApp, initialCheck: TaskRecord? = null, onReport: (() -
     preview?.let { runs ->
         AlertDialog(onDismissRequest = { preview = null }, title = { Text("继续未完成 · 队列预览") },
             text = {
-                if (runs.isEmpty()) Text("已选流程今天没有未完成的任务。")
+                if (runs.isEmpty()) Text("当前没有可执行的剩余任务，请查看完成、暂缓和前置状态。")
                 else LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     item {
                         Text("${runs.distinctBy { it.plan.game.pkg }.size} 款游戏 · ${runs.size} 个流程 · " +
@@ -262,6 +269,8 @@ fun BatchScreen(host: AutoApp, initialCheck: TaskRecord? = null, onReport: (() -
                                 Text(buildString {
                                     if (item.part == null) append("启动 · ")
                                     append(item.script.name)
+                                    item.script.argumentSummary(item.part?.arguments.orEmpty()).takeIf { it.isNotBlank() }
+                                        ?.let { append(" · $it") }
                                     if (item.rounds > 1) append(" × ${item.rounds}")
                                     if (item.script.recovery.maxMinutes > 0) append(" · 最长 ${item.script.recovery.maxMinutes} 分钟")
                                     if (required != null) append(" · 需「${scripts[required.scriptId]?.name ?: "前置任务"}」已验证")
@@ -285,6 +294,8 @@ fun BatchScreen(host: AutoApp, initialCheck: TaskRecord? = null, onReport: (() -
         AlertDialog(onDismissRequest = { review = null }, title = { Text("核实「${task.scriptName}」") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val inputs = task.effectiveInputs ?: task.positionArguments
+                    if (inputs.isNotEmpty()) Text(inputs.entries.joinToString(" · ",prefix="核实目标 · ") { "${it.key} = ${it.value}" })
                     Text(task.reason.ifBlank { "上次未能确认操作结果。" })
                     if (task.completedRounds in 1 until task.rounds)
                         Text("已核实 ${task.completedRounds}/${task.rounds} 轮。如有托管断点，可先从今日页核对并保留进度。")

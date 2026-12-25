@@ -129,8 +129,20 @@ class Vision(context: Context) : AutoCloseable {
     }
 
     /** A preview and actual playback share the same filters and uniqueness checks. */
+    fun matchEnhanced(bitmap: Bitmap, template: Bitmap, roi: Rect?, settings: Enhancement, threshold: Float = .90f): Label? =
+        enhanced(bitmap,template,roi,settings,threshold,null)
+
+    /** Keep the strongest response before colour penalties for disappearance tests. */
+    internal fun inspectTemplate(bitmap: Bitmap, template: Bitmap, roi: Rect?, settings: Enhancement,
+                                 threshold: Float, probe: TemplateEvidence): Label? {
+        val result = if (settings.imageActive) enhanced(bitmap,template,roi,settings,threshold,probe)
+            else plain(bitmap,template,roi,true,probe)
+        return result?.takeUnless { probe.disputed }
+    }
+
     @Synchronized
-    fun matchEnhanced(bitmap: Bitmap, template: Bitmap, roi: Rect?, settings: Enhancement, threshold: Float = .90f): Label? {
+    private fun enhanced(bitmap: Bitmap, template: Bitmap, roi: Rect?, settings: Enhancement,
+                         threshold: Float, probe: TemplateEvidence?): Label? {
         val bounds = Rect(0,0,bitmap.width,bitmap.height)
         if (roi != null && !bounds.intersect(roi)) return null
         if (template.width > bounds.width() || template.height > bounds.height()) return null
@@ -139,7 +151,7 @@ class Vision(context: Context) : AutoCloseable {
         return try {
             withImage(tile) { area ->
                 withImage(template) { ref ->
-                    rankedMatch(area,ref,settings,threshold)?.also { it.box.offset(bounds.left,bounds.top) }
+                    rankedMatch(area,ref,settings,threshold,probe)?.also { it.box.offset(bounds.left,bounds.top) }
                 }
             }
         } finally { if (tile !== bitmap) tile.recycle() }
@@ -257,8 +269,11 @@ class Vision(context: Context) : AutoCloseable {
     }
 
     /** Search only where the full template fits in the requested region. */
+    fun match(bitmap: Bitmap, template: Bitmap, roi: Rect? = null, checkRivals: Boolean = false): Label? =
+        plain(bitmap,template,roi,checkRivals,null)
+
     @Synchronized
-    fun match(bitmap: Bitmap, template: Bitmap, roi: Rect? = null, checkRivals: Boolean = false): Label? {
+    private fun plain(bitmap: Bitmap, template: Bitmap, roi: Rect?, checkRivals: Boolean, probe: TemplateEvidence?): Label? {
         val bounds = Rect(0, 0, bitmap.width, bitmap.height)
         if (roi != null && !bounds.intersect(roi)) return null
         val w = template.width
@@ -295,11 +310,16 @@ class Vision(context: Context) : AutoCloseable {
                         }
                         best
                     }
+                    probe?.observe(peak.maxVal,rival.toDouble(),.05)
                     if (!peak.maxVal.isFinite()) return null
                     val x = peak.maxLoc.x.toInt()
                     val y = peak.maxLoc.y.toInt()
                     // Penalize a button changing color when it becomes disabled.
                     val colorError = area.submat(y, y + h, x, x + w).scoped { patch ->
+                        if (probe != null && !probe.absent && !probe.disputed) Mat().scoped { mask ->
+                            val original = chroma(ref,mask)
+                            if (original >= w.toDouble()*h*24 && chroma(patch,mask) < original*.4) return null
+                        }
                         Core.norm(patch, ref, Core.NORM_L1) / (w.toDouble() * h * 3 * 255)
                     }
                     val score = (peak.maxVal - colorError).toFloat().coerceIn(0f, 1f)

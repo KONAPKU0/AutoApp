@@ -14,13 +14,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.konpaku.autoapp.AutoApp
+import com.konpaku.autoapp.data.Kind
 import com.konpaku.autoapp.data.Script
 import com.konpaku.autoapp.data.StepAddress
 import com.konpaku.autoapp.engine.*
 import kotlinx.coroutines.*
 
 @Composable
-internal fun SimulationDialog(host: AutoApp, script: Script, close: () -> Unit, edit: (StepAddress,Boolean) -> Unit) {
+internal fun SimulationDialog(host: AutoApp, script: Script, close: () -> Unit, edit: (StepAddress,Boolean) -> Unit,
+                              compare: (StepAddress) -> Unit) {
     var cycle by remember(script.id) { mutableIntStateOf(0) }
     var job by remember(script,cycle) { mutableStateOf<Job?>(null) }
     var report by remember(script,cycle) { mutableStateOf<SimulationReport?>(null) }
@@ -165,7 +167,7 @@ internal fun SimulationDialog(host: AutoApp, script: Script, close: () -> Unit, 
                     Text(if (current.rows.isEmpty()) "没有启用步骤" else "没有待核对的画面，请留意结构提示。")
                 }
                 items(shown,key={ it.address }) { row ->
-                    SimulationCard(script,row,ready,edit)
+                    SimulationCard(script,row,ready,edit,compare)
                 }
             }
         }
@@ -173,7 +175,8 @@ internal fun SimulationDialog(host: AutoApp, script: Script, close: () -> Unit, 
 }
 
 @Composable
-private fun SimulationCard(script: Script,row: SimulationRow, ready: Boolean,edit: (StepAddress,Boolean)->Unit) {
+private fun SimulationCard(script: Script,row: SimulationRow, ready: Boolean,edit: (StepAddress,Boolean)->Unit,
+                           compare:(StepAddress)->Unit) {
     val type = MaterialTheme.typography
     val colors = MaterialTheme.colorScheme
     val step = row.address.step(script)
@@ -196,7 +199,9 @@ private fun SimulationCard(script: Script,row: SimulationRow, ready: Boolean,edi
                 Text(witness.source + " · " + witness.probe.detail,style=type.bodySmall,
                     color=if (witness.probe.status == SimulationStatus.FAILED) colors.error else colors.onSurfaceVariant)
             }
-            Row {
+            Row(Modifier.horizontalScroll(rememberScrollState())) {
+                if (step.kind.isTap() || step.kind==Kind.WAIT_IMAGE || step.kind==Kind.WAIT_TEXT)
+                    TextButton({ compare(row.address) },enabled=ready) { Text("对照画面修复") }
                 TextButton({ edit(row.address,false) },enabled=ready) { Text("编辑这一步") }
                 if (step.kind.canReidentify)
                     TextButton({ edit(row.address,true) },enabled=ready) { Text("重新识别") }

@@ -43,7 +43,7 @@ internal class BatchProgress(val ledger: DailyLedger, val run: BatchRun, private
         val seen = mutableSetOf<String>()
         while (required.isNotEmpty()) {
             val part = parts[required]
-            val record = part?.let { state.record(run.plan, run.date, it) }
+            val record = part?.let { state.record(run.plan, run.date, it, run.sources[it.scriptId]) }
             if (part == null || !seen.add(required) || !part.eligible(run.date) ||
                 record?.state != TaskState.VERIFIED || (required in scheduled && record.runId != run.runId)) {
                 ledger.mark(run, index, TaskState.SKIPPED, "前置任务未验证，未执行此项")

@@ -75,6 +75,8 @@ internal class OutcomeExtractor(
         private set
 
     fun find(index: Int, before: Bitmap, old: List<Label>): Outcome? {
+        suggestedRegions = 0
+        if (script.steps[index].reviewHint?.pendingResult == true) return null
         val review = inspect(index, before, old, "",hintRegions=true)
         suggestedRegions = review.changes.size
         val choice = review.candidates.firstOrNull { it.automatic } ?: return null
@@ -125,6 +127,9 @@ internal class OutcomeExtractor(
             file == next?.before && !timedAfter.matches(step.after) -> step.after
             else -> ""
         }
+        // A persistent header seen before the landing is weaker evidence than a
+        // marker first seen at the destination. Never let a known loader attest it.
+        val early = mutableListOf<Pair<Bitmap,Lazy<Boolean>>>()
         var witness: Bitmap? = null
         return try {
             val found = if (live != null) vision.read(destination) else labels(file, destination)
@@ -157,6 +162,15 @@ internal class OutcomeExtractor(
                     else -> "选择与操作相关的变化。多选可同时核对滑块和按钮状态。"
                 }
                 return OutcomeReview(file,message,changes=regions)
+            }
+            if (terminal && live == null && !manualResult(file)) {
+                step.frames.filter { it != witnessName && it != file }.distinct().takeLast(2).forEach { key ->
+                    load(key)?.let { sample ->
+                        early += sample to lazy(LazyThreadSafetyMode.NONE) {
+                            vision.read(sample).any { isLoadingLabel(it.text) }
+                        }
+                    }
+                }
             }
             val results = mutableListOf<OutcomeCandidate>()
             var existed = false
@@ -200,18 +214,24 @@ internal class OutcomeExtractor(
                     val conflict = text.isNotBlank() && (nearby.isNotEmpty() && !sameText ||
                         found.count { normalized(it.text) == normalized(text) &&
                             roi.contains(it.box.centerX(),it.box.centerY()) } != 1)
-                    val automatic = terminal && canAuto && !blockedWitness && !conflict && (repeated || sameText)
+                    val presentEarly = early.filter { (sample,_) ->
+                        (vision.match(sample,crop,roi)?.score ?: 0f) >= .90f
+                    }
+                    val loadingMatch = presentEarly.any { it.second.value }
+                    val automatic = terminal && canAuto && !blockedWitness && !conflict && !loadingMatch && (repeated || sameText)
                     val reason = when {
                         !terminal -> "历史画面，请核实是否已结束加载"
                         blockedWitness -> "佐证帧仍在加载或有警告，仅供手动核对"
                         conflict -> "多帧文字或位置不一致，请重新选择"
+                        loadingMatch -> "加载时已存在，请核对其他标志"
+                        presentEarly.isNotEmpty() -> "$basis · 较早画面也有此标志"
                         sameText && repeated -> "$basis · 文字和图片均已跨帧核对"
                         sameText -> "$basis · 多帧文字和位置一致"
                         repeated -> "$basis · 多帧出现"
                         else -> "$basis · 缺少另一帧佐证"
                     }
                     results += OutcomeCandidate(text, bounds, reason, automatic, masked ?: Enhancement(),
-                        corroborated = sameText && repeated, textOnly = sameText && !repeated)
+                        corroborated = sameText && repeated, textOnly = sameText && !repeated, seenEarly = presentEarly.isNotEmpty())
                 } finally {
                     if (crop !== destination) crop.recycle()
                 }
@@ -251,7 +271,7 @@ internal class OutcomeExtractor(
                     consider("", icon, "下一步图标", canAuto = true)
             }
             val ranked = results.sortedWith(compareByDescending<OutcomeCandidate> { it.automatic }
-                .thenByDescending { it.corroborated })
+                .thenBy { it.seenEarly }.thenByDescending { it.corroborated })
             val reason = when {
                 ranked.any { it.automatic } -> "已排除操作前出现的标志，优先推荐页面标题和状态变化"
                 ranked.isNotEmpty() -> "以下候选需要核实，请点选或换一帧"
@@ -262,6 +282,7 @@ internal class OutcomeExtractor(
             OutcomeReview(file, reason, ranked,
                 if (hintRegions && ranked.none { it.automatic }) changes(false) else emptyList())
         } finally {
+            early.forEach { it.first.recycle() }
             if (witness !== liveWitness) witness?.recycle()
             if (live == null) destination.recycle()
         }

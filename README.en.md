@@ -6,6 +6,16 @@ AutoApp records and replays Android game routines on a virtual display. Record s
 
 **Android 10+ · ARM64 · Requires [Shizuku](https://shizuku.rikka.app/) · Simplified Chinese interface**
 
+## 10.0 · Try a section with its flow parameters
+
+New here? [Record a short script](#record-your-first-script), then [put scripts in order](#put-scripts-in-order). If the game is still loading after the last tap, choose **等目标页再结束** to wait for the destination. If the final screen remains unconfirmed, select or capture it under **怎样算成功**.
+
+1. **Check the target.** Save the flow and tap **区间试跑 / 回测** on the entry you want to test. Check its position, target text and loop count. Start with **区间历史回测** to check local screenshots offline. **运行区间 sends real input to the game.** It runs the section for one round and leaves managed progress unchanged.
+2. **Fix recognition.** Open **对照录制、实跑与失败画面** in the step editor. Choose **只换结果参考图** to replace the reference image without changing playback, or **重新选完成标志** to change how the step detects success. For an icon with several appearances, use **保留原图并追加外观** to add a variant. Tap **全部试识别** to check the samples before saving.
+3. **Check the order.** After moving entries, open **一周预览**, select a day and tap **用本地样图检查衔接**. One screenshot must match both the previous exit and the next entry. Missing samples show **未验证** (unverified). You can try each entry separately.
+
+Managed progress is tracked by flow entry and effective parameters. At the same position, a default value of A and an explicit A share progress. B has its own progress. Switching back to A restores its progress for the current reset period. Review any unresolved tap in **托管** before continuing.
+
 ## 9.0 · Repair a step and try the affected section
 
 Open a script and select consecutive steps under **区间试跑**. The default debug mode taps once per step. **按正式策略试跑** uses configured click counts, retries and timeout jumps. Both modes operate the game and can submit actions, but neither updates daily progress. External return-home scripts and game restarts stay outside the range. Pausing ends a fixed burst of taps.

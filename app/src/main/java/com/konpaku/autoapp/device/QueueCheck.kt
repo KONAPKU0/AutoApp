@@ -41,7 +41,7 @@ internal suspend fun checkQueue(store:Store,source:Script,vision:Vision,screen:B
             ledger.beginBatch(batch)
             for ((position,run) in batch.withIndex()) {
                 val progress=BatchProgress(ledger,run)
-                val device=object:IGameDevice.Stub() {
+                val device=object:com.konpaku.autoapp.device.SimulatedFrameDevice() {
                     override fun start(pkg:String,width:Int,height:Int,dpi:Int):Int=error("仅供本地检查")
                     override fun stop()=Unit
                     override fun destroy()=Unit

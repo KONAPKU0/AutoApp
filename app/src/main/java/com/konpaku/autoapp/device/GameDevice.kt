@@ -97,6 +97,7 @@ class GameDevice @JvmOverloads constructor(private val application: Context? = n
                 game = pkg
                 density = dpi
                 val surface = checkNotNull(CaptureBridge.open(width, height))
+                session = SystemClock.elapsedRealtimeNanos()
                 source = surface
                 screen = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply { setHasAlpha(false) }
                 newDisplay(width, height, dpi, surface).also { virtual = it }
@@ -206,8 +207,22 @@ class GameDevice @JvmOverloads constructor(private val application: Context? = n
         encodeFrame(bitmap)?.takeIf { current(pkg) }
     }
 
-    private fun encodeFrame(bitmap: Bitmap): ByteArray? {
-        if (!CaptureBridge.copy(bitmap)) return null
+    private var session = 0L
+    @Synchronized
+    override fun snapshot(pkg: String?, stamp: LongArray?): ByteArray? = asService<ByteArray?>(null) {
+        val bitmap = screen ?: return@asService null
+        if (stamp == null || stamp.size != 4 || !current(game)) return@asService null
+        if (!pkg.isNullOrEmpty() && pkg != game) return@asService null
+        stamp[0] = session
+        stamp[3] = if (manualOnly) 1L else 0L
+        if (manualOnly && pkg.isNullOrEmpty()) return@asService ByteArray(0)
+        encodeFrame(bitmap, stamp)?.takeIf { current(game) && (pkg == game || !manualOnly) }?.also {
+            if (manualOnly) stamp[3] = 1L
+        }
+    }
+
+    private fun encodeFrame(bitmap: Bitmap, stamp: LongArray = LongArray(4)): ByteArray? {
+        if (!CaptureBridge.copy(bitmap,stamp)) return null
         val stream = ByteArrayOutputStream(192 * 1024)
         for (quality in intArrayOf(89, 72, 50, 32)) {
             stream.reset()
@@ -275,7 +290,7 @@ internal fun manualScreen(activity: String) =
 
 internal object CaptureBridge {
     external fun open(width: Int, height: Int): Surface?
-    external fun copy(bitmap: Bitmap): Boolean
+    external fun copy(bitmap: Bitmap, stamp: LongArray): Boolean
     external fun hasFrame(): Boolean
     external fun attach(surface: Surface?)
     external fun close()

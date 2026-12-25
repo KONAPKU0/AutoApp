@@ -65,10 +65,15 @@ data class TaskRecord(
     val completedRounds: Int = 0,
     val slotVersion: String = "",
     val positionArguments: Map<String,String> = emptyMap(),
+    // 9.0 saved only explicit overrides. Null distinguishes an older record from a
+    // verified script without parameters. Raw overrides are still needed by checkpoints.
+    val effectiveInputs: Map<String,String>? = null,
 ) {
     val isLaunch get() = partId == LAUNCH
     internal fun sameTask(other: TaskRecord) = pkg == other.pkg && date == other.date &&
-        planId == other.planId && partId == other.partId && scriptId == other.scriptId
+        planId == other.planId && partId == other.partId && scriptId == other.scriptId &&
+        if (effectiveInputs != null && other.effectiveInputs != null) effectiveInputs == other.effectiveInputs
+        else positionArguments == other.positionArguments
 }
 
 private const val LAUNCH = "@launch"
@@ -77,10 +82,33 @@ internal const val TASK_HISTORY_LIMIT = 500
 /** Changing the count on an existing slot neither authorizes replay nor proves the new
  * requirement. Project a review for the current plan without rewriting the execution history. */
 private fun TaskRecord.forRequestedRounds(requested: Int): TaskRecord {
-    if (rounds == requested || isLaunch || (state != TaskState.VERIFIED && state != TaskState.REVIEW)) return this
+    if (rounds == requested || isLaunch ||
+        (state != TaskState.VERIFIED && state != TaskState.REVIEW && completedRounds == 0)) return this
     val detail = if (state == TaskState.REVIEW && reason.isNotBlank()) "。$reason" else ""
     return copy(rounds = requested, state = TaskState.REVIEW, completedRounds = 0,
         reason = "重复次数已从 $rounds 次改为 $requested 次，请核实是否已完成新要求。允许重试将完整执行 $requested 次$detail")
+}
+
+private fun TaskRecord.reviewLegacy(values:Map<String,String>) = copy(
+    state=TaskState.REVIEW, effectiveInputs=values,
+    reason="旧记录未保存全部默认值，无法确认目标是否相同。请核实本次参数和进度")
+
+private fun TaskRecord.forTarget(part:FlowPart?, source:Script?, values:Map<String,String>?): TaskRecord? {
+    if (source == null || values == null) return takeIf { positionArguments == part?.arguments.orEmpty() }
+    if (effectiveInputs != null) return takeIf { effectiveInputs == values }
+    // Old slots omitted default values. Explicit values establish a mismatch without guessing defaults.
+    val inferred = source.effectiveArguments(positionArguments)
+    if (positionArguments.keys.any { it !in values || inferred[it] != values[it] }) return null
+    if (positionArguments.keys == values.keys) return this
+    val known = runCatching {
+        val old = part?.copy(arguments=positionArguments,repeatCount=rounds)
+        compatibleVersion(old,if (old != null && source.runtimeSlot.isEmpty()) old.bind(source) else source)
+    }.getOrDefault(false)
+    if (known) return takeIf { inferred == values }
+    // A failed preparation did not dispatch any input.
+    if (state in setOf(TaskState.PENDING,TaskState.FAILED) && completedRounds == 0)
+        return takeIf { positionArguments == part?.arguments.orEmpty() }
+    return reviewLegacy(values)
 }
 
 enum class BatchMode { ALL, REMAINING, FAILED }
@@ -96,6 +124,8 @@ data class BatchRun(
     val skipped: List<TaskRecord> = emptyList(),
     val deferFromHome: Boolean = false,
     val wakes: List<BranchWake> = emptyList(),
+    // Dependencies already verified today might not have an item in this run.
+    internal val sources: Map<String,Script> = emptyMap(),
 ) {
     val queue get() = items.map { it.script to it.rounds }
 }
@@ -117,15 +147,22 @@ data class LedgerSnapshot(
         return plans.sortedBy { positions[it.id] ?: Int.MAX_VALUE }
     }
 
-    fun record(plan: FlowPlan, day: LocalDate, part: FlowPart?): TaskRecord? {
+    fun record(plan: FlowPlan, day: LocalDate, part: FlowPart?, script:Script? = null): TaskRecord? {
         val id = part?.id ?: LAUNCH
         val scriptId = part?.scriptId ?: plan.launchId
         val date = day.toString()
         val start = part?.periodStart(day)?.toString() ?: date
-        val latest = records.asSequence().filter { it.pkg == plan.game.pkg && it.planId == plan.id &&
+        val overrides = part?.arguments.orEmpty()
+        val effective = script?.let { runCatching { it.effectiveArguments(overrides) }.getOrNull() }
+        val scope = records.filter { it.pkg == plan.game.pkg && it.planId == plan.id &&
             it.partId == id && it.scriptId == scriptId && it.date >= start && it.date <= date }
+        // Unconfirmed touches belong to their original target. Never relabel them as a new job.
+        val pending = scope.lastOrNull { it.state == TaskState.REVIEW || it.state == TaskState.RUNNING }
+        if (pending != null && (pending.effectiveInputs != null && effective != null &&
+                pending.effectiveInputs != effective || pending.positionArguments != overrides)) return pending
+        val latest = pending ?: scope.asReversed().mapNotNull { it.forTarget(part,script,effective) }
             .maxByOrNull { it.date } ?: return null
-        return latest.forRequestedRounds(part?.repeatCount ?: 1).forRequestedInputs(part?.arguments.orEmpty())
+        return latest.forRequestedRounds(part?.repeatCount ?: 1)
     }
 
     internal fun prepare(
@@ -139,8 +176,8 @@ data class LedgerSnapshot(
         val blockedGames = if (mode != BatchMode.REMAINING) emptySet() else plans.filter { plan ->
             val day = setting(plan.game).dateAt(instant)
             val parts = plan.todaysParts(day)
-            parts.isNotEmpty() && ((plan.launchId.isNotBlank() && record(plan,day,null)?.state==TaskState.REVIEW) ||
-                parts.any { record(plan,day,it)?.state == TaskState.REVIEW })
+            parts.isNotEmpty() && ((plan.launchId.isNotBlank() && record(plan,day,null,byId[plan.launchId])?.state==TaskState.REVIEW) ||
+                parts.any { record(plan,day,it,byId[it.scriptId])?.state == TaskState.REVIEW })
         }.map { it.game.pkg }.toSet()
         val independent = plans.filterNot { it.game.pkg in blockedGames }
         val runs = independent.ifEmpty { plans }.mapNotNull { plan ->
@@ -150,9 +187,9 @@ data class LedgerSnapshot(
             if (wakes.isNotEmpty() && (plan.game.pkg in blockedGames ||
                 wakes.none { it.plan == plan.id && it.date == date.toString() })) return@mapNotNull null
             if (parts.isEmpty()) return@mapNotNull null
-            plan.problem(scripts)?.let { error("「${plan.name}」$it") }
+            plan.problem(scripts,date)?.let { error("「${plan.name}」$it") }
             require(plan.parts.none { it.id == LAUNCH || it.id.isBlank() }) { "流程位置编号无效，请重新添加" }
-            fun prior(part: FlowPart?): TaskRecord? = record(plan, date, part)?.also {
+            fun prior(part: FlowPart?): TaskRecord? = record(plan, date, part, byId[part?.scriptId ?: plan.launchId])?.also {
                 check(it.state != TaskState.REVIEW && it.state != TaskState.RUNNING) {
                     "请先在托管页核实「${it.gameName} · ${it.scriptName}」的结果"
                 }
@@ -165,9 +202,14 @@ data class LedgerSnapshot(
                 val target = if (slot == null) launchRecord else prior(slot)
                 wake.at <= instant.toEpochMilli() && wake.matches(plan,slot,target,date) &&
                     (target?.slotVersion.isNullOrBlank() ||
-                        target?.slotVersion == slotSnapshot(slot,slot?.bind(byId.getValue(slot.scriptId)) ?: byId.getValue(plan.launchId)).digest)
+                        target.compatibleVersion(slot,slot?.bind(byId.getValue(slot.scriptId)) ?: byId.getValue(plan.launchId)))
             }
-            val followers = rechecks.flatMap { it.followers }.toSet()
+            val followers = rechecks.flatMap { wake ->
+                wake.followers.filter { child ->
+                    child in parts && wake.followerVersions[child.id] ==
+                        taskVersion(child,child.bind(byId.getValue(child.scriptId)))
+                }
+            }.toSet()
             val possible = mutableSetOf<String>()
             val items = parts.mapNotNull select@ { part ->
                 val previous = prior(part)
@@ -194,7 +236,7 @@ data class LedgerSnapshot(
             val launching = if (plan.launchId.isEmpty()) emptyList()
                 else listOf(BatchItem(null, byId.getValue(plan.launchId), 1))
             BatchRun(plan, date, launching + items, calendar.skipGameOnError, runId, mode,
-                deferFromHome = calendar.deferFromHome,wakes = wakes)
+                deferFromHome = calendar.deferFromHome,wakes = wakes,sources=byId)
         }
         // A fully verified game must not start simply to mark its tasks as skipped.
         return if (runs.isEmpty() || skipped.isEmpty()) runs
@@ -329,7 +371,8 @@ class DailyLedger(private val root: File, private val clock: () -> Instant = { I
         val plan = run.plan
         return TaskRecord(run.runId, run.date.toString(), plan.game.pkg, plan.game.name, plan.id, plan.name,
             item.part?.id ?: LAUNCH, item.script.id, item.script.name, item.rounds, state, now, now,
-            positionArguments = item.part?.arguments.orEmpty())
+            positionArguments = item.part?.arguments.orEmpty(),
+            effectiveInputs = item.script.effectiveArguments(item.part?.arguments.orEmpty()))
     }
 
     private fun updatedHistory(old: List<TaskRecord>, record: TaskRecord) =
@@ -414,12 +457,13 @@ class DailyLedger(private val root: File, private val clock: () -> Instant = { I
         val now = clock().toEpochMilli()
         val record = task(run, index, state, now)
         val old = data.value
-        val prior = old.records.lastOrNull { it.sameTask(record) }
         val slot=run.items[index]
-        val version=slotSnapshot(slot.part,slot.script).digest
-        val continued=if (state==TaskState.RUNNING && run.mode==BatchMode.REMAINING &&
-            prior?.state==TaskState.SKIPPED && prior.completedRounds>0 && resumed==null) {
-            check(prior.slotVersion==version && prior.rounds==slot.rounds && prior.completedRounds<slot.rounds) {
+        val prior = old.record(run.plan,run.date,slot.part,run.sources[slot.script.id] ?: slot.script)
+        val version=taskVersion(slot.part,slot.script)
+        val continued=if (state==TaskState.RUNNING && run.mode!=BatchMode.ALL &&
+            prior != null && prior.state in setOf(TaskState.SKIPPED,TaskState.FAILED) &&
+            prior.completedRounds>0 && resumed==null) {
+            check(prior.compatibleVersion(slot.part,slot.script) && prior.rounds==slot.rounds && prior.completedRounds<slot.rounds) {
                 "上次已有部分轮次完成，任务已修改，请核实后重新安排"
             }
             prior.completedRounds
@@ -428,10 +472,10 @@ class DailyLedger(private val root: File, private val clock: () -> Instant = { I
             if (resumed != null) {
                 check(index == 0 && prior != null && prior == resumed && prior.state == TaskState.REVIEW && !prior.isLaunch &&
                     prior.rounds == record.rounds && prior.positionArguments == record.positionArguments && old.checkpoint?.runId == run.runId) { "托管断点已改变" }
-            } else check(prior?.forRequestedRounds(record.rounds)?.forRequestedInputs(record.positionArguments)?.state != TaskState.REVIEW) { "该任务上次的结果未确认" }
+            } else check(prior?.state != TaskState.REVIEW) { "该任务上次的结果未确认" }
             check(prior?.state != TaskState.RUNNING || prior.runId == run.runId) { "该任务正在运行" }
         }
-        val current = prior?.takeIf { it.runId == run.runId }
+        val current = prior?.takeIf { it.runId == run.runId && it.sameTask(record) }
         val deadline = branch?.exit?.takeIf { it.action == BranchAction.DELAY }?.let {
             val at = Instant.ofEpochMilli(now).plusSeconds(60L*it.minutes)
             if (old.setting(run.plan.game).dateAt(at) == run.date) at.toEpochMilli() else 0L
@@ -455,8 +499,8 @@ class DailyLedger(private val root: File, private val clock: () -> Instant = { I
         val cutoff = run.date.minusDays(14).toString()
         val preparationFailed = state == TaskState.FAILED && current?.state != TaskState.RUNNING
         val records = when {
-            preparationFailed && old.record(run.plan,run.date,run.items[index].part)?.state in
-                setOf(TaskState.VERIFIED,TaskState.REVIEW) -> old.records
+            preparationFailed && prior != null && (prior.completedRounds > 0 ||
+                prior.state in setOf(TaskState.VERIFIED,TaskState.REVIEW,TaskState.RUNNING)) -> old.records
             state == TaskState.SKIPPED && current?.state == TaskState.RUNNING ->
                 // The player may prove it only looked for an optional target. An interrupted
                 // attempt with unknown dispatch state still requires manual review.
@@ -482,7 +526,7 @@ class DailyLedger(private val root: File, private val clock: () -> Instant = { I
     /** Persist only a contiguous prefix of confirmed rounds. The next round remains unresolved. */
     @Synchronized internal fun verifiedRound(run:BatchRun,index:Int,round:Int) {
         val old=data.value
-        val current=old.record(run.plan,run.date,run.items[index].part) ?: return
+        val current=old.record(run.plan,run.date,run.items[index].part,run.items[index].script) ?: return
         if (current.runId != run.runId || current.state != TaskState.RUNNING ||
             round !in 1 until current.rounds || round != current.completedRounds+1) return
         val updated=current.copy(completedRounds=round,updatedAt=clock().toEpochMilli())
@@ -491,7 +535,7 @@ class DailyLedger(private val root: File, private val clock: () -> Instant = { I
     }
 
     @Synchronized fun updateStep(run: BatchRun, index: Int, step: Int, reason: String = "") {
-        val current = data.value.record(run.plan, run.date, run.items[index].part)
+        val current = data.value.record(run.plan, run.date, run.items[index].part,run.items[index].script)
         if (current?.runId != run.runId || current.state != TaskState.RUNNING) return
         if (current.step != step || current.reason != reason) mark(run, index, TaskState.RUNNING, reason, step)
     }
@@ -503,8 +547,12 @@ class DailyLedger(private val root: File, private val clock: () -> Instant = { I
         val old = data.value
         val stored = old.records.lastOrNull { it.sameTask(record) }
         // A projected review must still correspond exactly to the last persisted attempt.
+        val preview = stored?.forRequestedRounds(record.rounds)
+        val projected = if (stored != null && stored.effectiveInputs == null && record.effectiveInputs != null &&
+            stored.state !in setOf(TaskState.RUNNING,TaskState.REVIEW))
+                stored.reviewLegacy(record.effectiveInputs).forRequestedRounds(record.rounds) else preview
         require(record.state == TaskState.REVIEW && record.rounds in 1..99 &&
-            stored?.forRequestedRounds(record.rounds)?.forRequestedInputs(record.positionArguments) == record) { "记录已改变，请重新查看" }
+            projected == record) { "记录已改变，请重新查看" }
         val resolution = record.copy(
             detail = if (done) TaskDetail.ASSISTED else TaskDetail.UNKNOWN,
             completedRounds = if (done) record.rounds else 0,

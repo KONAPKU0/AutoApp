@@ -90,28 +90,22 @@ internal fun Script.bindArguments(values: Map<String,String>, slot: String): Scr
                 templateBox=step.textAnchor ?: step.templateBox.takeIf { step.image.isEmpty() },
                 enhance=step.enhance.withoutAutoMask(),targetLink=null)
         }
-        return result.copy(yes=result.yes.map(::apply),no=result.no.map(::apply))
+        return result.copy(yes=result.yes.map(::apply),no=result.no.map(::apply)).inheritSample(step)
     }
     return copy(steps=steps.map(::apply),runtimeSlot=slot,runtimeArgs=values.toMap())
 }
 
 internal fun FlowPart.bind(script: Script): Script {
     require(script.id == scriptId) { "流程位置与原脚本不一致" }
-    return script.bindArguments(arguments,id)
+    val bound=script.bindArguments(arguments,id)
+    return if (bound !== script) bound else script.copy().also { it.sampleSlot=id }
 }
 
 internal val Script.executionKey get() = if (runtimeSlot.isEmpty()) id else "$id#$runtimeSlot"
 
-/** A slot still belongs to the same task, but its old result proves nothing about new inputs.
- * Keep the original record until the user explicitly resolves the change. */
-internal fun TaskRecord.forRequestedInputs(values: Map<String,String>): TaskRecord {
-    if (isLaunch || values == positionArguments || (state != TaskState.VERIFIED && state != TaskState.REVIEW))
-        return this
-    val previous = if (state == TaskState.REVIEW && reason.isNotBlank()) "。原记录 · $reason" else ""
-    val keys = (values.keys + positionArguments.keys).filter { values[it] != positionArguments[it] }
-    val changes = keys.take(3).joinToString("、") { name ->
-        "$name · ${positionArguments[name]?.take(16) ?: "默认值"} → ${values[name]?.take(16) ?: "默认值"}"
+/** A literal default and an explicit override of the same value describe the same work. */
+internal fun Script.effectiveArguments(values: Map<String,String>): Map<String,String> =
+    parameters().associate { item ->
+        val value = item.effective(values)
+        item.name to if (item.loop) value.toIntOrNull()?.toString() ?: value else value
     }
-    return copy(positionArguments=values,state=TaskState.REVIEW,
-        reason="参数已变更（$changes），请核实新目标是否完成$previous")
-}

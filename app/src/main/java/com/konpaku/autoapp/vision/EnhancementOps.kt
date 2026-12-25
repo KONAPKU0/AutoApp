@@ -68,7 +68,7 @@ internal fun Mat.enhance(p: Enhancement, scale: Int, ink: Boolean? = p.darkInk):
 }
 
 /** Exclude deactivated buttons even when a grayscale transform preserved their outlines. */
-private fun chroma(image: Mat, mask: Mat): Double = Mat().scoped { g ->
+internal fun chroma(image: Mat, mask: Mat): Double = Mat().scoped { g ->
     Mat().scoped { channel ->
         Core.extractChannel(image,g,1)
         Core.extractChannel(image,channel,0)
@@ -119,8 +119,14 @@ private fun correlationWeights(ref: Mat, mask: Mat, out: Mat) {
 /** Only the offline inspector requests the unmodified spatial response, before rival suppression. */
 internal typealias ResponseObserver = (Mat, Int, Int, Int) -> Unit
 
-private fun findPeak(area: Mat, ref: Mat, mask: Mat, scale: Int, weighted: Boolean = false,
-                     negativeProbe: Boolean = false, observer: ResponseObserver? = null): Label? {
+private fun uniformPatch(area: Mat, mask: Mat? = null): Boolean =
+    MatOfDouble().scoped { mean -> MatOfDouble().scoped { std ->
+        if (mask == null) Core.meanStdDev(area,mean,std) else Core.meanStdDev(area,mean,std,mask)
+        std.toArray().all { it.isFinite() && it <= .001 }
+    } }
+
+private fun findPeak(area: Mat, ref: Mat, mask: Mat, scale: Int, weighted: Boolean,
+                     negativeProbe: Boolean, probe: TemplateEvidence?, observer: ResponseObserver?): Label? {
     MatOfDouble().scoped { mean -> MatOfDouble().scoped { std ->
         Core.meanStdDev(ref,mean,std,mask)
         if (std.toArray().none { it >= 4.0 }) return null
@@ -136,13 +142,8 @@ private fun findPeak(area: Mat, ref: Mat, mask: Mat, scale: Int, weighted: Boole
             if (scores.total() !in 1L..(192L*192)) return null
             val raw = FloatArray(scores.total().toInt())
             scores.get(0,0,raw)
-            if (raw.all { !it.isFinite() }) {
-                MatOfDouble().scoped { mean -> MatOfDouble().scoped { std ->
-                    Core.meanStdDev(area,mean,std)
-                    if (std.toArray().all { it.isFinite() && it <= .001 })
-                        return Label("",Rect(0,0,ref.cols(),ref.rows()),0f)
-                } }
-            }
+            if (raw.all { !it.isFinite() } && uniformPatch(area))
+                return Label("",Rect(0,0,ref.cols(),ref.rows()),0f)
             for ((i, score) in raw.withIndex()) {
                 if (score.isFinite() && score in -1.0005f..1.0005f) continue
                 val x = i % scores.cols()
@@ -150,10 +151,7 @@ private fun findPeak(area: Mat, ref: Mat, mask: Mat, scale: Int, weighted: Boole
                 // Correlation on a flat patch is undefined. Require independent proof
                 // of an actually uniform patch before treating that location as absent.
                 area.submat(y,y+ref.rows(),x,x+ref.cols()).scoped { part ->
-                    MatOfDouble().scoped { mean -> MatOfDouble().scoped { std ->
-                        Core.meanStdDev(part,mean,std,mask)
-                        if (std.toArray().any { !it.isFinite() || it > .001 }) return null
-                    } }
+                    if (!uniformPatch(part,mask)) return null
                 }
                 scores.put(y,x,floatArrayOf(-1f))
             }
@@ -163,8 +161,27 @@ private fun findPeak(area: Mat, ref: Mat, mask: Mat, scale: Int, weighted: Boole
             Core.patchNaNs(scores,-1.0)
             Imgproc.threshold(scores,scores,1.0005,0.0,Imgproc.THRESH_TOZERO_INV)
         }
-        val peak = Core.minMaxLoc(scores)
+        // Masked CCOEFF on a flat patch can also yield a finite, high score. Only
+        // discard an apparent rival if its pixels have independently proven flat.
+        fun strongest(minimum: Double): Core.MinMaxLocResult? {
+            repeat(8) {
+                val value = Core.minMaxLoc(scores)
+                if (value.maxVal < minimum || !weighted && mask.empty()) return value
+                val x = value.maxLoc.x.toInt()
+                val y = value.maxLoc.y.toInt()
+                val flat = area.submat(y,y+ref.rows(),x,x+ref.cols()).scoped { uniformPatch(it,mask) }
+                if (!flat) return value
+                scores.put(y,x,floatArrayOf(-1f))
+            }
+            probe?.conflict()
+            return null
+        }
+        val peak = strongest(.50) ?: return null
         if (!peak.maxVal.isFinite()) return null
+        if (probe != null && peak.maxVal <= -1.0 && (weighted || !mask.empty())) {
+            if (uniformPatch(area)) probe.observe(0.0,-1.0,.05)
+            return null
+        }
         val x = peak.maxLoc.x.toInt()
         val y = peak.maxLoc.y.toInt()
         val dx = if (weighted) minOf(8 * scale, maxOf(1,ref.cols()/5)) else maxOf(1,ref.cols()/2)
@@ -172,8 +189,10 @@ private fun findPeak(area: Mat, ref: Mat, mask: Mat, scale: Int, weighted: Boole
         observer?.invoke(scores, scale, dx, dy)
         scores.submat(maxOf(0,y-dy),minOf(scores.rows(),y+dy+1),
             maxOf(0,x-dx),minOf(scores.cols(),x+dx+1)).scoped { it.setTo(Scalar(-1.0)) }
-        val second = Core.minMaxLoc(scores).maxVal
-        if (second >= .50 && peak.maxVal - second < (if (weighted) .055 else .05)) return null
+        val margin = if (weighted) .055 else .05
+        val second = strongest(maxOf(.50,peak.maxVal-margin))?.maxVal ?: return null
+        probe?.observe(peak.maxVal,second,margin)
+        if (second >= .50 && peak.maxVal - second < margin) return null
         val left = (x.toFloat()/scale).roundToInt()
         val top = (y.toFloat()/scale).roundToInt()
         Label("", Rect(left,top,left + ref.cols()/scale,top + ref.rows()/scale),peak.maxVal.toFloat(),
@@ -182,12 +201,13 @@ private fun findPeak(area: Mat, ref: Mat, mask: Mat, scale: Int, weighted: Boole
 }
 
 internal fun enhancedMatch(area: Mat, ref: Mat, p: Enhancement, negativeProbe: Boolean = false,
+                           probe: TemplateEvidence? = null,
                            observer: ResponseObserver? = null): Label? = Mat().scoped { mask ->
     createMask(p.mask,ref,mask)
     val count = if (mask.empty()) ref.total().toInt() else Core.countNonZero(mask)
     if (count < 16 || 5L*count < ref.total()) return null
     val best = (if (!p.filtersActive && !p.iconGray && !p.iconContrast && !p.edges)
-        findPeak(area,ref,mask,1,p.weighted,negativeProbe,observer) else {
+        findPeak(area,ref,mask,1,p.weighted,negativeProbe,probe,observer) else {
         // Scale both sides by the same factor. Keep originals for colour verification below.
         val scale = p.scaleFor(area)
         ref.clone().scoped { template ->
@@ -198,7 +218,7 @@ internal fun enhancedMatch(area: Mat, ref: Mat, p: Enhancement, negativeProbe: B
                 candidate.iconFilter(p)
                 Mat().scoped { scaledMask ->
                     if (!mask.empty()) Imgproc.resize(mask,scaledMask,template.size(),0.0,0.0,Imgproc.INTER_NEAREST)
-                    findPeak(candidate,template,scaledMask,scale,p.weighted,negativeProbe,observer)
+                    findPeak(candidate,template,scaledMask,scale,p.weighted,negativeProbe,probe,observer)
                 }
             }
         }

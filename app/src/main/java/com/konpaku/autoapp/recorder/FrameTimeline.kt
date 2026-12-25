@@ -50,10 +50,13 @@ internal class FrameTimeline(
             end.time - observedSince >= 900 && similar(source,end.pixels)
     }
 
-    /** Delay only the final capture, never block gestures while waiting for a game to load. */
+    // A single jump followed by silence may just be a frozen splash. With no following
+    // touch, wait for another transition and an independent observation of the landing.
+    // This ends collection only. OutcomeExtractor still needs a distinct result marker.
     fun readyToFinish(): Boolean {
         val last = latest ?: return false
-        return last.time - started >= 2_500L &&
+        return changes.size >= 2 && last.time - started >= 2_500L &&
+            earlier().any { it.time >= changes.last().time && similar(it.pixels,last.pixels) } &&
             (changes.lastOrNull()?.let { last.time - it.time >= 450L } ?: false)
     }
 

@@ -13,6 +13,9 @@ interface IGameDevice {
     void stop() = 6;
     // In-memory local playback only. Do not persist, export, or use for cloud requests.
     byte[] localFrame(String pkg) = 7;
+    // Coordinates bytes with [capture session, frame sequence, monotonic arrival ms, local-only].
+    // Empty pkg disallows local-only images. Never persist a local-only reply.
+    byte[] snapshot(String pkg, out long[] stamp) = 8;
     // Shizuku BinderContainer.USER_SERVICE_TRANSACTION_destroy.
     void destroy() = 16777114;
 }

@@ -46,7 +46,7 @@ class OutcomePlaybackTest {
     private val menu = scene("任务")
     private val reward = scene("领取奖励")
     private val arrived = scene("", title = "REWARDS", marker = true)
-    private val device = object : IGameDevice.Stub() {
+    private val device = object : com.konpaku.autoapp.device.SimulatedFrameDevice() {
         val taps = mutableListOf<Long>()
         var nextFrame: () -> ByteArray = { menu }
         var onUp: () -> Unit = {}

@@ -1,7 +1,6 @@
 package com.konpaku.autoapp.engine
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Rect
 import com.konpaku.autoapp.ai.DialogReview
 import com.konpaku.autoapp.data.*
@@ -75,11 +74,7 @@ internal suspend fun Store.scanLayout(game:Game,version:Long,device:IGameDevice,
         check(version>0L) { "无法核对游戏版本" }
         val settings=assist(game)
         val screenMatcher=FrameMatcher(profileAssets(game),this@scanLayout,vision)
-        fun grab():Bitmap {
-            check(device.valid(game.pkg)) { "游戏窗口已改变" }
-            val bytes=checkNotNull(device.frame()) { "无法读取游戏画面" }
-            return checkNotNull(BitmapFactory.decodeByteArray(bytes,0,bytes.size)) { "无法读取游戏画面" }
-        }
+        val frames = LiveCheckFrames(game, device)
         fun inspect(bitmap:Bitmap):LayoutScreen {
             val lines=screenMatcher.read(bitmap)
             check(safeLearningScreen(lines) && DialogReview.detect(lines.map { it.text },false)==null &&
@@ -88,11 +83,11 @@ internal suspend fun Store.scanLayout(game:Game,version:Long,device:IGameDevice,
             }
             return LayoutScreen(bitmap,lines)
         }
-        val initial=grab()
+        val initial=frames.next()
         try {
             val first=inspect(initial)
             delay(500)
-            val fresh=grab()
+            val fresh=frames.next()
             try {
                 val second=inspect(fresh)
                 val candidates=scripts().filter {

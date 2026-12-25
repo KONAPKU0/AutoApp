@@ -54,7 +54,8 @@ internal fun TaskRecord.branchLabel(): String? {
 /** A delayed wake is scoped to an existing ledger event. It never picks up unrelated pending jobs. */
 @Serializable
 data class BranchWake(val plan: String, val part: String, val source: String, val date: String, val at: Long,
-                      val followers: List<FlowPart> = emptyList()) {
+                      val followers: List<FlowPart> = emptyList(),
+                      val followerVersions: Map<String,String> = emptyMap()) {
     /** Only slots in the original scheduled run which require this slot can follow it.
      * A deferred launch gates every slot in its originally scheduled subset. */
     internal fun includeChildren(run: BatchRun, launch: Boolean): BranchWake {
@@ -62,7 +63,11 @@ data class BranchWake(val plan: String, val part: String, val source: String, va
         val children = run.items.mapNotNull { it.part }.filter { slot ->
             (launch || slot.requiresId in affected) && affected.add(slot.id)
         }
-        return copy(followers=children)
+        val versions = run.items.mapNotNull { item ->
+            val child = item.part ?: return@mapNotNull null
+            if (child.id !in affected || child.id == part) null else child.id to taskVersion(child,item.script)
+        }.toMap()
+        return copy(followers=children, followerVersions=versions)
     }
 
     internal fun matches(flow: FlowPlan, slot: FlowPart?, record: TaskRecord?, day: LocalDate) =

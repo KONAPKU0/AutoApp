@@ -34,11 +34,11 @@ internal data class SampleSource(
     val title: String, val path: String = "", val uri: Uri? = null, val bytes: ByteArray? = null
 ) {
     suspend fun load(host: AutoApp, script: Script): Bitmap {
-        if (path.isEmpty() && uri == null) return captureForEditor(host, script.game)
+        if (path.isEmpty() && uri == null && bytes == null) return captureForEditor(host, script.game)
         return withContext(Dispatchers.IO) {
-            if (bytes != null) return@withContext checkNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size))
             fun decode(options: BitmapFactory.Options): Bitmap? =
-                if (uri != null) host.contentResolver.openInputStream(uri)?.use {
+                if (bytes != null) BitmapFactory.decodeByteArray(bytes,0,bytes.size,options)
+                else if (uri != null) host.contentResolver.openInputStream(uri)?.use {
                     BitmapFactory.decodeStream(it, null, options)
                 } else BitmapFactory.decodeFile(host.store.file(script, path).path, options)
             val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -75,7 +75,8 @@ internal fun FrameWorkbench(
             script.templateFrames(index, false).mapIndexed { i, file -> SampleSource("参考画面 ${i+1}",file) } +
                 SampleSource("补拍虚拟屏")
             else sampleSources(script, index, result)
-        if (capture == null) recorded else if (result) listOf(capture) + recorded else recorded + capture
+        val choices = if (capture == null) recorded else if (result) listOf(capture) + recorded else recorded + capture
+        if (previous != null && previous !in choices) listOf(previous) + choices else choices
     }
     var source by remember { mutableStateOf(previous ?: sources.first()) }
     var tool by remember { mutableStateOf(initial) }

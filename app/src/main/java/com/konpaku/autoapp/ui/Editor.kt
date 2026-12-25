@@ -77,9 +77,11 @@ fun Editor(host: AutoApp, script: Script) {
     var bulkSelection by rememberSaveable(script.id) { mutableStateOf<IntArray?>(null) }
     var location by rememberSaveable(script.id) { mutableStateOf<StepAddress?>(null) }
     var reidentify by rememberSaveable(script.id) { mutableStateOf(false) }
+    var compareImages by rememberSaveable(script.id) { mutableStateOf(false) }
     fun openAt(address: StepAddress, compare: Boolean) {
         location = address
         reidentify = compare
+        compareImages = false
         dialog = "detail"
     }
     LaunchedEffect(ready,script,host.updateInspection) {
@@ -382,7 +384,10 @@ fun Editor(host: AutoApp, script: Script) {
         }
     }
     // Keep the review underneath the step dialog, including while the edit is being saved.
-    if (simulating) SimulationDialog(host,script,{ simulating = false },::openAt)
+    if (simulating) SimulationDialog(host,script,{ simulating = false },::openAt) { at ->
+        openAt(at,false)
+        compareImages=true
+    }
     // Suspend the review's OCR work during simulation, retaining the active tab and scroll position.
     if (reviewing && !simulating) reviewState.SaveableStateProvider(script.id) {
         RecordingReview(host, script, queue, selected, close = {
@@ -482,8 +487,8 @@ fun Editor(host: AutoApp, script: Script) {
                 else -> ({ index = row; dialog = "drop" })
             }
             key(address) {
-                EditAction(host, siblings, marker, slot, dismiss, remove, address.label(script),
-                    dialog == "detail" && reidentify, process, follow != null) { updated ->
+                EditAction(host, script, address, siblings, marker, slot, dismiss, remove, address.label(script),
+                    dialog == "detail" && reidentify, dialog=="detail" && compareImages, process, follow != null) { updated ->
                     if (address.parent == null) update(row, updated)
                     else host.saveEdit(address.replace(script, updated), correction=current to updated)
                     dismiss()
@@ -580,8 +585,8 @@ internal fun Kind.caption() = when (this) {
 }
 
 @Composable
-private fun EditAction(host: AutoApp, script: Script, originalMarker: Outcome?, index: Int, dismiss: () -> Unit,
-                       onDelete: (() -> Unit)?, position: String, reidentify: Boolean, process: ((Step) -> Unit)?,
+private fun EditAction(host: AutoApp, full: Script, address: StepAddress, script: Script, originalMarker: Outcome?, index: Int, dismiss: () -> Unit,
+                       onDelete: (() -> Unit)?, position: String, reidentify: Boolean, compareImages:Boolean, process: ((Step) -> Unit)?,
                        hasNext: Boolean, onSave: (Step) -> Unit) {
     val step = script.steps[index]
     if (step.numberRule != null) {
@@ -590,7 +595,8 @@ private fun EditAction(host: AutoApp, script: Script, originalMarker: Outcome?, 
     }
     if (step.kind.isTap() || step.kind == Kind.WAIT_IMAGE || step.kind == Kind.WAIT_TEXT) {
         RecognitionEditor(host, script, index, originalMarker, dismiss, onDelete, onSave,
-            position = position, reidentify = reidentify, process = process, hasNext = hasNext)
+            position = position, reidentify = reidentify, process = process, hasNext = hasNext,
+            evidenceScript = full, evidenceAt = address, compareImages = compareImages)
         return
     }
     if (step.kind == Kind.IF && step.completionGuard == null && step.pageRoutes.isEmpty()) {

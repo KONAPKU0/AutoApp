@@ -119,8 +119,10 @@ class EditorSmokeTest {
         launch()
         try {
             test.runOnMainSync { app.screen="执行报告" }
-            node("查看趋势",scroll=true)
-            node("近 30 天",scroll=true)
+            // Both controls are in the first card. Scrolling a stale accessibility
+            // tree while the expanded list is recomposing can skip this entire card.
+            node("查看趋势")
+            node("近 30 天")
             node("长期验收 · 近 30 天",click=false)
             node("近 7 天")
             node("长期验收 · 近 7 天",click=false)
@@ -150,7 +152,9 @@ class EditorSmokeTest {
                 app.scripts=listOf(demo)
                 app.screen="今日"
             }
-            node("待办 1",scroll=true)
+            // The top shortcut loads its catalog asynchronously. Scrolling
+            // away before that job completes disposes the lazy item and cancels it.
+            node("待办 1")
             node("检查示例菜单",false)
             check(app.editing==demo && app.screen=="编辑")
             node("关闭")
@@ -455,6 +459,9 @@ class EditorSmokeTest {
             node("额外跳过的步数",false)
             node("取消")
             node("示例按钮")
+            node("对照录制、实跑与失败画面",false)
+            node("如何识别")
+            node("点击目标",false,scroll = true)
             node("看图选字", false, scroll = true)
             node("取消")
             check(!app.active && app.editing == demo)

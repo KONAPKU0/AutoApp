@@ -52,7 +52,7 @@ class NavigationDeviceTest {
         } finally { image.recycle() }
     }
 
-    private class Screen(private val home:ByteArray,private val result:ByteArray):IGameDevice.Stub() {
+    private class Screen(private val home:ByteArray,private val result:ByteArray):com.konpaku.autoapp.device.SimulatedFrameDevice() {
         var downs=0
         var ups=0
         var observations=0

@@ -51,6 +51,42 @@ internal class OfflineSimulation(
             } finally { cache.clear() }
         }
 
+    /** One image must satisfy both the previous exit and the next entry. This never proves a live path. */
+    suspend fun handoff(next: Script): String = withContext(Dispatchers.Default) {
+        val receiver = OfflineSimulation(next,store,vision)
+        try {
+            val end = script.steps.indexOfLast { it.enabled }
+            val start = next.steps.indexOfFirst { it.enabled }
+            val last = script.steps[end]
+            val first = next.steps[start]
+            if (!first.possibleStart() || first.pageRoutes.isNotEmpty())
+                return@withContext "未验证 · 下一项缺少可独立匹配的入口"
+            val wait = last.kind == Kind.WAIT_TEXT || last.kind == Kind.WAIT_IMAGE
+            val exit = last.resultMarker(null)?.takeIf { last.verifyResult }
+            if (!wait && exit == null) return@withContext "未验证 · 上一项没有明确的终点条件"
+            val replay = store.replayEvidence.read(script,StepAddress(end),exit)
+            val photo = if (wait) last.before.ifBlank {
+                script.steps.getOrNull(end-1)?.takeIf { it.enabled && !it.breakAfter && it.kind.isTap() }?.after.orEmpty()
+            } else last.after
+            val bytes = (if (wait) replay?.target else replay?.result) ?: photo.takeIf { it.isNotBlank() }?.let {
+                SimulationSample("",SampleKind.RESULT,store.file(script,it)).bytes()
+            }
+            val image = bytes?.let(::decode) ?: return@withContext "未验证 · 缺少可用的终点样图"
+            try {
+                val prior = probe(image) { lines ->
+                    if (wait) checkTarget(last,null,image,lines) else checkResult(last,requireNotNull(exit),image,lines)
+                }
+                if (prior.status != SimulationStatus.MATCH) return@withContext "未验证 · 上一项终点未命中"
+                val marker = first.resultMarker(next.steps.getOrNull(start+1))?.takeIf { first.verifyResult }
+                val arrival = receiver.probe(image) { receiver.checkTarget(first,marker,image,it) }
+                if (arrival.status == SimulationStatus.MATCH) "样图衔接命中 · " + arrival.detail
+                else "未验证 · 下一项" + arrival.detail
+            } finally { image.recycle() }
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { "未验证 · 请检查素材和配置" }
+        finally { cache.clear();receiver.cache.clear() }
+    }
+
     private suspend fun inspect(address: StepAddress, history: SimulationHistory, stats: Stability): SimulationRow {
         val group = address.block(script)
         val i = address.index

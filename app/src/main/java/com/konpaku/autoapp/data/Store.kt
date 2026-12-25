@@ -87,7 +87,12 @@ class Store(internal val root: File) {
 
     private fun readScript(source: File): Script? {
         if (!source.isFile) return null
-        return runCatching { json.decodeFromString<Script>(source.readText()) }.getOrNull()
+        return runCatching {
+            val manifest=source.readText()
+            json.decodeFromString<Script>(manifest).also { script ->
+                if (source.name=="script.json") replayEvidence.attach(script,File(source.parentFile,"replay-index.txt"),manifest)
+            }
+        }.getOrNull()
             ?.takeIf { it.id == source.parentFile?.name && it.version == 2 }
     }
 
@@ -123,7 +128,13 @@ class Store(internal val root: File) {
             require(scripts().none { it.usesGroup(script.id) }) { "请在「批量更新引用」中先解除引用" }
         script.checkGroups { id -> readScript(File(dir(id), "script.json")) }
         edits.beforeSave(previous, script)
-        encode(path, script)
+        val manifest=json.encodeToString(script)
+        write(path,manifest.toByteArray())
+        // A failure to update optional history must never prevent saving a script.
+        runCatching {
+            replayEvidence.index(previous,script,manifest,file(script,"failure-link.txt").isFile)
+                ?.let { write(File(path.parentFile,"replay-index.txt"),it) }
+        }
         edits.saved(script)
     }
 
@@ -153,7 +164,7 @@ class Store(internal val root: File) {
     fun saveFlow(plan: FlowPlan) = persistFlow(plan,scripts())
 
     internal fun persistFlow(plan: FlowPlan, library: List<Script>) {
-        plan.problem(library)?.let { error(it) }
+        plan.problem(library,storageOnly=true)?.let { error(it) }
         encode(File(planDir(plan.id), "flow.json"), plan)
     }
 
@@ -235,7 +246,26 @@ class Store(internal val root: File) {
             val contents = listOf("$now\t$index") + trace.takeLast(160)
             write(file(script,"failure-path.tsv"), contents.joinToString("\n").toByteArray())
         }
+        runCatching {
+            val link=file(script,"failure-link.txt")
+            if (frame!=null && index in 1..script.steps.size) {
+                val identity=replayEvidence.contextId(script,StepAddress(index-1))
+                write(link,"$name\t$identity".toByteArray())
+            } else link.delete()
+        }
         return name
+    }
+
+    /** Failure logs identify a top-level step. Do not attribute one to every child or to
+     * whichever action was later pasted into its former position. */
+    internal fun incidentFor(script:Script,address:StepAddress):String? {
+        if (address.parent!=null) return null
+        val event=Reports.latest(this,script) ?: return null
+        val path=Reports.image(this,script,event).takeIf { it.isNotBlank() } ?: return null
+        val link=file(script,"failure-link.txt")
+        if (link.isFile) return path.takeIf { link.readText()=="$path\t"+replayEvidence.contextId(script,address) }
+        return path.takeIf { script.sampleSlot.isEmpty() && event.step==address.index+1 &&
+            event.startedAt>=file(script,"script.json").lastModified() }
     }
 
     /** Consume an interrupted position before launching further steps. Never mark it done. */

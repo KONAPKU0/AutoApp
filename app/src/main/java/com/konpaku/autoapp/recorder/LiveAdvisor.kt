@@ -132,7 +132,7 @@ internal class LiveAdvisor(
     /** Preserve the raw recording on disk. Apply explicit choices only to the working script. */
     fun selected(raw: Script, store: Store): Script = raw.copy(steps = raw.steps.mapIndexed { i, step ->
         deferred[i]?.let { (hint, source) ->
-            return@mapIndexed step.copy(reviewHint = hint.persist(raw, store, source))
+            return@mapIndexed step.copy(reviewHint = hint.persist(raw, store, source).copy(pendingResult=step.reviewHint?.pendingResult == true))
         }
         val choice = answers[i] ?: return@mapIndexed step
         val image = choice.template?.let {

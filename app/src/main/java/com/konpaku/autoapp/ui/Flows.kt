@@ -33,6 +33,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.konpaku.autoapp.AutoApp
 import com.konpaku.autoapp.data.*
+import com.konpaku.autoapp.engine.OfflineSimulation
+import com.konpaku.autoapp.engine.TrialSection
 import java.time.LocalDate
 import kotlinx.coroutines.delay
 
@@ -131,7 +133,7 @@ fun Flows(host: AutoApp) {
 fun FlowRow(host: AutoApp, plan: FlowPlan) {
     val today = currentDay(host,plan.game)
     val count = plan.todaysParts(today).size
-    val issue = plan.problem(host.scripts)
+    val issue = plan.problem(host.scripts,today)
     val colors = MaterialTheme.colorScheme
     val result = host.flowLast[plan.id].orEmpty()
     Row(Modifier.fillMaxWidth().clickable(onClickLabel = "编辑流程") { host.openFlow(plan) }
@@ -167,13 +169,16 @@ private fun Panel(content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-private fun PartRow(index: Int, plan: FlowPlan, part: FlowPart, name: String, eligible: Boolean, ready: Boolean,
+private fun PartRow(index: Int, plan: FlowPlan, part: FlowPart, script: Script?, eligible: Boolean, ready: Boolean, today:LocalDate,
+                    saved: Boolean,
                     onMove: (Int) -> Unit, onToggle: (Boolean) -> Unit, open: (String) -> Unit) {
     val colors = MaterialTheme.colorScheme
+    val name = script?.name ?: "脚本已移除"
     val state = when {
         !part.enabled -> "已停用"
         eligible && part.requiresId.isNotEmpty() -> "今天按条件运行"
         eligible -> "今天运行"
+        part.requiresId.isNotEmpty() && part.eligible(today) -> "前置任务今天未安排"
         else -> "今天跳过"
     }
     Surface(shape = RoundedCornerShape(18.dp)) {
@@ -198,7 +203,12 @@ private fun PartRow(index: Int, plan: FlowPlan, part: FlowPart, name: String, el
                 Switch(checked = part.enabled, onCheckedChange = onToggle, enabled = ready,
                     modifier = Modifier.semantics { contentDescription = "启用$name" })
             }
-            if (part.arguments.isNotEmpty()) Caption(part.arguments.entries.joinToString(" · ") { "${it.key} = ${it.value}" })
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Caption(script?.argumentSummary(part.arguments).orEmpty(),Modifier.weight(1f))
+                TextButton({open("trial")},enabled=ready && saved && script?.steps?.any { it.enabled } == true) {
+                    Text(if (saved) "区间试跑 / 回测" else "保存流程后可试跑")
+                }
+            }
             val condition = part.conditionLabel(plan)
             if (condition.isNotEmpty()) Caption(condition, Modifier.padding(start = 4.dp, bottom = 6.dp))
             HorizontalDivider(color = colors.outlineVariant)
@@ -313,7 +323,7 @@ private fun WeekDays(selected: Set<Int>, preview: Boolean, choose: (Int) -> Unit
 
 @Composable
 private fun PartSettings(part: FlowPart, name: String, plan: FlowPlan, scripts: Map<String,Script>, today: LocalDate,
-                         close: () -> Unit, save: (FlowPart) -> Unit) {
+                         ledger: LedgerSnapshot, close: () -> Unit, save: (FlowPart) -> Unit) {
     val colors = MaterialTheme.colorScheme
     var days by remember(part.id) { mutableStateOf(part.days) }
     var count by rememberSaveable(part.id) { mutableStateOf(part.repeatCount.toString()) }
@@ -346,10 +356,24 @@ private fun PartSettings(part: FlowPart, name: String, plan: FlowPlan, scripts: 
                     OutlinedButton(enabled = number < 99, onClick = { count = (number + 1).toString() }) { Text("+") }
                 }
                 if (number !in 1..99) Text("请输入 1 到 99 的次数", color = colors.error)
-                Caption(if (part.enabled) "只在手动启动时筛选。同一个脚本可以在不同位置设置不同条件。"
+                Caption(if (part.enabled) "手动和托管都按游戏日筛选。同一个脚本可以在不同位置设置不同条件。"
                     else "这个位置目前已停用，打开开关后才会执行。")
                 scripts[part.scriptId]?.let { script ->
                     ArgumentFields(script,draft.arguments) { draft = draft.copy(arguments=it) }
+                    if (part.arguments != draft.arguments && problem == null &&
+                        script.effectiveArguments(part.arguments) != script.effectiveArguments(draft.arguments)) {
+                        fun progress(slot:FlowPart):String {
+                            val r = ledger.record(plan,today,slot,script) ?: return "本周期尚未执行"
+                            return when {
+                                r.state == TaskState.REVIEW -> "需先核实上次操作"
+                                r.state == TaskState.VERIFIED -> "已完成"
+                                r.completedRounds > 0 -> "已核实 ${r.completedRounds}/${r.rounds} 轮"
+                                r.state == TaskState.FAILED -> "上次失败"
+                                else -> r.branchLabel() ?: "待执行"
+                            }
+                        }
+                        Caption("原目标${progress(part)}，新目标${progress(draft.copy(repeatCount=number.coerceIn(1,99)))}。切回原目标会恢复原进度。")
+                    }
                 }
                 FlowConditions(draft,plan,scripts,today) { draft = it }
                 if (problem != null) Text(problem, color = colors.error)
@@ -362,12 +386,23 @@ private fun PartSettings(part: FlowPart, name: String, plan: FlowPlan, scripts: 
 }
 
 @Composable
-private fun WeekPreview(plan: FlowPlan, scripts: Map<String, Script>, today: LocalDate, close: () -> Unit) {
+private fun WeekPreview(host: AutoApp, plan: FlowPlan, scripts: Map<String, Script>, today: LocalDate, close: () -> Unit) {
     val weekday = today.dayOfWeek.value
     var day by rememberSaveable(plan.id) { mutableIntStateOf(weekday) }
     var week by rememberSaveable(plan.id) { mutableIntStateOf(0) }
     val date = today.plusWeeks(week.toLong()).plusDays((day - weekday).toLong())
     val parts = plan.todaysParts(date)
+    val issue = plan.problem(scripts.values.toList(),date)
+    val checks = remember(plan,scripts,date) { mutableStateMapOf<String,String>() }
+    var checking by remember(plan,scripts,date) { mutableStateOf(false) }
+    LaunchedEffect(plan,scripts,date,checking) {
+        if (checking) {
+            for (edge in plan.connections(scripts.values.toList(),date)) {
+                checks[edge.toPartId] = OfflineSimulation(edge.previous,host.store,host.vision).handoff(edge.next)
+            }
+            checking = false
+        }
+    }
     val colors = MaterialTheme.colorScheme
     AlertDialog(onDismissRequest = close, title = { Text("一周预览") }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -379,6 +414,11 @@ private fun WeekPreview(plan: FlowPlan, scripts: Map<String, Script>, today: Loc
             WeekDays(setOf(day), true) { day = it }
             Text("$date 周${WEEK[day - 1]}" + (if (today == date) " · 今天" else "") + " · ${parts.size} 项",
                 color = colors.primary, fontWeight = FontWeight.SemiBold)
+            if (issue != null) Text(issue,color=colors.error)
+            else if (parts.size > 1 || parts.isNotEmpty() && plan.launchId.isNotEmpty())
+                TextButton({checks.clear();checking=true},enabled=!checking && !host.active) {
+                    Text(if (checking) "正在检查衔接…" else "用本地样图检查衔接")
+                }
             if (parts.isEmpty()) Text("这天没有要执行的脚本，不会启动游戏。")
             else LazyColumn(Modifier.fillMaxWidth().heightIn(max = 300.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 item {
@@ -386,6 +426,7 @@ private fun WeekPreview(plan: FlowPlan, scripts: Map<String, Script>, today: Loc
                         (scripts[plan.launchId]?.name ?: "脚本已移除"))
                 }
                 itemsIndexed(parts, key = { _, it -> it.id }) { i, part ->
+                    if (i > 0 || plan.launchId.isNotEmpty()) Caption("↓ " + (checks[part.id] ?: "衔接未验证"))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("${i + 1}.  ", color = colors.primary, fontWeight = FontWeight.Bold)
                         Column(Modifier.weight(1f)) {
@@ -398,7 +439,7 @@ private fun WeekPreview(plan: FlowPlan, scripts: Map<String, Script>, today: Loc
                     }
                 }
             }
-            Caption("切换日期只改变预览。实际执行按启动时的游戏日期和前置结果筛选。")
+            Caption("样图仅检查相邻项，不操作游戏。实际顺序还取决于前置结果及当天进度。")
         }
     }, confirmButton = { TextButton(onClick = close) { Text("完成") } })
 }
@@ -410,7 +451,8 @@ fun FlowEditor(host: AutoApp, initial: FlowPlan) {
     val saved = host.flows.firstOrNull { it.id == initial.id }
     val changed = saved != initial
     val ready = host.busy.isBlank() && !host.active
-    val issue = initial.problem(host.scripts)
+    val issue = initial.problem(host.scripts,today)
+    val warning = if (issue == null) initial.problem(host.scripts) else null
     val todayIds = initial.todaysParts(today).map { it.id }.toSet()
     val todayCount = todayIds.size
     val scripts = remember(host.scripts) { host.scripts.associateBy { it.id } }
@@ -499,8 +541,8 @@ fun FlowEditor(host: AutoApp, initial: FlowPlan) {
             }
             itemsIndexed(initial.parts, key = { _, part -> part.id }) { index, part ->
                 Box(Modifier.animateItem()) {
-                    PartRow(index, initial, part, scripts[part.scriptId]?.name ?: "脚本已移除", part.id in todayIds,
-                        ready, onMove = { move(part.id, it) }, onToggle = { replace(part.copy(enabled = it)) },
+                    PartRow(index, initial, part, scripts[part.scriptId], part.id in todayIds,
+                        ready, today, !changed, onMove = { move(part.id, it) }, onToggle = { replace(part.copy(enabled = it)) },
                         open = { action -> selected = part.id; dialog = action })
                 }
             }
@@ -530,6 +572,7 @@ fun FlowEditor(host: AutoApp, initial: FlowPlan) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 if (issue != null) Text(issue, color = colors.error, style = MaterialTheme.typography.bodySmall)
+                else if (warning != null) Caption("不影响今天运行 · $warning。请在该项启用前处理。")
                 else if (todayCount == 0) Caption("今天没有要执行的脚本，游戏不会启动。")
                 else if (changed) Caption("保存后即可按今天的顺序运行。")
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -562,9 +605,16 @@ fun FlowEditor(host: AutoApp, initial: FlowPlan) {
                 })
         }
         "settings" -> selectedPart?.let {
-            PartSettings(it, selectedName, initial, scripts, today, close, save = { part -> replace(part); close() })
+            PartSettings(it, selectedName, initial, scripts, today, host.ledger.snapshot.value, close,
+                save = { part -> replace(part); close() })
         }
-        "preview" -> WeekPreview(initial, scripts, today, close)
+        "trial" -> selectedPart?.let { part ->
+            scripts[part.scriptId]?.let { source ->
+                TrialSectionDialog(host,source,TrialSection(source.steps.indexOfFirst { it.enabled },
+                    source.steps.indexOfLast { it.enabled }),close,FlowTrial(initial,initial.parts.indexOf(part)))
+            }
+        }
+        "preview" -> WeekPreview(host, initial, scripts, today, close)
         "delete", "remove" -> {
             val entire = dialog == "delete"
             val action = if (entire) "删除流程" else "移除脚本"

@@ -8,7 +8,7 @@ import com.konpaku.autoapp.data.Script
 internal data class OutcomeCandidate(
     val text: String, val box: Region, val reason: String, val automatic: Boolean,
     val enhancement: Enhancement = Enhancement(),
-    val corroborated: Boolean = false, val textOnly: Boolean = false,
+    val corroborated: Boolean = false, val textOnly: Boolean = false, val seenEarly: Boolean = false,
 )
 
 internal data class OutcomeReview(

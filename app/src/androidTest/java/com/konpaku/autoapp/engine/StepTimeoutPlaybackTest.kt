@@ -52,7 +52,7 @@ class StepTimeoutPlaybackTest {
         } finally { bitmap.recycle() }
     }
 
-    private val screen = object : IGameDevice.Stub() {
+    private val screen = object : com.konpaku.autoapp.device.SimulatedFrameDevice() {
         var bytes = page()
         var downs = 0
         var ups = 0

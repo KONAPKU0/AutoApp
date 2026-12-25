@@ -32,7 +32,7 @@ class FlowPlaybackTest {
     private val root = File(app.cacheDir, "flow-${UUID.randomUUID()}")
     private val store = Store(root)
     private val game = Game("example.flow", "模拟游戏", 480, 320)
-    private val device = object : IGameDevice.Stub() {
+    private val device = object : com.konpaku.autoapp.device.SimulatedFrameDevice() {
         val taps = mutableListOf<Int>()
         var frameBytes = ByteArray(0)
         override fun start(pkg: String, width: Int, height: Int, dpi: Int): Int = error("Unexpected relaunch")

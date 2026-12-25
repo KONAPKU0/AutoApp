@@ -133,11 +133,10 @@ internal class TemplateCorrection private constructor(
     suspend fun verify(remote: IGameDevice, store: Store, vision: Vision) {
         val matcher = FrameMatcher(script, store, vision)
         var first: Hit? = null
+        val frames = LiveCheckFrames(script.game, remote)
         repeat(2) { i ->
             if (i > 0) delay(300)
-            check(remote.valid(script.game.pkg)) { "游戏窗口已变化" }
-            val bytes = checkNotNull(remote.frame()) { "未获取到游戏画面" }
-            val frame = checkNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size)) { "无法读取实时画面" }
+            val frame = frames.next()
             try {
                 val hit = checkNotNull(find(matcher, frame, matcher.read(frame), store, vision)) {
                     "当前页面或目标已变化，未应用修复"

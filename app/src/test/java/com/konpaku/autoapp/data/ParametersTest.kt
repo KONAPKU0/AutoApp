@@ -95,18 +95,20 @@ class ParametersTest {
         ledger.finish(original,0,true,"")
         val moved = first.copy(arguments=second.arguments)
         val updated = plan.copy(parts=listOf(moved))
-        fun projected() = requireNotNull(ledger.snapshot.value.record(updated,original.date,moved))
-        assertEquals(TaskState.REVIEW,projected().state)
-        assertTrue("乙" in projected().reason && "丙" in projected().reason)
+        assertNull(ledger.snapshot.value.record(updated,original.date,moved,source))
         assertEquals(TaskState.VERIFIED,ledger.snapshot.value.records.single().state)
-        ledger.resolve(projected(),false)
         val retried = ledger.forPlan(updated,scripts)
         ledger.mark(retried,0,TaskState.RUNNING)
         ledger.finish(retried,0,false,"尚未确认")
         val previous = requireNotNull(ledger.snapshot.value.record(single,original.date,first))
         assertEquals(TaskState.REVIEW,previous.state)
         assertTrue("尚未确认" in previous.reason)
-        assertEquals(second.arguments,ledger.snapshot.value.records.single().positionArguments)
+        assertEquals(second.arguments,previous.positionArguments)
+        assertEquals(2,ledger.snapshot.value.records.size)
+        assertThrows(IllegalStateException::class.java) { ledger.forPlan(single,scripts) }
+        ledger.resolve(previous,false)
+        assertEquals(TaskState.VERIFIED,ledger.snapshot.value.record(single,original.date,first,source)?.state)
+        assertEquals(TaskState.PENDING,ledger.snapshot.value.record(updated,original.date,moved,source)?.state)
     }
 
     @Test fun checkpointBoundToPositionAndValuesEvenWithSameScriptAndAssetId() {

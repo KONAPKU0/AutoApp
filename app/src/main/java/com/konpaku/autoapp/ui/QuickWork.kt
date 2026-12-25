@@ -34,7 +34,7 @@ internal data class QuickWork(
             return false
         return flows.none { plan ->
             plan.game.pkg == script.game.pkg && plan.parts.any { part ->
-                part.scriptId == script.id && ledger.record(plan,date,part)?.state == TaskState.REVIEW
+                part.scriptId == script.id && ledger.record(plan,date,part,script)?.state == TaskState.REVIEW
             }
         }
     }

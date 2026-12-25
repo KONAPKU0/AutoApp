@@ -71,7 +71,7 @@ class IconPlaybackTest {
         return bitmap
     }
 
-    private inner class Device(val frames: List<ByteArray>, val destination: ByteArray) : IGameDevice.Stub() {
+    private inner class Device(val frames: List<ByteArray>, val destination: ByteArray) : com.konpaku.autoapp.device.SimulatedFrameDevice() {
         val touches = mutableListOf<Pair<Int,Int>>()
         var onUp: () -> Unit = {}
         var scans = 0

@@ -50,19 +50,20 @@ internal fun List<Step>.protectTimeoutTargets(
                 }
             }
             else -> step
-        }
+        }.inheritSample(step)
     }
 }
 
 internal fun Script.replaceSibling(index: Int, replacement: Step): Script {
-    val revised = steps.toMutableList().apply { this[index] = replacement }
+    val revised = steps.toMutableList().apply { this[index] = replacement.inheritSample(steps[index]) }
     return if (steps[index].enabled == replacement.enabled) copy(steps = revised)
     else copy(steps = steps.protectTimeoutTargets(revised, steps.indices.toList()))
 }
 
 internal fun Script.duplicateStep(index: Int): Script {
     val original = steps[index]
-    val duplicate = original.copy(name = original.name + " 副本", enabled = false)
+    fun fresh(step:Step):Step = step.copy(yes=step.yes.map(::fresh),no=step.no.map(::fresh))
+    val duplicate = fresh(original).copy(name = original.name + " 副本", enabled = false)
     val result = steps.toMutableList().apply { add(index + 1, duplicate) }
     val origins = steps.indices.mapTo(mutableListOf<Int?>()) { it }.apply { add(index + 1, null) }
     return copy(steps = steps.protectTimeoutTargets(result, origins))

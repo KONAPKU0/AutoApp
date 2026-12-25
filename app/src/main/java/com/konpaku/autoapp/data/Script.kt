@@ -24,7 +24,10 @@ data class Script(
     // Only a running copy can have overrides. All asset paths still use the original ID.
     @kotlinx.serialization.Transient val runtimeSlot: String = "",
     @kotlinx.serialization.Transient val runtimeArgs: Map<String,String> = emptyMap(),
-)
+) {
+    // Unparameterized positions still need distinct evidence, without changing execution identity.
+    @kotlinx.serialization.Transient internal var sampleSlot: String = runtimeSlot
+}
 
 @Serializable
 enum class Kind { TAP, LONG_PRESS, SWIPE, TRACE, WAIT_IMAGE, TAP_IMAGE, WAIT_TEXT, TAP_TEXT, IF, LOOP, STOP }
@@ -166,7 +169,14 @@ data class Step(
     val noExit: BranchExit = BranchExit(),
     val parameter: String = "",
     val parameterRequired: Boolean = false,
-)
+) {
+    // Local-only lineage for the replay cache. Excluded from equality, serialization,
+    // publication signatures and flow identity. A copy is new unless an edit retains it.
+    @kotlinx.serialization.Transient
+    internal var sampleOrigin: String? = null
+}
+
+internal fun Step.inheritSample(original: Step) = apply { sampleOrigin = original.sampleOrigin }
 
 @Serializable
 data class StatusAnchor(val text: String, val x: Int, val y: Int)

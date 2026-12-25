@@ -58,6 +58,19 @@ internal fun slotSnapshot(part:FlowPart?,script:Script): QueuedSlot {
     return QueuedSlot(script.id,script.name,hash.digest().joinToString("") { "%02x".format(it) })
 }
 
+/** Delayed work is scoped to its bound execution. Keep strict checkpoint hashes for live resumes. */
+internal fun taskVersion(part:FlowPart?,bound:Script):String {
+    val resolved = part?.copy(arguments = bound.effectiveArguments(part.arguments).toSortedMap())
+    fun withoutLabels(step:Step):Step =
+        step.copy(name="",yes=step.yes.map(::withoutLabels),no=step.no.map(::withoutLabels))
+    val execution = bound.copy(name="",game=bound.game.copy(name=""),steps=bound.steps.map(::withoutLabels))
+    return "10:" + slotSnapshot(resolved,execution).digest
+}
+
+internal fun TaskRecord.compatibleVersion(part:FlowPart?,bound:Script): Boolean =
+    slotVersion == if (slotVersion.startsWith("10:")) taskVersion(part,bound)
+        else slotSnapshot(part?.copy(arguments=positionArguments),bound.copy(name=scriptName)).digest
+
 internal data class QueueRecovery(
     val ticket: QueueCheckpoint,
     val runs: List<BatchRun>,
@@ -159,7 +172,7 @@ internal fun LedgerSnapshot.reconstruct(
                 "「${fingerprint?.title}」已替换为其他脚本，请先核对原任务"
             }
             val modified = fingerprint != null && fingerprint != slotSnapshot(part,script)
-            val prior = record(plan,date,part)
+            val prior = record(plan,date,part,script)
             if (prior?.deferredFor(date,now)==true) return@slot null
             check(prior?.state != TaskState.RUNNING) { "任务仍在运行" }
             // Never re-run a verified daily (including weekly progress) after interruption.
@@ -185,7 +198,7 @@ internal fun LedgerSnapshot.reconstruct(
                 review?.planId != plan.id))
             null
         else BatchRun(plan,date,items,day.skipGameOnError,nextId,BatchMode.REMAINING,
-            deferFromHome = day.deferFromHome)
+            deferFromHome = day.deferFromHome, sources=byId)
     }
     check(runs.isNotEmpty() && runs.distinctBy { it.plan.id }.size == runs.size) { "原队列已没有待执行的任务" }
     return QueueRecovery(ticket,runs,review,point,changed=changed,completed=completed,

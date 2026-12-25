@@ -24,7 +24,8 @@ internal fun RecognitionEditor(
     onDelete: (() -> Unit)?, onSave: (Step) -> Unit, repair: (suspend (Step) -> Unit)? = null,
     position: String = "第 ${index + 1} 步", reidentify: Boolean = false,
     process: ((Step) -> Unit)? = null, hasNext: Boolean = false,
-    keepRepair: Boolean = true, onKeepRepair: ((Boolean) -> Unit)? = null
+    keepRepair: Boolean = true, onKeepRepair: ((Boolean) -> Unit)? = null,
+    evidenceScript: Script? = null, evidenceAt: StepAddress? = null, compareImages:Boolean = false
 ) {
     val step = script.steps[index]
     val tap = step.kind.isTap()
@@ -58,10 +59,7 @@ internal fun RecognitionEditor(
     val capture = newAfter
     val reviewed = target != originalTarget ||
         (step.reviewHint?.choices?.isEmpty() == true && (capture != null || (verify && result != initial)))
-    val draft = targetStep.copy(verifyResult = verify, outcome = expected,
-        after = capture?.path ?: step.after,
-        frames = if (capture == null) step.frames else (step.frames + step.after)
-            .filter(String::isNotBlank).distinct().takeLast(4))
+    val draft = targetStep.copy(verifyResult = verify, outcome = expected).withReference(capture?.path)
     val clickValid = clicks?.let { runCatching { it.checkInput(verify && expected != null) }.isSuccess } ?: true
     val searchError = search?.error(script.game,draft)
     val canSave = !saving && valid && validRules && timeout.valid && clickValid && searchError == null
@@ -78,7 +76,11 @@ internal fun RecognitionEditor(
         else -> null
     }
     fun save(advance: Boolean = false) {
-        val modified = timeout.applyTo(draft).copy(name = name.trim(), delayMs = delay.toLong(),
+        val onlyReference = capture != null && target == originalTarget && result == initial && !changed &&
+            verify == step.verifyResult && name == step.name && clicks == step.clicks && retry == step.allowRetry &&
+            delay == step.delayMs.toString() && timeout == TimeoutDraft(step) && search == step.listSearch
+        val modified = if (onlyReference) step.withReference(capture?.path)
+            else timeout.applyTo(draft).copy(name = name.trim(), delayMs = delay.toLong(),
             reviewHint = step.reviewHint.takeUnless { reviewed },
             outcome = if (verify && changed) expected else step.outcome,
             clicks = clicks, allowRetry = if (tap) clicks == null && canRetry && retry else step.allowRetry, manual = true)
@@ -166,6 +168,18 @@ internal fun RecognitionEditor(
                     retry=false
                     pickPoint=false
                 }
+            }
+            if (repair == null && evidenceScript != null && evidenceAt != null) {
+                SampleComparison(host, evidenceScript, evidenceAt, script, index, marker, draft,
+                    target, result, secondary.map { it.rule }, capture, compareImages,
+                    reference = { newAfter = it },
+                    editTarget = { target = it; retry = false; show = StepSection.RECOGNITION },
+                    editResult = {
+                        result = it
+                        verify = true
+                        sense = ResultSense.APPEARS
+                        show = StepSection.RESULT
+                    })
             }
             val targetIssue = target.error(false) ?: searchError ?:
                 if (repair != null && target.mode == MatchMode.ORIGINAL) "请改用图片或文字识别" else null

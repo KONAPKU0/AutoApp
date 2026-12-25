@@ -71,11 +71,10 @@ internal class ReceiptPoint private constructor(
                 }
             } finally { original.recycle() }
         }
+        val frames = LiveCheckFrames(script.game, device)
         repeat(2) { i ->
             if (i != 0) delay(250)
-            check(device.valid(script.game.pkg)) { "游戏已离开虚拟屏" }
-            val data = checkNotNull(device.frame()) { "无法获取当前画面" }
-            val frame = checkNotNull(BitmapFactory.decodeByteArray(data,0,data.size)) { "无法读取当前画面" }
+            val frame = frames.next()
             try {
                 val labels = matcher.read(frame)
                 check(labels.none { isLoadingLabel(it.text) } && matcher.arrived(result,frame,labels)) {

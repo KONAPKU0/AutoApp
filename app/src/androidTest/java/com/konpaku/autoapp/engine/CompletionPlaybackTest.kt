@@ -54,7 +54,7 @@ class CompletionPlaybackTest {
         source.withCompletion(0,1,step.suggestCompletion(row("CLAIM"),row("CLAIMED"))).also { store.save(it) }
     }
 
-    private inner class Screen(private val read:(Int)->ByteArray):IGameDevice.Stub() {
+    private inner class Screen(private val read:(Int)->ByteArray):com.konpaku.autoapp.device.SimulatedFrameDevice() {
         var frames=0
         var taps=0
         var up=false

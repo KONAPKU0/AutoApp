@@ -10,6 +10,8 @@ import com.konpaku.autoapp.data.Script
 import com.konpaku.autoapp.data.Step
 import com.konpaku.autoapp.data.Store
 import com.konpaku.autoapp.device.IGameDevice
+import com.konpaku.autoapp.device.sample
+import com.konpaku.autoapp.device.FrameStamp
 import java.util.ArrayDeque
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -68,6 +70,24 @@ class Recorder(
         return true
     }
 
+    @Synchronized internal fun saveForReview(): Boolean {
+        if (!canWaitForTarget()) return false
+        finishUncertainTarget(forceReview=true)
+        return true
+    }
+
+    private fun finishUncertainTarget(forceReview:Boolean=false) {
+        val last = steps.lastOrNull()
+        if (last?.kind == Kind.TAP && (forceReview || timeline?.readyToFinish() == false)) {
+            val prior = last.reviewHint
+            val hint = prior ?: com.konpaku.autoapp.data.ReviewHint(
+                "最后一页未确认，可能仍在加载。请在「怎样算成功」选图或补拍。",
+                source = ReviewSource.RECORDING_END)
+            steps[steps.lastIndex] = last.copy(reviewHint=hint.copy(pendingResult=true))
+        }
+        completeAfter()
+    }
+
     @Synchronized internal fun targetCaptured(since: Long): Boolean =
         accepting && !finishing && timeline?.capturedPair(since,SystemClock.uptimeMillis()) == true
 
@@ -104,13 +124,12 @@ class Recorder(
         sampler = CoroutineScope(Dispatchers.IO).launch {
             try {
                 var misses = 0
+                var received: FrameStamp? = null
                 while (isActive) {
                     val generation = synchronized(this@Recorder) { epoch }
                     if (accepting || finishing) {
-                        val time = SystemClock.uptimeMillis()
-                        val bytes = runCatching {
-                            if (device.valid(game.pkg)) device.frame() else null
-                        }.getOrNull()
+                        val sampled = runCatching { device.sample() }.getOrNull()
+                        val bytes = sampled?.bytes
                         if (bytes != null && bytes.isEmpty()) {
                             if (accepting) {
                                 pause()
@@ -119,7 +138,20 @@ class Recorder(
                             delay(140)
                             continue
                         }
-                        val frame = bytes?.let { captureSample(time, it, game, iconSamples!=null && !finishing) }
+                        if (sampled != null && !sampled.stamp.follows(received)) {
+                            if (sampled.stamp.session != received?.session) {
+                                pause()
+                                received = null
+                                onIssue("虚拟屏已重建，录制已暂停，请确认当前页面")
+                            }
+                            flush()
+                            delay(140)
+                            continue
+                        }
+                        val frame = sampled?.let {
+                            received = it.stamp
+                            captureSample(it.stamp.arrivedMs, it.bytes, game, iconSamples!=null && !finishing)
+                        }
                         if (frame != null) {
                             misses = 0
                             acceptFrame(frame, generation)
@@ -186,7 +218,7 @@ class Recorder(
         advisor?.clear(ReviewSource.PAUSE)
         iconSamples?.clearWindow()
         witnesses = emptyList()
-        completeAfter()
+        finishUncertainTarget()
         if (steps.isNotEmpty()) steps[steps.lastIndex] = steps.last().copy(breakAfter = true)
         gestures.reset()
         before = null
@@ -223,7 +255,11 @@ class Recorder(
             gestures.reset()
         }
         try {
-            withTimeoutOrNull(3_100) {
+            // Bound this by time since UP, not a fresh nine-second wait after pressing Finish.
+            val remaining = synchronized(this@Recorder) {
+                timeline?.let { it.started + 9_500 - SystemClock.uptimeMillis() } ?: 0L
+            }
+            if (remaining > 0) withTimeoutOrNull(remaining) {
                 while (synchronized(this@Recorder) { timeline?.readyToFinish() == false && error == null }) delay(60)
             }
         } finally {
@@ -231,7 +267,7 @@ class Recorder(
         }
         synchronized(this@Recorder) {
             error?.let { throw it }
-            completeAfter()
+            finishUncertainTarget()
             latest = null
             before = null
         }

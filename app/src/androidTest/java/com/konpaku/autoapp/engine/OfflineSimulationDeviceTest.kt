@@ -225,6 +225,22 @@ class OfflineSimulationDeviceTest {
         } finally { picture.recycle() }
     }
 
+    @Test fun flowHandoffRequiresOneSampleMatchingBothScriptsOrRemainsUnverified() = runBlocking {
+        val before = Script(game,"前项",listOf(target))
+        val after = Script(game,"后项",listOf(target.copy(kind=Kind.WAIT_IMAGE,image="finished.png",outcome=null)))
+        save(after,true)
+        save(after,false)
+        val check = OfflineSimulation(before,store,app.vision)
+        assertTrue(check.handoff(after).startsWith("未验证"))
+        save(before,true)
+        val result = check.handoff(after)
+        assertTrue(result,result.startsWith("样图衔接命中"))
+        assertTrue(check.handoff(after.copy(steps=listOf(target))).startsWith("未验证"))
+        val wrong = before.copy(steps=listOf(target.copy(outcome=Outcome(image=target.image,region=area))))
+        save(before,false)
+        assertTrue(OfflineSimulation(wrong,store,app.vision).handoff(after).startsWith("未验证"))
+    }
+
     @Test fun findsPreexistingCompletionAndTestsBothNestedBranchesWithoutWritingResults() = runBlocking {
         val wrong = target.copy(outcome=Outcome(image="button.png",region=area,threshold=.97f))
         val conditional = Step("分支",Kind.IF,before=target.before,image=target.image,otherwiseImage="finished.png",

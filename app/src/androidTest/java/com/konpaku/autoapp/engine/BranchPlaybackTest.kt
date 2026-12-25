@@ -182,7 +182,7 @@ class BranchPlaybackTest {
 
     private data class Page(val bytes: ByteArray, val target: Region?)
 
-    private class FakeDevice(private val pkg: String, private val pages: List<Page>) : IGameDevice.Stub() {
+    private class FakeDevice(private val pkg: String, private val pages: List<Page>) : com.konpaku.autoapp.device.SimulatedFrameDevice() {
         var taps = 0
         var recheckedHome = false
         private var down = false

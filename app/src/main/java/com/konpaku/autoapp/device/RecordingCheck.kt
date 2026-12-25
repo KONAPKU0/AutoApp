@@ -51,7 +51,7 @@ internal suspend fun recordingCheck(vision:Vision, store:Store):ScreenCheck {
             var downs=0
             var skipped=false
             var verified=false
-            val simulated=object:IGameDevice.Stub() {
+            val simulated=object:com.konpaku.autoapp.device.SimulatedFrameDevice() {
                 override fun start(pkg:String,width:Int,height:Int,dpi:Int):Int=error("模拟设备")
                 override fun preview(surface:Surface?)=Unit
                 override fun stop()=Unit

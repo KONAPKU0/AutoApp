@@ -20,6 +20,7 @@ data class ReviewHint(
     val detail: String,
     val choices: List<ReviewChoice> = emptyList(),
     val source: ReviewSource = ReviewSource.MANUAL,
+    val pendingResult: Boolean = false,
 )
 
 /** Same local OCR or template choices that were offered at the recorded touch. */

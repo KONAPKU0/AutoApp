@@ -34,7 +34,7 @@ class RecoveryPlaybackTest {
     private val next = Script(game, "下一项", listOf(
         Step("核对主页", Kind.WAIT_TEXT, text = "HOME", timeoutMs = 6_000)))
     private val queue = listOf(miss to 1, next to 1)
-    private val screen = object : IGameDevice.Stub() {
+    private val screen = object : com.konpaku.autoapp.device.SimulatedFrameDevice() {
         var bytes = home
         var taps = 0
         var downs = 0

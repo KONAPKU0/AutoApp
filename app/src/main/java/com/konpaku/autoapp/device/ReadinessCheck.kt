@@ -162,7 +162,7 @@ private suspend fun verifyReplay(host: AutoApp, store: Store, script: Script,
     var released = false
     val verified = mutableListOf<Int>()
     val rounds = mutableListOf<Int>()
-    val simulated = object : IGameDevice.Stub() {
+    val simulated = object : com.konpaku.autoapp.device.SimulatedFrameDevice() {
         override fun start(pkg:String,width:Int,height:Int,dpi:Int): Int = error("仅供离线测试")
         override fun stop() = Unit
         override fun destroy() = Unit
@@ -201,7 +201,7 @@ private suspend fun verifyInterruption(host:AutoApp, store:Store, original:Scrip
     val live = java.util.concurrent.atomic.AtomicBoolean(false)
     val touches = java.util.concurrent.atomic.AtomicInteger()
     val reads = java.util.concurrent.atomic.AtomicInteger()
-    val remote=object:IGameDevice.Stub() {
+    val remote=object:com.konpaku.autoapp.device.SimulatedFrameDevice() {
         override fun start(pkg:String,width:Int,height:Int,dpi:Int):Int=error("仅供离线测试")
         override fun stop()=Unit
         override fun destroy()=Unit

@@ -40,7 +40,7 @@ class RecorderPlaybackTest {
     private val x = 260
     private val y = 160
 
-    private class SimulatedDevice : IGameDevice.Stub() {
+    private class SimulatedDevice : com.konpaku.autoapp.device.SimulatedFrameDevice() {
         val frames = AtomicInteger()
         @Volatile var jpg: ByteArray? = null
         @Volatile var attached = true
@@ -74,6 +74,74 @@ class RecorderPlaybackTest {
     @After fun cleanup() {
         vision.close()
         root.deleteRecursively()
+    }
+
+    @Test fun endImmediatelyKeepsTheLateDestinationOrRequestsReview() = runBlocking {
+        withTimeout(45_000) {
+            fun solid(color:Int)=Bitmap.createBitmap(game.width,game.height,Bitmap.Config.ARGB_8888).let { b ->
+                try {
+                    b.eraseColor(color)
+                    ByteArrayOutputStream().use { b.compress(Bitmap.CompressFormat.JPEG,95,it); it.toByteArray() }
+                } finally { b.recycle() }
+            }
+            val transition=solid(Color.DKGRAY)
+            val destination=solid(Color.BLUE)
+            for (limit in listOf(2800L,8000L,null)) {
+                val count=device.frames.get()
+                device.jpg=render(true)
+                val recorder=Recorder(game,device,store)
+                recorder.start()
+                try {
+                    while(device.frames.get()<count+3) delay(40)
+                    recorder.touch(0,x,y,0)
+                    delay(55)
+                    recorder.touch(1,x,y,0)
+                    val saving=async { recorder.finish("等待结果") }
+                    delay(750)
+                    device.jpg=transition
+                    if(limit!=null) {
+                        delay(limit-750)
+                        device.jpg=destination
+                    }
+                    val raw=saving.await()
+                    val recorded=raw.steps.single()
+                    assertTrue(store.file(raw,recorded.after).readBytes().contentEquals(if(limit==null) transition else destination))
+                    assertEquals(limit==null,recorded.reviewHint?.pendingResult==true)
+                    if(limit==null) assertTrue(Analyzer(vision,store).analyze(raw).steps.single().outcome==null)
+                } finally { recorder.cancel() }
+            }
+        }
+    }
+
+    @Test fun saveForReviewRetainsTheEndAndDoesNotBorrowFromAfterPause() = runBlocking {
+        withTimeout(10_000) {
+            val recorder=Recorder(game,device,store)
+            device.jpg=render(true)
+            recorder.start()
+            try {
+                while(device.frames.get()<3) delay(60)
+                recorder.touch(0,x,y,0)
+                delay(50)
+                recorder.touch(1,x,y,0)
+                val prior=render(false)
+                device.jpg=prior
+                delay(600)
+                recorder.pause()
+                device.jpg=render(true)
+                recorder.resume()
+                delay(550)
+                recorder.touch(0,x,y,0)
+                delay(50)
+                recorder.touch(1,x,y,0)
+                delay(450)
+                assertTrue(recorder.saveForReview())
+                val raw=recorder.finish("稍后检查")
+                assertTrue(raw.steps.first().breakAfter)
+                assertTrue(store.file(raw,raw.steps.first().after).readBytes().contentEquals(prior))
+                assertTrue(raw.steps.last().reviewHint?.pendingResult==true)
+                assertTrue(raw.steps.all{it.reviewHint?.pendingResult==true})
+            } finally { recorder.cancel() }
+        }
     }
 
     @Test fun markingATapSurvivesAnalysisWithoutASecondGesture() = runBlocking {

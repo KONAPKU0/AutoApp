@@ -1,7 +1,6 @@
 package com.konpaku.autoapp.engine
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Rect
 import com.konpaku.autoapp.ai.Suggestions
 import com.konpaku.autoapp.data.*
@@ -73,18 +72,14 @@ internal fun pageSample(
 }
 
 internal suspend fun learnPage(game: Game, name: String, store: Store, vision: Vision, device: IGameDevice): SavedPage {
-    fun grab(): Bitmap {
-        check(device.valid(game.pkg)) { "游戏窗口已改变" }
-        val bytes = requireNotNull(device.frame()) { "无法截取画面" }
-        return requireNotNull(BitmapFactory.decodeByteArray(bytes,0,bytes.size)) { "无法读取页面" }
-    }
+    val frames = LiveCheckFrames(game, device)
     val assets = profileAssets(game)
     val matcher = FrameMatcher(assets,store,vision)
-    val first = grab()
+    val first = frames.next()
     try {
         val old = matcher.read(first)
         delay(550)
-        val live = grab()
+        val live = frames.next()
         try {
             val current = matcher.read(live)
             val config = store.assist(game)

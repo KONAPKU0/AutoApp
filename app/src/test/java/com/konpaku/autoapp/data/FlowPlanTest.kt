@@ -23,7 +23,12 @@ class FlowPlanTest {
     @Test fun wholeScriptsInOrderChangeWithDay() {
         val mon = plan.queue(scripts, monday)
         assertEquals(listOf(login to 1, a to 2, event to 1), mon)
-        assertSame(a, mon[1].first)
+        // Per-position evidence belongs to a runtime copy. The whole original
+        // script, including step identities, must remain intact and reusable.
+        assertNotSame(a, mon[1].first)
+        assertSame(a.steps,mon[1].first.steps)
+        assertEquals(first.id,mon[1].first.sampleSlot)
+        assertEquals("",a.sampleSlot)
         assertEquals(listOf(login to 1, event to 1, b to 1), plan.queue(scripts, monday.plusDays(1)))
         assertEquals(listOf(login to 1, event to 1), plan.queue(scripts, monday.plusDays(6)))
         assertEquals(mon, plan.queue(scripts, monday.plusWeeks(1)))

@@ -14,6 +14,7 @@ import com.konpaku.autoapp.data.Step
 import com.konpaku.autoapp.data.branchSide
 import com.konpaku.autoapp.data.Store
 import com.konpaku.autoapp.vision.Label
+import com.konpaku.autoapp.vision.TemplateEvidence
 import com.konpaku.autoapp.vision.Vision
 import com.konpaku.autoapp.vision.LineCache
 import kotlin.math.abs
@@ -49,6 +50,7 @@ internal class FrameMatcher(
         private set
     internal var vetoed = false
         private set
+    private var uncertainAbsence = false
     internal var evidence: Label? = null
         private set
     internal var matchCount = 0
@@ -59,6 +61,7 @@ internal class FrameMatcher(
     private fun resetEvidence() {
         similarity = null
         vetoed = false
+        uncertainAbsence = false
         evidence = null
         matchCount = 0
         testedImage = null
@@ -102,15 +105,24 @@ internal class FrameMatcher(
         val target = when (step.kind) {
             Kind.IF -> {
                 if (step.pageRoutes.isNotEmpty()) {
-                    val page = step.uniquePage { find(it, bitmap, labels) != null } ?: return null
+                    var disputed = false
+                    val page = step.uniquePage {
+                        val found = find(it, bitmap, labels)
+                        disputed = disputed || vetoed
+                        found != null
+                    }
+                    if (disputed) vetoed = true
+                    if (page == null || disputed) return null
                     return Hit(0, 0, page = page)
                 }
                 val yes = findTarget(step, step.text, step.image, bitmap, labels, region)
+                if (vetoed) return null
                 val second = if (step.secondCondition == null) step else step.branchSide(true)
                 val otherArea = second.region?.let { Rect(it.left, it.top, it.right, it.bottom) }
                 val no = findTarget(second, step.otherwiseText, step.otherwiseImage, bitmap, labels, otherArea)
                     ?: step.alternate?.let { matchAlternate(it, bitmap) }
                     ?: step.variants.firstNotNullOfOrNull { matchAlternate(it, bitmap) }
+                if (vetoed) return null
                 check(yes == null || no == null) { "两个分支同时匹配，请核对画面" }
                 return yes ?: no?.copy(positive = false)
             }
@@ -141,6 +153,7 @@ internal class FrameMatcher(
             // An entry button can disappear between observing it and dispatching a tap.
             // A known destination on the same frame is positive evidence to skip this tap.
             if (step.kind == Kind.TAP_IMAGE || step.kind == Kind.TAP_TEXT) {
+                if (vetoed) return null
                 return findTarget(step, step.otherwiseText, step.otherwiseImage, bitmap, labels, null)
                     ?.copy(positive = false)
             }
@@ -216,7 +229,8 @@ internal class FrameMatcher(
                 } finally { source.recycle() }
             } else {
                 val visible = markerVisible(part,bitmap,labels,beforeTap)
-                if (vetoed || (!visible && matchCount > 1)) null else visible
+                val unproven = !visible && part.sense == com.konpaku.autoapp.data.ResultSense.DISAPPEARS && uncertainAbsence
+                if (vetoed || unproven || (!visible && matchCount > 1)) null else visible
             }
         }
     }
@@ -230,13 +244,18 @@ internal class FrameMatcher(
                     (region == null || region.contains(it.box.centerX(), it.box.centerY()))
             }
             matchCount = found.size
-            if (found.size == 1 || (beforeTap && found.size > 1)) {
+            if (found.size == 1) {
                 evidence = found.first()
                 return true
             }
+            // The original instance must be identifiable before a disappearance can be verified.
+            if (beforeTap && found.size > 1) {
+                vetoed = true
+                return false
+            }
         }
         if (result.image.isNotBlank() && matchImage(result.image, result.threshold, bitmap, region,
-                result.enhance, result.imageGroup, labels) != null) return true
+                result.enhance, result.imageGroup, labels, checkingResult = true) != null) return true
         // A disputed match cannot confirm success or prove that it is safe to tap again.
         if (vetoed) return beforeTap
         if (result.imageGroup?.requiresPrimary() == true) return false
@@ -257,9 +276,10 @@ internal class FrameMatcher(
 
     private fun matchImage(image: String, threshold: Float, bitmap: Bitmap, region: Rect?,
                            enhance: Enhancement = Enhancement(), group: ImageGroup? = null,
-                           labels: List<Label> = emptyList(), checkRivals: Boolean = false,
+                           labels: List<Label> = emptyList(), checkingResult: Boolean = false,
                            checkTapState: Boolean = false, requireSingle:Boolean=false,
                            linkedTarget:Boolean=false): Rect? {
+        if (vetoed) return null
         fun accepted(hit: Label, ref: Bitmap? = null): Boolean {
             if (!hit.score.isFinite() || hit.score < threshold) return false
             if (linkedTarget && (hit.score < .90f || !hit.secondScore.isFinite() ||
@@ -290,16 +310,17 @@ internal class FrameMatcher(
         }
         if (group != null) {
             val best = group.locate(image, bitmap, labels, region, enhance, threshold, vision, ::loadImage,
-                onRejected = { vetoed = true })
+                onRejected = { vetoed = true }, onInconclusive = { uncertainAbsence = true },
+                checkingResult = checkingResult)
             testedImage = best
             return best?.takeIf { accepted(it) }?.also { evidence = it }?.box
         }
         val template = loadImage(image)
         return try {
-            val best = if (enhance.imageActive)
-                vision.matchEnhanced(bitmap, template, region, enhance, threshold)
-            // Plain templates only compute the strongest competing peak when requested.
-            else vision.match(bitmap, template, region, checkRivals || linkedTarget)
+            val probe = TemplateEvidence(threshold)
+            val best = vision.inspectTemplate(bitmap,template,region,enhance,threshold,probe)
+            if (probe.disputed) vetoed = true
+            if (!probe.absent) uncertainAbsence = true
             testedImage = best
             best?.takeIf { accepted(it,template) }?.also { evidence = it }?.box
         } finally {
@@ -360,7 +381,6 @@ internal class FrameMatcher(
         val box = matchImage(image, step.threshold, bitmap, region,
             if (image == step.image) step.enhance else Enhancement(),
             if (image == step.image) step.imageGroup else null, labels,
-            checkRivals = image == step.image && (step.listSearch != null || step.kind == Kind.TAP_IMAGE && (step.localIcon() || step.layoutVersion>0)),
             requireSingle = step.layoutVersion>0,
             linkedTarget = (verifyingTarget || step.targetLink!=null) && step.kind.isTap() && image == step.image,
             checkTapState = step.kind == Kind.TAP_IMAGE && image == step.image) ?: return null

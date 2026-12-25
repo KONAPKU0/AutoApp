@@ -50,6 +50,24 @@ class FrameTimelineTest {
         assertTrue(extras.all { it.time < 3600 })
     }
 
+    @Test fun ordinaryFinishCannotStopOnFirstFrozenTransition() {
+        for (result in listOf(2_800L,8_000L,Long.MAX_VALUE)) {
+            val timeline = FrameTimeline(0,frame(0,0).pixels)
+            var stopped: Long? = null
+            for (time in 150L..9_500L step 150L) {
+                val rgb = when {
+                    time < 750 -> 0
+                    time < result -> 0xff0000
+                    else -> 0x00ff00
+                }
+                timeline.offer(frame(time,rgb))
+                if (timeline.readyToFinish()) { stopped = time; break }
+            }
+            if (result == Long.MAX_VALUE) assertNull(stopped)
+            else assertTrue(stopped != null && stopped >= result + 450)
+        }
+    }
+
     @Test fun aLongAnimationKeepsOnlyThreeEarlierShotsAndTheLatest() {
         val history = FrameTimeline(0, null)
         repeat(500) { i -> history.offer(frame(150L * (i+1), i * 113)) }

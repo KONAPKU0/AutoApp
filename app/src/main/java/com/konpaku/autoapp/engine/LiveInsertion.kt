@@ -152,12 +152,10 @@ internal suspend fun verifyNext(
     val previousMatcher = if (previousSource === script) matcher else FrameMatcher(previousSource,store,vision,scripted=manual)
     val rules = store.assist(script.game).popups
     var prior: Hit? = null
+    val frames = LiveCheckFrames(script.game, device)
     repeat(2) { i ->
         if (i == 1) delay(300)
-        if (!device.valid(script.game.pkg)) throw ScenePending("游戏已离开虚拟屏")
-        val bytes = device.frame() ?: throw ScenePending("无法读取虚拟屏")
-        if (bytes.isEmpty()) throw ManualScreen()
-        val frame = checkNotNull(BitmapFactory.decodeByteArray(bytes,0,bytes.size)) { "画面不可用" }
+        val frame = frames.next()
         try {
             check(frame.width == script.game.width && frame.height == script.game.height) { "画面规格已变化" }
             val labels = matcher.read(frame)

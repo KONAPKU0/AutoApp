@@ -40,7 +40,7 @@ class SharedGroupDeviceTest {
         }
         val frame = screen.png()
         val touches = mutableListOf<Pair<Int, Int>>()
-        val device = object : IGameDevice.Stub() {
+        val device = object : com.konpaku.autoapp.device.SimulatedFrameDevice() {
             override fun start(pkg: String, width: Int, height: Int, dpi: Int): Int = error("unexpected launch")
             override fun stop() = Unit
             override fun destroy() = Unit

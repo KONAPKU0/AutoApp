@@ -29,7 +29,7 @@ class LiveInsertionDeviceTest {
     private val mail = Step("邮件",Kind.WAIT_TEXT,text="MAIL",timeoutMs=6_000)
     private val close = Step("消除遮挡",Kind.TAP_TEXT,text="REWARDS",x=260,y=165,before="before.png")
     private val journal = ProgressJournal(store) { "today" }
-    private val screen = object : IGameDevice.Stub() {
+    private val screen = object : com.konpaku.autoapp.device.SimulatedFrameDevice() {
         @Volatile var bytes = home
         @Volatile var valid = true
         var nextFrame: ByteArray? = null

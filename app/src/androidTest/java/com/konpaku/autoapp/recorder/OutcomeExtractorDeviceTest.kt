@@ -60,6 +60,17 @@ class OutcomeExtractorDeviceTest {
         folder.deleteRecursively()
     }
 
+    @Test fun headerAlreadyPresentOnALoadingPageCannotBecomeTheSuccessCondition() = runBlocking {
+        val input = raw.copy(steps=listOf(first.copy(frames=listOf("frame-0-750.jpg","frame-0-8200.jpg"))))
+        store.snapshot(input, first.before, frame())
+        store.snapshot(input, "frame-0-750.jpg", frame("REWARDS",loading=true))
+        store.snapshot(input, "frame-0-8200.jpg", frame("REWARDS"))
+        store.snapshot(input, first.after, frame("REWARDS"))
+        val review=OutcomeExtractor(input,store,vision).review(0)
+        assertTrue(review.candidates.any { it.seenEarly && !it.automatic })
+        assertNull(analyzer.analyze(input).steps.single().outcome)
+    }
+
     @Test fun ignoresEarlyLoadingAndUsesFollowingFrameWithoutEditingSource() = runBlocking {
         store.snapshot(raw, first.before, frame())
         store.snapshot(raw, first.after, frame("Loading"))

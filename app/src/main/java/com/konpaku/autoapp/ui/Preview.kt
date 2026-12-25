@@ -206,6 +206,12 @@ private fun PreviewControls(host: AutoApp, onRotate:(Boolean)->Unit) {
                 verticalAlignment=Alignment.CenterVertically) {
                 Text(if (captured) "等待目标页 · 已屏蔽触控" else "采集中…",color=Color.White,fontSize=13.sp)
                 Control("取消等待",{ waitingSince=0L; expanded=true })
+                Control("先保存，稍后检查",{
+                    if (host.recorder?.saveForReview() == true) {
+                        waitingSince=0L
+                        host.stopAction()
+                    }
+                })
                 if (captured) Control("已到达，结束录制",{
                     if (host.recorder?.freezeTarget(waitingSince) == true) {
                         waitingSince=0L

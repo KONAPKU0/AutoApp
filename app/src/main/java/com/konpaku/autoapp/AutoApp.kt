@@ -188,7 +188,7 @@ class AutoApp : Application() {
     fun saveFlow(plan: FlowPlan) {
         if (active || busy.isNotBlank()) return
         val clean = plan.copy(name = plan.name.trim())
-        clean.problem(scripts)?.let { notice = it; return }
+        clean.problem(scripts, ledger.dateFor(clean.game))?.let { notice = it; return }
         task("保存流程") {
             withContext(Dispatchers.IO) { store.saveFlow(clean) }
             refresh()
@@ -1104,7 +1104,9 @@ class AutoApp : Application() {
                 caller.update()
                 val runs = withContext(Dispatchers.IO) { ledger.scheduledQueue(flows,scripts,grant) }
                 if (runs.isEmpty()) {
-                    scheduler.report("定时托管已检查","所选流程没有未完成的任务，未启动游戏")
+                    scheduler.report("定时托管已检查", if (grant?.branchOnly == true)
+                        "原重查未执行，计划已变更、过期或已处理，请查看托管记录"
+                        else "当前没有可执行的剩余任务，请在托管页查看完成、暂缓和前置状态")
                     caller.stopSelfResult(startId)
                     return@task
                 }
@@ -1337,9 +1339,14 @@ class AutoApp : Application() {
 
     private data class DebugRequest(val breaks: Set<Int>, val start: Int, val section: TrialSection? = null)
 
-    internal fun trySection(script: Script, section: TrialSection, matchedDisplay: Int?) {
-        if (active || busy.isNotBlank() || editing != script) return
+    internal fun trySection(script: Script, section: TrialSection, matchedDisplay: Int?, position: FlowTrial? = null) {
+        if (active || busy.isNotBlank()) return
         task("准备区间试跑") {
+            if (position == null) check(editing == script && script.runtimeSlot.isEmpty()) { "请从原脚本重新选择区间" }
+            else {
+                check(!section.append) { "按流程位置试跑不能续录，请改用原脚本" }
+                position.checkCurrent(script,flows,scripts)
+            }
             section.validate(script)
             if (matchedDisplay != null)
                 check(displayId == matchedDisplay && matchedDisplay > 0 && game == script.game) {
@@ -1555,7 +1562,7 @@ class AutoApp : Application() {
         p.trackProgress({ ledger.dateFor(it).toString() }, resume) { script, point ->
             val record = checkNotNull(if (resumed == null) point.queueRecord(script, ledger.snapshot.value, plans)
                 else resumed.takeIf {
-                    run != null && resume == point && ledger.snapshot.value.record(run.plan,run.date,run.items.first().part) == it
+                    run != null && resume == point && ledger.snapshot.value.record(run.plan,run.date,run.items.first().part,run.items.first().script) == it
                 }) {
                 "该托管任务已核实或流程已改变，请检查当前进度"
             }
@@ -1572,7 +1579,7 @@ class AutoApp : Application() {
                     if (resume==null && p.reviewedRounds==0) {
                         val tracked=tracker.run
                         p.reviewedRounds=ledger.snapshot.value.record(tracked.plan,tracked.date,
-                            tracked.items[i].part)?.completedRounds ?: 0
+                            tracked.items[i].part,tracked.items[i].script)?.completedRounds ?: 0
                     }
                     val live = p.scheduledVersion(script)
                     ui.launch {

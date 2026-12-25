@@ -1,7 +1,6 @@
 package com.konpaku.autoapp.engine
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Rect
 import com.konpaku.autoapp.data.*
 import com.konpaku.autoapp.device.IGameDevice
@@ -28,19 +27,14 @@ internal fun Script.canAssist() = steps.size in 1..12 && steps.any { it.enabled 
 internal class HomeGuard(private val game: Game, val store: Store, val vision: Vision) {
     private val assets = profileAssets(game)
     private val matcher = FrameMatcher(assets, store, vision)
-    private fun capture(device: IGameDevice): Bitmap {
-        check(device.valid(game.pkg)) { "游戏不在目标虚拟屏" }
-        val bytes = device.frame()?.takeIf { it.isNotEmpty() } ?: error("请在已登录的游戏主页操作")
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: error("无法读取游戏画面")
-    }
-
     suspend fun learn(device: IGameDevice): GameAssist {
-        val before = capture(device)
+        val frames = LiveCheckFrames(game, device)
+        val before = frames.next()
         try {
             val old = matcher.read(before)
             check(old.none { isLoadingLabel(it.text) || Safety.approval(it.text) }) { "请等待加载完成并关闭弹窗" }
             delay(520)
-            val live = capture(device)
+            val live = frames.next()
             try {
                 val current = matcher.read(live)
                 check(current.none { isLoadingLabel(it.text) || Safety.approval(it.text) }) { "请先关闭弹窗" }

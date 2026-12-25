@@ -31,6 +31,8 @@ import com.konpaku.autoapp.data.rememberIcon
 import com.konpaku.autoapp.data.AttemptResult
 import com.konpaku.autoapp.data.Stability
 import com.konpaku.autoapp.device.IGameDevice
+import com.konpaku.autoapp.device.FrameStamp
+import com.konpaku.autoapp.device.sample
 import com.konpaku.autoapp.vision.Label
 import com.konpaku.autoapp.vision.Vision
 import com.konpaku.autoapp.ObservationPace
@@ -94,6 +96,8 @@ class Player(
     private val popupBudget = PopupBudget()
     private var activePopup: PopupRule? = null
     private var attempt = 0
+    // A delayed branch restarts the round. Do not replay a submitted prefix on a wake.
+    private var submittedInRound = false
     private var risky = false
     private var confirmed = false
     private var unverifiedAction = false
@@ -533,6 +537,7 @@ class Player(
             script = scheduledVersion(script)
             var offset = if (start != null && start.round == round) start.next else 0
             risky = offset > 0
+            submittedInRound = offset > 0
             confirmed = false
             while (true) {
                 try {
@@ -548,12 +553,19 @@ class Player(
                     }
                     risky = true
                     acted = true
+                    submittedInRound = true
                     confirmed = false
                     lastFailure = ""
                     failureImage = ""
                     journal?.invalidate()
                 } catch (signal: ExitBranch) {
                     checkRunningOrPause()
+                    if (batchGuard.managed && submittedInRound &&
+                        signal.report.exit.action in setOf(BranchAction.DELAY,BranchAction.LATER)) {
+                        confirmed = false
+                        lastFailure = "本轮已有操作，无法从头重查。请核实结果，或将重查条件放在操作之前"
+                        return false
+                    }
                     if (unverifiedAction || batchGuard.manualInput) {
                         confirmed = false
                         lastFailure = "操作结果待核实，未采用分支出口"
@@ -599,7 +611,9 @@ class Player(
             if (!debugging && (script.recovery.returnHome || (flow && assist.betweenParts))) restoreHome(script,matcher)
             allVerified = allVerified && confirmed
             if (flow && !trialRun && allVerified && !unverifiedAction && !batchGuard.manualInput &&
-                round < rounds && skippedSteps == 0) {
+                round < rounds) {
+                // A missing optional target does not invalidate a later verified receipt.
+                // Receipt timeouts and manual skips set unverifiedAction and stay excluded.
                 onVerifiedRound?.invoke(round)
                 // Two-frame verification will check both the old result and the new target.
                 if (!script.recovery.returnHome && !assist.betweenParts && currentStep == script.steps.size)
@@ -697,7 +711,7 @@ class Player(
                 while (SystemClock.uptimeMillis() < deadline) {
                     checkRunning()
                     verify(script)
-                    val frame = capture()
+                    val frame = if (matches == 0) capture() else independentFrame(null,deadline)
                     try {
                         val labels = matcher.read(frame)
                         checkRunning()
@@ -918,6 +932,7 @@ class Player(
         val optimized: OptimizedIcon? = null,
         val relocation: NavigationOffset? = null,
     ) {
+        var observed: FrameStamp? = null
         var clicks = 1
         var clickedAt = 0L
         var reachedOnce = false
@@ -1039,7 +1054,7 @@ class Player(
                     checkRunning()
                     check(!batchGuard.manualInput) { "已手动接管" }
                     verify(script)
-                    capture()
+                    independentFrame(null,SystemClock.uptimeMillis()+1_500L)
                 },
                 tap={ edge, nav, hit ->
                     verify(script)
@@ -1073,7 +1088,7 @@ class Player(
                 checkRunning()
                 verify(script)
                 check(!batchGuard.assisted && !batchGuard.manualInput) { "已手动接管" }
-                capture()
+                independentFrame(null,SystemClock.uptimeMillis()+1_500L)
             },record={ proof ->
                 event("SHIFT",proof)
                 store.saveTrace(script,trace.toList())
@@ -1136,7 +1151,7 @@ class Player(
                 delay(250)
                 checkRunning()
                 verify(script)
-                val fresh = capture(script.game.pkg)
+                val fresh = independentFrame(script.game.pkg,SystemClock.uptimeMillis()+1_500L)
                 try {
                     sample(fresh)
                     check(matcher.sameTarget(first,fresh,target.hit)) { "目标仍在变化" }
@@ -1299,24 +1314,28 @@ class Player(
                         if (!inject && target.hit.positive) retain(lastFrame,null)
                         return target.hit
                     }
-                    if (result != null) {
-                        if (store.replayEvidence.enabled && !trialRun && !auxiliary) replayBefore=lastFrame
-                        sent = target
-                    }
-                    if (!auxiliary) {
-                        acted = true
-                        if (!step.navigationTarget() || target.hit.approval) risky = true
-                        if (result == null && (target.hit.approval ||
-                                consequential.containsMatchIn(step.text + step.name))) unverifiedAction = true
-                    }
-                    gesture(script, step, target.hit) {
-                        if (relocation!=null) {
-                            verify(script)
-                            check(!batchGuard.assisted && !batchGuard.manualInput) { "已手动接管" }
-                            batchGuard.assisted=true
+                    if (result != null && store.replayEvidence.enabled && !trialRun && !auxiliary) replayBefore=lastFrame
+                    try {
+                        gesture(script, step, target.hit) {
+                            if (relocation!=null) {
+                                verify(script)
+                                check(!batchGuard.assisted && !batchGuard.manualInput) { "已手动接管" }
+                                batchGuard.assisted=true
+                            }
+                            // Before this callback no DOWN was attempted, including a pause during journal I/O.
+                            attempted = true
+                            if (result != null) {
+                                target.observed = latestStamp
+                                sent = target
+                            } else missingReceipt = true
+                            if (!auxiliary) {
+                                acted = true
+                                if (!step.navigationTarget() || target.hit.approval) risky = true
+                                if (result == null && target.hit.approval) unverifiedAction = true
+                            }
                         }
-                        attempted = true
-                        if (result==null) missingReceipt = true
+                    } finally {
+                        if (sent !== target) target.reference?.recycle()
                     }
                     target.clickedAt = SystemClock.uptimeMillis()
                     val plan = step.clicks
@@ -1574,7 +1593,7 @@ class Player(
                 if (index > 0) delay(400)
                 checkRunning()
                 verify(script)
-                val frame = capture()
+                val frame = if (index==0) capture() else independentFrame(null,SystemClock.uptimeMillis()+1_500L)
                 try {
                     val words = matcher.read(frame)
                     if (!safeLearningScreen(words) || identifyPopup(words) != null ||
@@ -1624,6 +1643,7 @@ class Player(
         var endMessage = ""
         cursor?.resetObservation()
         val checks = ObservationProgress(SystemClock.uptimeMillis())
+        var priorObservation: FrameStamp? = null
         while (SystemClock.uptimeMillis() < window.deadline) {
             checkRunning()
             absent = false
@@ -1634,6 +1654,15 @@ class Player(
                 checkRunning()
                 val loading = labels.loading()
                 window.observe(SystemClock.uptimeMillis(),loading)?.let(progress)
+                if (stableObservation != null || cursor != null) {
+                    val stamp = requireNotNull(latestStamp)
+                    if (!stamp.follows(priorObservation)) {
+                        check(stamp.session == priorObservation?.session) { "核对期间虚拟屏已重建" }
+                        delay(60)
+                        continue
+                    }
+                    priorObservation = stamp
+                }
                 if (!matcher.scripted && checkingTask && (labels.any { Safety.blocked(it.text) } ||
                         Suggestions.privateScreen(labels.map { it.text }))) throw ManualScreen()
                 noteFrame(script,labels,step.listSearch?.area ?: step.region,loading,false)
@@ -1666,6 +1695,7 @@ class Player(
                     loadingUntil = now + 500
                 } else if (now >= loadingUntil) {
                     var candidate = matched
+                    if (matcher.vetoed) sawTarget = true
                     if (cursor != null) {
                         val search = requireNotNull(step.listSearch)
                         check(inject && !auxiliary && parent == null) { "自动辅助动作不支持滚动列表" }
@@ -1701,7 +1731,7 @@ class Player(
                         }
                     }
                     var repaired: Step? = null
-                    if (candidate == null && calibration != null && recordedReward == null && identifyPopup(labels) == null) {
+                    if (candidate == null && !matcher.vetoed && calibration != null && recordedReward == null && identifyPopup(labels) == null) {
                         val replacement = lastFrame?.let { bytes ->
                             try { calibration.propose(bitmap, bytes, labels) }
                             catch (e: CancellationException) { throw e }
@@ -1728,7 +1758,7 @@ class Player(
                     if (hit != null) {
                         if (step.completionGuard!=null) {
                             verify(script)
-                            val nowVisible=capture(scriptedPackage)
+                            val nowVisible=independentFrame(scriptedPackage,window.deadline)
                             try {
                                 check(matcher.sameTaskEvidence(step,hit.positive,labels,bitmap,nowVisible)) {
                                     "任务页在判断时已改变，未点击或跳过"
@@ -1744,7 +1774,8 @@ class Player(
                                 "点击前已存在结果标志，无法区分页面，请检查验证条件"
                             }
                         }
-                        val fresh = capture(scriptedPackage)
+                        val fresh = if (step.kind == Kind.TAP && matcher.scripted && result == null)
+                            capture(scriptedPackage) else independentFrame(scriptedPackage,window.deadline)
                         var sample: ByteArray? = null
                         val stable = try {
                             // Only share within this exact capture, never across frames or actions.
@@ -1776,7 +1807,7 @@ class Player(
                                 }
                                 checkRunning()
                                 verify(script)
-                                val nowVisible=capture(scriptedPackage)
+                                val nowVisible=independentFrame(scriptedPackage,window.deadline)
                                 try {
                                     check(matcher.sameTaskEvidence(parent,true,live,fresh,nowVisible)) {
                                         "任务页在识别期间已改变，未点击"
@@ -1792,8 +1823,7 @@ class Player(
                                 val live = freshLabels
                                 imageHit && recordedReward == null && activePopup == null &&
                                     repair.find(matcher, fresh, live, store, vision) == hit
-                            } else if (imageHit && !hit.approval && recordedReward == null && activePopup == null &&
-                                (masked || collectIcon)) {
+                            } else if (imageHit && !hit.approval && recordedReward == null && activePopup == null) {
                                 // A moving background is expected. Re-match the actual foreground, with
                                 // the original anchor and the same policy checks, in a new capture.
                                 val live = freshLabels
@@ -1881,6 +1911,8 @@ class Player(
         if (matcher.find(step, bitmap, labels) != sent.hit) return false
         val fresh = capture()
         return try {
+            if (!requireNotNull(latestStamp).follows(sent.observed)) return false
+            sent.observed = latestStamp
             if (!matcher.samePage(bitmap, fresh, sent.hit)) return false
             val live = matcher.read(fresh)
             !live.loading() && matcher.sameLabels(sent.labels, live) &&
@@ -1905,6 +1937,13 @@ class Player(
             verify(script)
             val bitmap = capture(scriptedPackage)
             try {
+                val stamp = requireNotNull(latestStamp)
+                if (!stamp.follows(sent.observed)) {
+                    check(stamp.session == sent.observed?.session) { "虚拟屏已重建，请核对点击结果" }
+                    delay(60)
+                    continue
+                }
+                sent.observed = stamp
                 val labels = matcher.read(bitmap)
                 checkRunning()
                 val loading = labels.loading()
@@ -1945,6 +1984,11 @@ class Player(
                             verify(script)
                             val fresh = capture(scriptedPackage)
                             try {
+                                if (!requireNotNull(latestStamp).follows(sent.observed)) {
+                                    delay(60)
+                                    continue
+                                }
+                                sent.observed = latestStamp
                                 val words = matcher.read(fresh)
                                 if (!words.loading() && matcher.arrived(result,fresh,words)) {
                                     sent.reachedOnce = true
@@ -2005,14 +2049,32 @@ class Player(
         if (!device.valid(script.game.pkg)) throw GameLeftScreen()
     }
 
+    private var latestStamp: FrameStamp? = null
+
+    private suspend fun independentFrame(pkg: String?, deadline: Long): Bitmap {
+        val prior = latestStamp
+        while (SystemClock.uptimeMillis() < deadline) {
+            checkRunning()
+            val next = capture(pkg)
+            val current = requireNotNull(latestStamp)
+            if (current.follows(prior)) return next
+            next.recycle()
+            check(current.session == prior?.session) { "虚拟屏已重建，请重新核对画面" }
+            delay(50)
+        }
+        throw Miss("目标复核超时，未取得独立画面")
+    }
+
     private fun capture(scriptedPackage: String? = null): android.graphics.Bitmap {
-        val frame = device.frame() ?: error("没有可用画面，请检查游戏")
-        val data = if (frame.isEmpty()) {
+        val sample = device.sample(scriptedPackage.orEmpty()) ?: error("没有可用画面，请检查游戏")
+        latestStamp = sample.stamp
+        val frame = sample.bytes
+        val data = if (sample.localOnly || frame.isEmpty()) {
             // SDK frames are for local matching only. Never retain them for diagnostics or learning.
             lastFrame = null
             timeline.clear()
             if (scriptedPackage == null || auxiliary) throw ManualScreen()
-            device.localFrame(scriptedPackage)?.takeIf { it.isNotEmpty() } ?: throw ManualScreen()
+            frame.takeIf { it.isNotEmpty() } ?: throw ManualScreen()
         } else {
             if (lastFrame != null && !frame.contentEquals(lastFrame)) revisions++
             lastFrame = frame
@@ -2025,7 +2087,6 @@ class Player(
     private suspend fun gesture(script: Script, step: Step, hit: Hit,
                                 retryWindow: AdaptiveWait? = null, searchSwipe: Boolean = false,
                                 dispatch: () -> Unit = {}): Boolean {
-        batchGuard.attemptedInput = true
         // Retire the prior boundary before a DOWN can reach the device, including popup helpers.
         journal?.invalidate()
         val trace = if (step.kind == Kind.SWIPE || step.kind == Kind.TRACE || step.kind == Kind.LONG_PRESS) {
@@ -2064,8 +2125,11 @@ class Player(
                     // that is already in flight when the game's day changes.
                     if (batchGuard.currentGameDay?.invoke() == false)
                         throw Finished("已停止 · 游戏已跨刷新时间，请核对新的未完成任务")
+                    checkRunning()
                     if (!searchSwipe) debug?.dispatch()
                     dispatch()
+                    batchGuard.attemptedInput = true
+                    if (!auxiliary && !searchSwipe && !step.navigationTarget()) submittedInRound = true
                     first = false
                 }
                 check(device.touch(event.action, event.x, event.y, event.contact)) { "触控发送失败" }

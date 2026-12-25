@@ -98,9 +98,7 @@ internal fun LearnIconButton(host:AutoApp,script:Script,index:Int,step:Step,rule
     val failure by produceState<String?>(null,script,index) {
         value = withContext(Dispatchers.IO) {
             runCatching {
-                Reports.latest(host.store,script)?.takeIf { it.step == index+1 }?.let {
-                    Reports.image(host.store,script,it).ifBlank { null }
-                }
+                host.store.incidentFor(script,StepAddress(index))
             }.getOrNull()
         }
     }
@@ -139,7 +137,25 @@ internal fun LearnIconButton(host:AutoApp,script:Script,index:Int,step:Step,rule
             TextButton({ open=false }) { Text("取消") }
             TextButton({ load(false) },enabled=!busy && failure!=null) { Text("上次失败") }
             TextButton({ load(true) },enabled=!busy) { Text("现场连采") }
-            Button({ learned?.let { apply(it.draft); open=false } },enabled=learned!=null && !busy) { Text("采用") }
+            val box=rule.imageBox
+            val samePosition=box!=null && point?.let { (x,y) ->
+                x in box.left until box.right && y in box.top until box.bottom
+            }==true
+            if (rule.mode==MatchMode.IMAGE && samePosition && rule.group?.extra.orEmpty().size<3)
+                FilledTonalButton({
+                    run {
+                        val extra=rule.extendGroup(host,script,index,step,frames.first(),null)
+                        val proposed=extra.applyTarget(step)
+                        for (frame in frames.drop(1)) {
+                            val hit=inspectFrame(host,script,proposed,frame,false,extra.draftImages)
+                            require(hit.success && hit.x?.let { abs(it-rule.x)<=6 }==true &&
+                                hit.y?.let { abs(it-rule.y)<=6 }==true) { "现场连采未稳定命中原触点，请重新选择。" }
+                        }
+                        apply(extra)
+                        open=false
+                    }
+                },enabled=!busy) { Text("保留原图并追加") }
+            Button({ learned?.let { apply(it.draft); open=false } },enabled=learned!=null && !busy) { Text("替换原模板") }
         }
         val frame = frames.firstOrNull()
         if (frame!=null) Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -155,7 +171,7 @@ internal fun LearnIconButton(host:AutoApp,script:Script,index:Int,step:Step,rule
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         Column(Modifier.heightIn(max=108.dp).verticalScroll(rememberScrollState()).padding(8.dp)) {
             Text(if (frame==null) "选择上次失败或现场连采。点一下正确图标即可重新取图和计算蒙版，不会操作游戏。"
-                else "$source · 点选正确位置，双指缩放。采用后将替换本步模板、蒙版、搜索范围和触点，保存才生效。",
+                else "$source · 点在原图标内可追加同位置外观，共用蒙版和原触点。替换会重设模板、蒙版、搜索范围和触点。保存才生效。",
                 style=MaterialTheme.typography.bodySmall)
             if (status.isNotBlank()) Text(status,color=MaterialTheme.colorScheme.error)
             learned?.let { Text(it.detail) }

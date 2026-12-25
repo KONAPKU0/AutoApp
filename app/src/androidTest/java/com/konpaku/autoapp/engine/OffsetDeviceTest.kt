@@ -64,7 +64,7 @@ class OffsetDeviceTest {
 
     private val destination by lazy { frame(title="INBOX",middle="REWARDS",button="") }
 
-    private inner class Screen(private val first:ByteArray,private val last:ByteArray):IGameDevice.Stub() {
+    private inner class Screen(private val first:ByteArray,private val last:ByteArray):com.konpaku.autoapp.device.SimulatedFrameDevice() {
         var down=0
         var up=0
         var loggedBeforeDown=false

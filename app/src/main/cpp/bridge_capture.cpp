@@ -10,6 +10,7 @@
 #include <media/NdkImageReader.h>
 #include <atomic>
 #include <chrono>
+#include <time.h>
 #include <cstring>
 #include <mutex>
 #include <thread>
@@ -27,6 +28,7 @@ Capture *active = nullptr; // create/release serialized by the binder service
 std::atomic<int64_t> sequence{0};
 std::mutex frameMutex;
 ImagePtr latest;
+int64_t arrivedMs = 0;
 
 ImagePtr currentFrame() {
     std::lock_guard<std::mutex> lock(frameMutex);
@@ -49,6 +51,9 @@ void onImage(void *user, AImageReader *reader) {
             std::lock_guard<std::mutex> lock(frameMutex);
             old = std::move(latest);
             latest = frame;
+            timespec now{};
+            clock_gettime(CLOCK_MONOTONIC, &now);
+            arrivedMs = int64_t(now.tv_sec) * 1000 + now.tv_nsec / 1000000;
             ++sequence;
         }
         DispatchPreview(frame);
@@ -140,8 +145,18 @@ Java_com_konpaku_autoapp_device_CaptureBridge_hasFrame(JNIEnv *, jobject) {
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
-Java_com_konpaku_autoapp_device_CaptureBridge_copy(JNIEnv *env, jobject, jobject bitmap) {
-    const auto frame = currentFrame();
+Java_com_konpaku_autoapp_device_CaptureBridge_copy(JNIEnv *env, jobject, jobject bitmap, jlongArray stamp) {
+    if (!stamp || env->GetArrayLength(stamp) < 3) return JNI_FALSE;
+    ImagePtr frame;
+    jlong captured[2];
+    {
+        std::lock_guard<std::mutex> lock(frameMutex);
+        frame = latest;
+        captured[0] = sequence.load();
+        captured[1] = arrivedMs;
+    }
+    env->SetLongArrayRegion(stamp, 1, 2, captured);
+    if (env->ExceptionCheck()) return JNI_FALSE;
     AHardwareBuffer *buffer = nullptr;
     AndroidBitmapInfo info{};
     if (!frame || AImage_getHardwareBuffer(frame.get(), &buffer) != AMEDIA_OK || !buffer ||

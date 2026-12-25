@@ -7,6 +7,9 @@ import android.graphics.Paint
 import android.view.Surface
 import androidx.test.platform.app.InstrumentationRegistry
 import com.konpaku.autoapp.AutoApp
+import com.konpaku.autoapp.data.FlowPart
+import com.konpaku.autoapp.data.FlowPlan
+import com.konpaku.autoapp.data.trialPositions
 import com.konpaku.autoapp.data.Game
 import com.konpaku.autoapp.data.Kind
 import com.konpaku.autoapp.data.Outcome
@@ -46,8 +49,9 @@ class DebugPlaybackTest {
             it.toByteArray()
         }
     }
-    private val device = object: IGameDevice.Stub() {
+    private val device = object: com.konpaku.autoapp.device.SimulatedFrameDevice() {
         var down = 0
+        val rows = mutableListOf<Int>()
         var onDown: ()->Unit = {}
         var onUp: ()->Unit = {}
         @Volatile var snapshot = scene("HOME")
@@ -61,6 +65,7 @@ class DebugPlaybackTest {
         override fun touch(action:Int,x:Int,y:Int,contact:Int):Boolean {
             if (action==0) {
                 down++
+                rows += y
                 onDown()
             }
             if (action==1) onUp()
@@ -106,6 +111,37 @@ class DebugPlaybackTest {
             player.resume()
             assertTrue(job.await().contains("避免重复"))
             assertEquals(1,device.down)
+        }
+    }
+
+    @Test fun reorderedParameterizedPositionsTapTheSameRowInTrialAndQueue() = runBlocking {
+        withTimeout(45_000) {
+            val source=Script(game,"组合",listOf(tap.copy(parameter="按钮"),wait))
+            val lower=FlowPart(source.id)
+            val upper=FlowPart(source.id,arguments=mapOf("按钮" to "HOME"))
+            store.save(source)
+            for(parts in listOf(listOf(lower,upper),listOf(upper,lower))) {
+                val plan=FlowPlan(game,"流程",parts=parts)
+                device.rows.clear()
+                source.trialPositions(listOf(plan)).forEach { slot ->
+                    val bound=slot.bind(source)
+                    val debug=Player(device,app.vision,store,onPause={error(it)},
+                        onResult={_,_,_,_,_,_->error("试跑不应登记完成")})
+                    assertEquals(TrialSection.READY,debug.playDebug(bound,emptySet(),0,
+                        TrialSection(0,1,append=true,real=true)))
+                }
+                val expected=parts.map { it==upper }
+                assertEquals(expected,device.rows.map { it<100 })
+                val trialRows=device.rows.toList()
+                device.rows.clear()
+                val completed=mutableListOf<Int>()
+                val normal=Player(device,app.vision,store,onPause={error(it)},
+                    onResult={i,verified,why,_,_,_->assertTrue(why,verified);completed+=i})
+                normal.batchGuard.managed=true
+                normal.playQueue(plan.queue(listOf(source)))
+                assertEquals(listOf(0,1),completed)
+                assertEquals(trialRows,device.rows)
+            }
         }
     }
 

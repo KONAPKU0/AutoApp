@@ -15,7 +15,7 @@ private fun Step.relink(old: Step?, new: Step?): Step {
         marker == next -> this
         marker != null -> copy(outcome = marker)
         else -> copy(breakAfter = true)
-    }
+    }.inheritSample(this)
 }
 
 internal fun Script.reordered(order: List<Int>) = steps.protectTimeoutTargets(order.mapIndexed { index, i ->
@@ -51,7 +51,7 @@ internal fun Script.selection(indices: Set<Int>): List<Step> {
 internal fun Script.changeSelected(indices: Set<Int>, transform: (Step) -> Step?): Script {
     require(indices.isNotEmpty() && indices.all { it in steps.indices })
     val retained = steps.mapIndexedNotNull { index, step ->
-        val item = if (index in indices) transform(step)?.copy(manual=true) else step
+        val item = if (index in indices) transform(step)?.copy(manual=true)?.inheritSample(step) else step
         item?.let { index to it }
     }
     require(retained.isNotEmpty()) { "脚本至少保留一步" }

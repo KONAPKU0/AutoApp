@@ -11,10 +11,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.konpaku.autoapp.AutoApp
-import com.konpaku.autoapp.data.Kind
-import com.konpaku.autoapp.data.Script
+import com.konpaku.autoapp.data.*
 import com.konpaku.autoapp.engine.*
 import kotlinx.coroutines.*
+
+private fun Step.trialLabel() = if (parameter.isEmpty()) name
+    else (if (kind == Kind.LOOP) "$count 次" else text) + " · $parameter"
 
 /** Capture only the existing display. Neither matching nor changing the selection dispatches input. */
 private suspend fun suggestedStarts(host: AutoApp, script: Script, display: Int): List<StartHint> {
@@ -55,7 +57,30 @@ private suspend fun suggestedStarts(host: AutoApp, script: Script, display: Int)
 }
 
 @Composable
-internal fun TrialSectionDialog(host: AutoApp, script: Script, initial: TrialSection, close: () -> Unit) {
+internal fun TrialSectionDialog(host: AutoApp, script: Script, initial: TrialSection, close: () -> Unit,
+                                position: FlowTrial? = null) {
+    val options = remember(script,host.flows) { script.trialPositions(host.flows) }
+    var selection by remember(script,position) { mutableStateOf(position) }
+    // Do not carry a suggested start, a previous verdict or the append switch to another target.
+    key(script,selection) {
+        TrialSectionContent(host,script,initial,close,selection,if (position == null) options else emptyList()) {
+            selection = it
+        }
+    }
+}
+
+@Composable
+private fun TrialSectionContent(host: AutoApp, source: Script, initial: TrialSection, close: () -> Unit,
+                                position: FlowTrial?, options: List<FlowTrial>, choose: (FlowTrial?) -> Unit) {
+    val binding = remember(source,position) {
+        runCatching {
+            position?.bind(source) ?: source.also { it.parameterProblem(emptyMap())?.let(::error) }
+        }
+    }
+    val problem = binding.exceptionOrNull()?.message
+    val script = binding.getOrDefault(source)
+    val values = source.argumentSummary(position?.part?.arguments.orEmpty())
+    var showOptions by remember { mutableStateOf(false) }
     var start by remember { mutableStateOf((initial.first+1).toString()) }
     var end by remember { mutableStateOf((initial.last+1).toString()) }
     var matched by remember { mutableStateOf<Int?>(null) }
@@ -70,7 +95,7 @@ internal fun TrialSectionDialog(host: AutoApp, script: Script, initial: TrialSec
     val first = (start.toIntOrNull() ?: 0) - 1
     val last = (end.toIntOrNull() ?: 0) - 1
     val section = TrialSection(first,last,append,real)
-    val valid = runCatching { section.validate(script) }.isSuccess
+    val valid = binding.isSuccess && runCatching { section.validate(script) }.isSuccess
     val ready = job == null
     var confirm by remember { mutableStateOf(false) }
     fun chooseStart(i: Int, display: Int?) {
@@ -114,16 +139,23 @@ internal fun TrialSectionDialog(host: AutoApp, script: Script, initial: TrialSec
         }
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(horizontal=16.dp)) {
             item {
+                if (options.isNotEmpty()) TextButton({showOptions=true},enabled=ready) {
+                    Text((position?.label ?: "脚本默认值") + " · 切换")
+                } else if (position != null) Text(position.label,style=MaterialTheme.typography.titleSmall)
+                if (values.isNotBlank()) Text(values,style=MaterialTheme.typography.bodyMedium)
+                if (position != null) Text("本次仅试跑一轮，不执行其他位置，不计入托管进度。",style=MaterialTheme.typography.bodySmall)
+                if (problem != null) Text(problem + if (position == null && options.isNotEmpty()) "，或切换流程位置" else "",
+                    color=MaterialTheme.colorScheme.error)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(start,{ start=it.filter(Char::isDigit).take(6); matched=null; report=null; status="" },
                         Modifier.weight(1f),label={Text("起点步号")},enabled=ready,singleLine=true)
                     OutlinedTextField(end,{ end=it.filter(Char::isDigit).take(6); report=null; status="" },
                         Modifier.weight(1f),label={Text("终点步号")},enabled=ready,singleLine=true)
                 }
-                Text(if (valid) "${script.steps[first].name} → ${script.steps[last].name}"
+                if (problem == null) Text(if (valid) "${script.steps[first].trialLabel()} → ${script.steps[last].trialLabel()}"
                     else "起点和终点需启用，终点不能早于起点。",style=MaterialTheme.typography.bodyMedium)
                 Row {
-                    TextButton({ read(false) },enabled=ready) { Text("当前画面找起点") }
+                    TextButton({ read(false) },enabled=ready && binding.isSuccess) { Text("当前画面找起点") }
                     TextButton({ read(true) },enabled=ready && valid) { Text("区间历史回测") }
                 }
                 Row(verticalAlignment=Alignment.CenterVertically) {
@@ -141,7 +173,7 @@ internal fun TrialSectionDialog(host: AutoApp, script: Script, initial: TrialSec
                     items(result.warnings) { Text(it,color=MaterialTheme.colorScheme.error) }
                     items(result.rows) { row ->
                         HorizontalDivider()
-                        Text("${row.address.label(script)} · ${row.address.step(script).name}")
+                        Text("${row.address.label(script)} · ${row.address.step(script).trialLabel()}")
                         Text("${row.status.title} · ${row.source.detail}",style=MaterialTheme.typography.bodySmall)
                         row.result?.let { Text("结果 · ${it.detail}",style=MaterialTheme.typography.bodySmall) }
                         row.witnesses.forEach { Text("${it.source} · ${it.probe.detail}",style=MaterialTheme.typography.bodySmall) }
@@ -149,12 +181,12 @@ internal fun TrialSectionDialog(host: AutoApp, script: Script, initial: TrialSec
                 }
                 candidates.isNotEmpty() -> items(candidates) { hint ->
                     TextButton({ chooseStart(hint.index,sourceDisplay) },enabled=ready) {
-                        Text("${hint.index+1} · ${script.steps[hint.index].name} · ${hint.label}")
+                        Text("${hint.index+1} · ${script.steps[hint.index].trialLabel()} · ${hint.label}")
                     }
                 }
                 else -> itemsIndexed(script.steps) { i,step ->
                     Row(verticalAlignment=Alignment.CenterVertically) {
-                        Text("${i+1}  ${step.name}",Modifier.weight(1f),maxLines=2,overflow=TextOverflow.Ellipsis,
+                        Text("${i+1}  ${step.trialLabel()}",Modifier.weight(1f),maxLines=2,overflow=TextOverflow.Ellipsis,
                             color=if (i in section.indices && step.enabled) MaterialTheme.colorScheme.primary
                                 else MaterialTheme.colorScheme.onSurfaceVariant)
                         TextButton({ chooseStart(i,null) },enabled=ready && step.enabled) { Text("起点") }
@@ -165,16 +197,31 @@ internal fun TrialSectionDialog(host: AutoApp, script: Script, initial: TrialSec
         }
         HorizontalDivider()
         Row(Modifier.padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically) {
-            Checkbox(append,{append=it},enabled=ready)
-            Text("终点后续录",Modifier.weight(1f))
+            if (position == null) {
+                Checkbox(append,{append=it},enabled=ready)
+                Text("终点后续录",Modifier.weight(1f))
+            } else Text("流程试跑 · 仅一轮",Modifier.weight(1f))
             Button({ confirm=true },enabled=ready && valid) { Text("运行区间") }
         }
     }
+    if (showOptions) AlertDialog(onDismissRequest={showOptions=false}, title={Text("选择试跑参数")},text={
+        LazyColumn {
+            item {
+                TextButton({choose(null);showOptions=false}) { Text("脚本默认值 " + source.argumentSummary(emptyMap())) }
+            }
+            items(options) { option ->
+                HorizontalDivider()
+                TextButton({choose(option);showOptions=false}) {
+                    Text(option.label + " " + source.argumentSummary(option.part.arguments))
+                }
+            }
+        }
+    },confirmButton={TextButton({showOptions=false}) { Text("取消") }})
     if (confirm) AlertDialog(onDismissRequest = {confirm=false},title={Text("实际运行第 $start 至 $end 步？")},
         text={Text((if(real) "会真实执行区间内的点击次数、间隔和超时处理，可能多次提交操作。跳出区间即结束。不执行外部回主页脚本或重启游戏，不计入日常完成。"
             else "区间调试会执行所选分支和循环。每个点击步骤只点一次，不自动重试，超时暂停，不计入日常完成。")+
             if (append) "核验终点后开始录制，新步骤插入第 $end 步之后。"
             else "执行完终点会暂停，点继续即结束，不会运行后续步骤。")},
-        confirmButton={ TextButton({ confirm=false;close();host.trySection(script,section,matched) }) { Text("开始") } },
+        confirmButton={ TextButton({ confirm=false;close();host.trySection(script,section,matched,position) }) { Text("开始") } },
         dismissButton={ TextButton({confirm=false}) { Text("返回") } })
 }

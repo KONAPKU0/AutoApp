@@ -11,6 +11,7 @@ internal data class TodayTask(
     val title: String,
     val record: TaskRecord?,
     val deferred: Boolean = false,
+    val effectiveInputs: Map<String,String>? = null,
 ) {
     val state get() = record?.state ?: TaskState.PENDING
     val rounds get() = part?.repeatCount ?: 1
@@ -55,7 +56,8 @@ internal data class TodayBoard(
             val row = expected[i]
             val (run,item) = actual[i]
             run.mode == BatchMode.REMAINING && row.plan == run.plan && row.date == run.date &&
-                row.part == item.part && item.rounds == row.rounds && item.script.id == row.scriptId
+                row.part == item.part && item.rounds == row.rounds && item.script.id == row.scriptId &&
+                row.effectiveInputs == item.script.effectiveArguments(item.part?.arguments.orEmpty())
         }
     }
 }
@@ -65,23 +67,27 @@ internal fun todayBoard(
     snapshot: LedgerSnapshot, flows: List<FlowPlan>, scripts: List<Script>, time: Instant,
 ): TodayBoard {
     val selected = snapshot.ordered(flows).filter { it.id in snapshot.selected }
-    val names = scripts.associate { it.id to it.name }
+    val byId = scripts.associateBy { it.id }
     val days = selected.associate { it.id to snapshot.setting(it.game).dateAt(time) }
     val rows = selected.flatMap { plan ->
         val day = days.getValue(plan.id)
         val eligible = plan.todaysParts(day)
         buildList {
+            val startup = plan.launchId.takeIf { eligible.isNotEmpty() && it.isNotEmpty() }?.let {
+                snapshot.record(plan,day,null,byId[it])
+            }
+            val heldLaunch = startup?.deferredFor(day,time) == true
             if (eligible.isNotEmpty() && plan.launchId.isNotEmpty())
-                add(TodayTask(plan,day,null,names[plan.launchId] ?: "缺少启动脚本",snapshot.record(plan,day,null),
-                    snapshot.record(plan,day,null)?.deferredFor(day,time) == true))
+                add(TodayTask(plan,day,null,byId[plan.launchId]?.name ?: "缺少启动脚本",startup,heldLaunch))
             val possible = mutableSetOf<String>()
-            val heldLaunch = plan.launchId.isNotBlank() && snapshot.record(plan,day,null)?.deferredFor(day,time) == true
             for (part in eligible) {
-                val record = snapshot.record(plan,day,part)
+                val record = snapshot.record(plan,day,part,byId[part.scriptId])
                 val deferred = heldLaunch || record?.deferredFor(day,time) == true ||
                     (part.requiresId.isNotEmpty() && part.requiresId !in possible)
                 if (!deferred) possible += part.id
-                add(TodayTask(plan,day,part,names[part.scriptId] ?: "缺少脚本",record,deferred))
+                val script = byId[part.scriptId]
+                val inputs = runCatching { script?.effectiveArguments(part.arguments) }.getOrNull()
+                add(TodayTask(plan,day,part,script?.name ?: "缺少脚本",record,deferred,inputs))
             }
         }
     }

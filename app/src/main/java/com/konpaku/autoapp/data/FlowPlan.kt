@@ -43,11 +43,13 @@ data class FlowPlan(
 
     fun uses(scriptId: String): Boolean = launchId == scriptId || parts.any { it.scriptId == scriptId }
 
-    fun problem(scripts: List<Script>): String? {
+    /** Structural checks always apply. A saved inactive row may need new inputs before its next day. */
+    fun problem(scripts: List<Script>, date: LocalDate? = null, storageOnly: Boolean = false): String? {
         if (version != 1 || !id.matches(Regex("[a-zA-Z0-9_-]{1,120}"))) return "流程版本或编号无效"
         if (name.isBlank()) return "请填写流程名称"
         if (parts.isEmpty()) return "请至少添加一个要执行的脚本"
         if (parts.distinctBy { it.id }.size != parts.size) return "顺序列表编号重复，请重新添加"
+        val eligible = date?.let { todaysParts(it).mapTo(hashSetOf()) { part -> part.id } }
         val byId = scripts.associateBy { it.id }
         fun checkScript(id: String, label: String): String? {
             val script = byId[id] ?: return "${label}脚本不存在，请重新选择"
@@ -55,9 +57,9 @@ data class FlowPlan(
             if (script.steps.none { it.enabled }) return "「${script.name}」还没有可执行的步骤"
             return null
         }
-        if (launchId.isNotEmpty()) {
+        if (launchId.isNotEmpty() && (eligible == null || eligible.isNotEmpty())) {
             checkScript(launchId,"启动")?.let { return it }
-            byId.getValue(launchId).parameterProblem(emptyMap())?.let { return "启动脚本使用默认值，$it" }
+            if (!storageOnly) byId.getValue(launchId).parameterProblem(emptyMap())?.let { return "启动脚本使用默认值，$it" }
         }
         val earlier = mutableSetOf<String>()
         parts.forEachIndexed { index, part ->
@@ -72,15 +74,17 @@ data class FlowPlan(
             if (part.days.isEmpty() || part.days.any { it !in 1..7 }) return "请为${label}选择执行星期"
             if (part.repeatCount !in 1..99) return "${label}的运行次数应为 1 到 99"
             if (part.weeklyReset !in 0..7) return "${label}的重置日无效"
-            checkScript(part.scriptId, label)?.let { return it }
-            byId.getValue(part.scriptId).parameterProblem(part.arguments)?.let { return "$label · $it" }
+            if (eligible == null || part.id in eligible) {
+                checkScript(part.scriptId, label)?.let { return it }
+                if (!storageOnly) byId.getValue(part.scriptId).parameterProblem(part.arguments)?.let { return "$label · $it" }
+            }
         }
         return null
     }
 
     /** Snapshot the local day at start. A midnight rollover must not reorder an active run. */
     fun queue(scripts: List<Script>, date: LocalDate = LocalDate.now()): List<Pair<Script, Int>> {
-        problem(scripts)?.let { throw IllegalArgumentException(it) }
+        problem(scripts,date)?.let { throw IllegalArgumentException(it) }
         val selected = todaysParts(date)
         if (selected.isEmpty()) return emptyList()
         val byId = scripts.associateBy { it.id }
